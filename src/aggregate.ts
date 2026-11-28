@@ -1,4 +1,4 @@
-import type { Expr, ExprCall } from 'pgsql-ast-parser';
+import type { Expr, ExprCall } from './sql/ast.ts';
 import type { Evaluate, ExpressionContext } from './expression.ts';
 import { compileExpression, expressionChildren, expressionType, isAggregate } from './expression.ts';
 import { arithmetic, compare, keyPart, rowKey, sqlNumber } from './values.ts';
@@ -35,7 +35,7 @@ export function collectAggregates(expressions: readonly Expr[]): ExprCall[] {
 
 function specification(call: ExprCall, context: ExpressionContext): AggregateSpec {
   const name = call.function.name;
-  if (call.args.length !== 1 || call.over || call.orderBy || call.withinGroup) {
+  if (call.args.length !== 1) {
     throw new Error(`Unsupported aggregate form: ${name}`);
   }
   const [argument] = call.args;

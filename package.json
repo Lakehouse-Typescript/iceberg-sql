@@ -3,7 +3,9 @@
   "version": "0.1.0-development",
   "private": true,
   "type": "module",
-  "files": ["dist"],
+  "files": [
+    "dist"
+  ],
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
@@ -14,12 +16,10 @@
     "build": "tsc -p tsconfig.json",
     "prepack": "npm run build",
     "test": "node --test test/*.test.ts",
+    "workflows": "node --test test/workflows/suite.test.ts",
     "tpch:prepare": "node bench/prepare-tpch.ts",
     "tpch:register": "node bench/register-iceberg.ts",
     "tpch:run": "node bench/run-tpch.ts"
-  },
-  "dependencies": {
-    "pgsql-ast-parser": "12.0.2"
   },
   "devDependencies": {
     "@types/node": "24.10.1",

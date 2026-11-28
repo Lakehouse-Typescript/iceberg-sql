@@ -24,7 +24,7 @@ export function scanRelation(provider: TableProvider, tableName: string, qualifi
       for await (const batch of provider.scan({ columns, signal })) {
         if (batch.vectors.length !== columns.length) throw new Error(`${tableName} returned a batch of the wrong width`);
         for (let index = 0; index < batch.rowCount; index++) {
-          if ((index & 255) === 0) signal?.throwIfAborted();
+          signal?.throwIfAborted();
           yield batch.vectors.map((vector) => vector.get(index));
         }
       }

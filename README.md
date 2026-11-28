@@ -1,6 +1,6 @@
 # iceberg-sql
 
-An embedded analytical SQL engine written in TypeScript. Register Iceberg snapshots or in-memory tables, then execute SQL in the same process. The engine uses portable JavaScript APIs and pulls column batches from data sources.
+An embedded analytical SQL engine written in TypeScript. Register Iceberg snapshots or in-memory tables, then execute SQL in the same process. The engine pulls column batches from data sources and includes a SQL parser that preserves exact integer and decimal literals.
 
 ## Query a table
 
@@ -22,6 +22,8 @@ const result = await session.query(`
 ```
 
 Use `stream()` to consume results incrementally and `explain()` to inspect the physical plan. Pass an `AbortSignal` to cancel a scan. For Iceberg, wrap an open `iceberg-typescript` table with `icebergSource(table, fields, options)` and register the resulting provider. The options accept a snapshot ID, ref, or point in time. The table retains its existing storage adapter in Node.js, browsers, and Cloudflare Workers.
+
+Use `writableIcebergSource()` to enable `INSERT … VALUES` and `INSERT … SELECT` on an append-capable Iceberg table. Execute inserts with `session.execute()`. The result includes the number of rows written and the published metadata location. The [30 runnable Iceberg workflows](docs/iceberg-workflows.md) cover analytics, time travel, schema changes, deletes, REST reads, and append transactions.
 
 ## Run TPC-H at scale factor 1
 

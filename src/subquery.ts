@@ -1,4 +1,4 @@
-import type { Expr, ExprRef, SelectFromStatement, SelectStatement } from 'pgsql-ast-parser';
+import type { Expr, ExprRef, SelectFromStatement, SelectStatement } from './sql/ast.ts';
 import { collectAggregates } from './aggregate.ts';
 import { columnIndex, compileExpression, expressionChildren } from './expression.ts';
 import type { Evaluate, ScopeColumn } from './expression.ts';
@@ -22,8 +22,7 @@ interface Resolver {
 }
 
 export function isQuery(expression: Expr): expression is SelectStatement {
-  return expression.type === 'select' || expression.type === 'with' || expression.type === 'with recursive' ||
-    expression.type === 'values' || expression.type === 'union' || expression.type === 'union all';
+  return expression.type === 'select' || expression.type === 'with' || expression.type === 'values';
 }
 
 function selectExpressions(statement: SelectFromStatement): Expr[] {
@@ -44,12 +43,10 @@ export function referencedColumns(statement: SelectFromStatement): ExprRef[] {
     if (expression.type === 'ref') result.push(expression);
     else if (expression.type === 'select') selectExpressions(expression).forEach(visit);
     else if (expression.type === 'with') {
-      for (const { statement: binding } of expression.bind) if (isQuery(binding as Expr)) visit(binding as Expr);
-      if (isQuery(expression.in as Expr)) visit(expression.in as Expr);
-    } else if (expression.type === 'union' || expression.type === 'union all') {
-      visit(expression.left);
-      visit(expression.right);
-    } else expressionChildren(expression).forEach(visit);
+      for (const { statement: binding } of expression.bind) visit(binding);
+      visit(expression.in);
+    } else if (expression.type === 'values') expression.values.forEach((row) => row.forEach(visit));
+    else expressionChildren(expression).forEach(visit);
   }
   selectExpressions(statement).forEach(visit);
   return result;

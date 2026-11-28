@@ -16,15 +16,42 @@ export type SqlRow = readonly SqlValue[];
 export type SqlType = 'boolean' | 'integer' | 'bigint' | 'double' | 'string' | 'date' | 'decimal' | 'unknown';
 
 export function decimal(value: string | bigint, scale = 0): Decimal {
-  if (typeof value === 'bigint') return { kind: 'decimal', coefficient: value, scale };
+  if (typeof value === 'bigint') {
+    if (!Number.isSafeInteger(scale) || scale < 0) throw new Error('Invalid decimal scale');
+    return { kind: 'decimal', coefficient: value, scale };
+  }
   const match = /^([+-]?)(\d*)(?:\.(\d*))?(?:e([+-]?\d+))?$/i.exec(value);
   if (!match || !(match[2] || match[3])) throw new Error(`Invalid decimal: ${value}`);
   const fraction = match[3] ?? '';
   const coefficient = BigInt(match[1] + (match[2] + fraction || '0'));
   const places = fraction.length - Number(match[4] ?? 0);
+  if (!Number.isSafeInteger(places) || Math.abs(places) > 10_000) throw new Error('Decimal exponent is outside the supported range');
   return places < 0
     ? decimal(coefficient * power10(-places))
     : decimal(coefficient, places);
+}
+
+export function decimalAtScale(value: Decimal, precision: number, scale: number, round = false): Decimal {
+  if (!Number.isSafeInteger(precision) || !Number.isSafeInteger(scale) ||
+      precision < 1 || precision > 38 || scale < 0 || scale > precision) {
+    throw new Error('Decimal precision and scale must satisfy 1 <= precision <= 38 and 0 <= scale <= precision');
+  }
+  const difference = scale - value.scale;
+  let coefficient = value.coefficient;
+  if (difference >= 0) {
+    if (difference >= precision && coefficient !== 0n) throw new Error('Decimal exceeds target precision');
+    coefficient *= power10(difference);
+  } else {
+    const factor = power10(-difference);
+    const remainder = coefficient % factor;
+    if (remainder !== 0n && !round) throw new Error('Decimal exceeds target scale. Use an explicit CAST to round it.');
+    coefficient /= factor;
+    const absolute = remainder < 0n ? -remainder : remainder;
+    if (round && absolute * 2n >= factor) coefficient += remainder < 0n ? -1n : 1n;
+  }
+  const limit = power10(precision);
+  if (coefficient >= limit || coefficient <= -limit) throw new Error('Decimal exceeds target precision');
+  return decimal(coefficient, scale);
 }
 
 export function formatDecimal(value: Decimal): string {
@@ -115,14 +142,12 @@ export function arithmetic(op: '+' | '-' | '*' | '/' | '%', left: SqlValue, righ
   }
   const l = sqlNumber(left);
   const r = sqlNumber(right);
-  if (op === '+' || op === '-' || op === '*') {
-    const result = op === '+' ? l + r : op === '-' ? l - r : l * r;
-    if (Number.isSafeInteger(l) && Number.isSafeInteger(r) && !Number.isSafeInteger(result)) {
-      return arithmetic(op, BigInt(l), BigInt(r));
-    }
-    return result;
+  const result = op === '+' ? l + r : op === '-' ? l - r : op === '*' ? l * r : l % r;
+  if (Number.isSafeInteger(l) && Number.isSafeInteger(r)) {
+    if (result === 0) return 0;
+    if (op !== '%' && !Number.isSafeInteger(result)) return arithmetic(op, BigInt(l), BigInt(r));
   }
-  return l % r;
+  return result;
 }
 
 export function compare(left: Exclude<SqlValue, null>, right: Exclude<SqlValue, null>): number {
@@ -154,7 +179,10 @@ export function keyPart(value: SqlValue): string {
   if (typeof value === 'string') return `s${value}`;
   if (typeof value === 'boolean') return value ? 'true' : 'false';
   if (isDate(value)) return `d${value.day}`;
-  if (isDecimal(value)) return `n${formatDecimal(value).replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '')}`;
+  if (isDecimal(value) || typeof value === 'number' && Number.isFinite(value) && /e/i.test(String(value))) {
+    const exact = isDecimal(value) ? value : decimal(String(value));
+    return 'n' + formatDecimal(exact).replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '');
+  }
   return `n${String(value)}`;
 }
 

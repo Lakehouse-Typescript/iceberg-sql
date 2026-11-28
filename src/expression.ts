@@ -1,10 +1,11 @@
-import type { Expr, ExprCall, ExprRef } from 'pgsql-ast-parser';
+import type { DataType, Expr, ExprCall, ExprRef, QName } from './sql/ast.ts';
 import type { Column } from './source.ts';
 import type { SqlRow, SqlType, SqlValue } from './values.ts';
-import { arithmetic, compare, date, dateYear, decimal, equal, isDate, keyPart, sqlNumber, sqlString, truth } from './values.ts';
+import { arithmetic, compare, date, dateYear, decimal, decimalAtScale, equal, isDate, isDecimal, keyPart, sqlNumber, sqlString, truth } from './values.ts';
 
 export interface ScopeColumn extends Column {
   readonly qualifier?: string;
+  readonly namespace?: string;
 }
 
 export type Evaluate = (row: SqlRow) => SqlValue;
@@ -15,16 +16,20 @@ export function isAggregate(expression: Expr): expression is ExprCall {
   return expression.type === 'call' && aggregateNames.has(expression.function.name);
 }
 
+export function matchesQualifier(column: ScopeColumn, table?: QName): boolean {
+  return !table || column.qualifier === table.name && (table.schema === undefined || column.namespace === table.schema);
+}
+
 export function columnIndex(columns: readonly ScopeColumn[], reference: ExprRef): number {
   const qualifier = reference.table?.name;
   let index = -1;
   for (let i = 0; i < columns.length; i++) {
     const column = columns[i];
-    if (column.name !== reference.name || qualifier !== undefined && column.qualifier !== qualifier) continue;
+    if (column.name !== reference.name || !matchesQualifier(column, reference.table)) continue;
     if (index !== -1) throw new Error(`Ambiguous column: ${reference.name}`);
     index = i;
   }
-  if (index === -1) throw new Error(`Unknown column: ${qualifier ? `${qualifier}.` : ''}${reference.name}`);
+  if (index === -1) throw new Error('Unknown column: ' + [reference.table?.schema, qualifier, reference.name].filter(Boolean).join('.'));
   return index;
 }
 
@@ -40,7 +45,8 @@ function numericType(left: SqlType, right: SqlType): SqlType {
 export function expressionType(expression: Expr, columns: readonly ScopeColumn[]): SqlType {
   if (expression.type === 'ref') return columns[columnIndex(columns, expression)].type;
   if (expression.type === 'numeric') return 'decimal';
-  if (expression.type === 'integer' || expression.type === 'extract') return 'integer';
+  if (expression.type === 'integer') return Number.isSafeInteger(Number(expression.value)) ? 'integer' : 'bigint';
+  if (expression.type === 'extract') return 'integer';
   if (expression.type === 'boolean' || expression.type === 'ternary') return 'boolean';
   if (expression.type === 'string' || expression.type === 'substring') return 'string';
   if (expression.type === 'case') {
@@ -97,8 +103,7 @@ export function expressionChildren(expression: Expr): readonly Expr[] {
       ...(expression.else ? [expression.else] : []),
     ];
     case 'call': return [...expression.args, ...(expression.filter ? [expression.filter] : [])];
-    case 'list':
-    case 'array': return expression.expressions;
+    case 'list': return expression.expressions;
     default: return [];
   }
 }
@@ -119,12 +124,17 @@ function logical(op: 'AND' | 'OR', left: Evaluate, right: Evaluate): Evaluate {
   };
 }
 
-function cast(name: string, value: SqlValue): SqlValue {
+function cast({ name, modifiers }: DataType, value: SqlValue): SqlValue {
   if (value === null) return null;
   switch (name) {
     case 'date': return isDate(value) ? value : date(sqlString(value));
     case 'decimal':
-    case 'numeric': return decimal(sqlString(value));
+    case 'numeric': {
+      const result = isDecimal(value) ? value : decimal(sqlString(value));
+      if (!modifiers) return result;
+      if (modifiers.length > 2) throw new Error('Expected DECIMAL(precision, scale)');
+      return decimalAtScale(result, modifiers[0], modifiers[1] ?? 0, true);
+    }
     case 'bigint': return BigInt(sqlString(value));
     case 'int':
     case 'integer': {
@@ -167,11 +177,15 @@ export function compileExpression(expression: Expr, context: ExpressionContext):
   const compile = (expr: Expr) => compileExpression(expr, context);
   switch (expression.type) {
     case 'null': return () => null;
-    case 'integer':
+    case 'integer': {
+      const number = Number(expression.value);
+      const value = Number.isSafeInteger(number) ? number : BigInt(expression.value);
+      return () => value;
+    }
     case 'string':
     case 'boolean': return () => expression.value;
     case 'numeric': {
-      const value = decimal(String(expression.value));
+      const value = decimal(expression.value);
       return () => value;
     }
     case 'ref': {
@@ -187,8 +201,7 @@ export function compileExpression(expression: Expr, context: ExpressionContext):
     }
     case 'cast': {
       const operand = compile(expression.operand);
-      if (!('name' in expression.to)) throw new Error('Unsupported array cast');
-      const type = expression.to.name;
+      const type = expression.to;
       if (expression.operand.type === 'string') {
         const value = cast(type, operand([]));
         return () => value;
@@ -323,7 +336,20 @@ export function compileExpression(expression: Expr, context: ExpressionContext):
         return value.slice(first, Math.max(first, offset - 1 + size));
       };
     }
-    case 'call': throw new Error(`Unsupported call in this expression: ${expression.function.name}`);
+    case 'call': {
+      const name = expression.function.name;
+      if (name === 'coalesce' && expression.args.length > 0) {
+        const args = expression.args.map(compile);
+        return (row) => {
+          for (const evaluate of args) {
+            const value = evaluate(row);
+            if (value !== null) return value;
+          }
+          return null;
+        };
+      }
+      throw new Error('Unsupported call in this expression: ' + name);
+    }
     default: throw new Error(`Unsupported SQL expression: ${expression.type}`);
   }
 }

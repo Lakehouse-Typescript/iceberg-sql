@@ -1,6 +1,6 @@
-import type { Expr, SelectFromStatement, SelectedColumn } from 'pgsql-ast-parser';
+import type { Expr, SelectFromStatement, SelectedColumn } from './sql/ast.ts';
 import { collectAggregates, prepareAggregation } from './aggregate.ts';
-import { columnIndex, compileExpression, expressionChildren, expressionType, isAggregate } from './expression.ts';
+import { columnIndex, compileExpression, expressionChildren, expressionType, isAggregate, matchesQualifier } from './expression.ts';
 import type { Evaluate, ExpressionContext, ScopeColumn } from './expression.ts';
 import type { PlanStep, Relation } from './plan.ts';
 import { compare, rowKey, sqlNumber, truth } from './values.ts';
@@ -11,10 +11,10 @@ export function expandColumns(items: readonly SelectedColumn[] | null | undefine
     const { expr } = item;
     if (expr.type !== 'ref' || expr.name !== '*') return [item];
     const qualifier = expr.table?.name;
-    const matching = qualifier === undefined ? columns : columns.filter((column) => column.qualifier === qualifier);
+    const matching = columns.filter((column) => matchesQualifier(column, expr.table));
     if (!matching.length) throw new Error(`No columns for wildcard${qualifier ? ` ${qualifier}.*` : ''}`);
-    return matching.map(({ name, qualifier }) => ({
-      expr: { type: 'ref', name, ...(qualifier ? { table: { name: qualifier } } : {}) },
+    return matching.map(({ name, qualifier, namespace }) => ({
+      expr: { type: 'ref', name, ...(qualifier ? { table: { name: qualifier, schema: namespace } } : {}) },
     }));
   });
 }
@@ -38,8 +38,10 @@ export function selectedName({ expr, alias }: SelectedColumn): string {
 }
 
 function aliasExpression(expression: Expr, items: readonly SelectedColumn[]): Expr {
-  if (expression.type === 'integer' && Number.isInteger(expression.value)) {
-    return items[expression.value - 1]?.expr ?? expression;
+  if (expression.type === 'integer') {
+    const index = Number(expression.value);
+    if (!Number.isSafeInteger(index) || index < 1 || index > items.length) throw new Error('SELECT position is out of range: ' + expression.value);
+    return items[index - 1].expr;
   }
   if (expression.type === 'ref' && !expression.table) {
     const match = items.find(({ alias }) => alias?.name === expression.name);
@@ -96,9 +98,7 @@ function bound(expression: Expr | null | undefined, context: ExpressionContext, 
 
 export function selectRelation(statement: SelectFromStatement, source: Relation, parameters: SqlRow, computed?: ReadonlyMap<Expr, Evaluate>): Relation {
   const items = expandColumns(statement.columns, source.columns);
-  if (!items.length || statement.for || statement.skip || Array.isArray(statement.distinct)) {
-    throw new Error('Unsupported SELECT form');
-  }
+  if (!items.length) throw new Error('SELECT requires at least one column');
   const context: ExpressionContext = { columns: source.columns, parameters, computed };
   const grouping = (statement.groupBy ?? []).map((expression) => aliasExpression(expression, items));
   const orderItems = (statement.orderBy ?? []).map((item) => ({ ...item, by: aliasExpression(item.by, items) }));

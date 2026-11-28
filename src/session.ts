@@ -1,12 +1,12 @@
-import { parse } from 'pgsql-ast-parser';
-import type { From, QName, SelectFromStatement, SelectStatement, Statement } from 'pgsql-ast-parser';
+import { parseSql } from './sql/parse.ts';
+import type { From, QName, SelectFromStatement, SelectStatement } from './sql/ast.ts';
 import { compileExpression } from './expression.ts';
 import type { ScopeColumn } from './expression.ts';
 import { conjunctions, impliedConjunctions, joinInnerInputs, joinRelations, localFilters, references } from './join.ts';
 import { scanRelation, singleRow } from './plan.ts';
 import type { PlanStep, Relation } from './plan.ts';
 import { selectRelation } from './select.ts';
-import type { Column, TableProvider } from './source.ts';
+import type { AppendResult, Column, TableProvider } from './source.ts';
 import { valueType } from './source.ts';
 import { prepareSubqueries, referencedColumns } from './subquery.ts';
 import type { SqlRow } from './values.ts';
@@ -23,11 +23,6 @@ export interface QueryResult {
 
 type CommonTables = ReadonlyMap<string, Relation>;
 
-function isSelect(statement: Statement): statement is SelectStatement {
-  return statement.type === 'select' || statement.type === 'with' || statement.type === 'with recursive' ||
-    statement.type === 'union' || statement.type === 'union all' || statement.type === 'values';
-}
-
 function tableName(name: QName): string {
   return name.schema ? `${name.schema}.${name.name}` : name.name;
 }
@@ -39,12 +34,12 @@ function projectedColumns(statement: SelectFromStatement, columns: readonly Colu
   return columns.filter(({ name }) => used.some((ref) => ref.name === name && (!ref.table || ref.table.name === qualifier)));
 }
 
-function rename(relation: Relation, qualifier: string, names?: readonly { name: string }[] | null): Relation {
+function rename(relation: Relation, qualifier: string, names?: readonly { name: string }[] | null, namespace?: string): Relation {
   if (names && names.length > relation.columns.length) throw new Error(`Too many column aliases for ${qualifier}`);
   return {
     ...relation,
     columns: relation.columns.map((column, index) => ({
-      ...column, qualifier, name: names?.[index]?.name ?? column.name,
+      ...column, qualifier, namespace, name: names?.[index]?.name ?? column.name,
     })),
   };
 }
@@ -68,6 +63,14 @@ function reuse(relation: Relation): Relation {
   };
 }
 
+async function* abortableRows(source: AsyncIterable<SqlRow>, signal: AbortSignal): AsyncGenerator<SqlRow> {
+  signal.throwIfAborted();
+  for await (const row of source) {
+    signal.throwIfAborted();
+    yield row;
+  }
+}
+
 export class SqlSession {
   readonly #tables = new Map<string, TableProvider>();
 
@@ -87,7 +90,8 @@ export class SqlSession {
   stream(sql: string, options: QueryOptions = {}): { columns: readonly Column[]; rows: AsyncIterable<SqlRow> } {
     options.signal?.throwIfAborted();
     const relation = this.#queryPlan(sql, options.parameters ?? []);
-    return { columns: relation.columns, rows: relation.rows(options.signal) };
+    const rows = relation.rows(options.signal);
+    return { columns: relation.columns, rows: options.signal ? abortableRows(rows, options.signal) : rows };
   }
 
   async query(sql: string, options: QueryOptions = {}): Promise<QueryResult> {
@@ -97,10 +101,33 @@ export class SqlSession {
     return { columns, rows };
   }
 
+  async execute(sql: string, options: QueryOptions = {}): Promise<AppendResult> {
+    options.signal?.throwIfAborted();
+    const statement = parseSql(sql);
+    if (statement.type !== 'insert') throw new Error('Expected an INSERT statement');
+    const name = tableName(statement.target);
+    const target = this.#tables.get(name);
+    if (!target?.append) {
+      throw new Error(target ? 'Table is read-only: ' + name : 'Unknown table: ' + name);
+    }
+    const names = statement.columns?.map(({ name }) => name) ?? target.columns.map(({ name }) => name);
+    if (new Set(names).size !== names.length) throw new Error('INSERT target columns must be unique');
+    const columns = names.map((name) => {
+      const column = target.columns.find((candidate) => candidate.name === name);
+      if (!column) throw new Error('Unknown INSERT target column: ' + name);
+      return column;
+    });
+    const missing = target.columns.find(({ name, nullable }) => nullable === false && !names.includes(name));
+    if (missing) throw new Error('INSERT omits required column: ' + missing.name);
+    const source = this.#plan(statement.source, options.parameters ?? [], new Map());
+    if (source.columns.length !== columns.length) throw new Error('INSERT source and target have different column counts');
+    return target.append({ columns, rows: source.rows(options.signal), signal: options.signal });
+  }
+
   #queryPlan(sql: string, parameters: SqlRow): Relation {
-    const statements = parse(sql);
-    if (statements.length !== 1 || !isSelect(statements[0])) throw new Error('Expected one read-only SQL statement');
-    return this.#plan(statements[0], parameters, new Map());
+    const statement = parseSql(sql);
+    if (statement.type === 'insert') throw new Error('Expected one read-only SQL statement');
+    return this.#plan(statement, parameters, new Map());
   }
 
   #plan(statement: SelectStatement, parameters: SqlRow, tables: CommonTables): Relation {
@@ -116,11 +143,12 @@ export class SqlSession {
       }
       case 'with': {
         const scoped = new Map(tables);
-        for (const { alias, statement: query } of statement.bind) {
-          if (!isSelect(query)) throw new Error(`CTE ${alias.name} must be read-only`);
-          scoped.set(alias.name, reuse(this.#plan(query, parameters, scoped)));
+        const current = new Set<string>();
+        for (const { alias, columns, statement: query } of statement.bind) {
+          if (current.has(alias.name)) throw new Error('Duplicate CTE: ' + alias.name);
+          current.add(alias.name);
+          scoped.set(alias.name, reuse(rename(this.#plan(query, parameters, scoped), alias.name, columns)));
         }
-        if (!isSelect(statement.in)) throw new Error('Expected a read-only CTE query');
         return this.#plan(statement.in, parameters, scoped);
       }
       case 'values': {
@@ -135,7 +163,6 @@ export class SqlSession {
           async *rows(signal) { for (const row of rows) { signal?.throwIfAborted(); yield row; } },
         };
       }
-      default: throw new Error(`Unsupported SELECT form: ${statement.type}`);
     }
   }
 
@@ -144,12 +171,12 @@ export class SqlSession {
       if (from.type === 'statement') {
         return [...rename(this.#plan(from.statement, parameters, tables), from.alias, from.columnNames).columns];
       }
-      if (from.type !== 'table') throw new Error('Unsupported FROM source');
       const name = tableName(from.name);
       const table = tables.get(name) ?? this.#tables.get(name);
       if (!table) throw new Error(`Unknown table: ${name}`);
       return table.columns.map((column, index) => ({
         ...column, qualifier: from.name.alias ?? from.name.name,
+        namespace: from.name.alias === undefined ? from.name.schema : undefined,
         name: from.name.columnNames?.[index]?.name ?? column.name,
       }));
     });
@@ -159,17 +186,16 @@ export class SqlSession {
     const sources = statement.from ?? [];
     if (!sources.length) return singleRow();
     const bind = (from: From): Relation => {
-      if (from.lateral) throw new Error('LATERAL sources are not supported');
       if (from.type === 'statement') return rename(this.#plan(from.statement, parameters, tables), from.alias, from.columnNames);
-      if (from.type !== 'table') throw new Error('Unsupported FROM source');
       const name = tableName(from.name);
       const qualifier = from.name.alias ?? from.name.name;
+      const namespace = from.name.alias === undefined ? from.name.schema : undefined;
       const common = tables.get(name);
       if (common) return rename(common, qualifier, from.name.columnNames);
       const provider = this.#tables.get(name);
       if (!provider) throw new Error(`Unknown table: ${name}`);
       const columns = from.name.columnNames ? provider.columns : projectedColumns(statement, provider.columns, qualifier);
-      return rename(scanRelation(provider, name, qualifier, columns), qualifier, from.name.columnNames);
+      return rename(scanRelation(provider, name, qualifier, columns), qualifier, from.name.columnNames, namespace);
     };
     const inputs = sources.map(bind);
     if (sources.some((from) => from.join?.using)) throw new Error('JOIN USING is not supported');

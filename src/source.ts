@@ -26,6 +26,18 @@ export interface TableProvider {
   readonly columns: readonly Column[];
   readonly estimatedRows?: number;
   scan(request: ScanRequest): AsyncIterable<ColumnBatch>;
+  append?(request: AppendRequest): Promise<AppendResult>;
+}
+
+export interface AppendRequest {
+  readonly columns: readonly Column[];
+  readonly rows: AsyncIterable<SqlRow>;
+  readonly signal?: AbortSignal;
+}
+
+export interface AppendResult {
+  readonly rowsWritten: bigint;
+  readonly metadataLocation?: string;
 }
 
 export function columnVector(values: ArrayLike<SqlValue>): ColumnVector {
@@ -56,7 +68,7 @@ export function memoryTable(columns: readonly Column[], rows: readonly SqlRow[],
 
 export interface IcebergField {
   readonly name: string;
-  readonly type: string;
+  readonly type: string | { readonly type: string };
   readonly required?: boolean;
   readonly distinctValues?: number;
 }
@@ -80,7 +92,8 @@ export interface IcebergSourceOptions extends Omit<IcebergScanOptions, 'columns'
   readonly estimatedRows?: number;
 }
 
-function icebergColumnType(type: string): SqlType {
+function icebergColumnType(declared: IcebergField['type']): SqlType {
+  const type = typeof declared === 'string' ? declared : declared.type;
   if (type.startsWith('decimal(')) return 'decimal';
   switch (type) {
     case 'int': return 'integer';

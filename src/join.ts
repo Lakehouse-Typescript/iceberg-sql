@@ -1,5 +1,5 @@
-import type { Expr } from 'pgsql-ast-parser';
-import { columnIndex, compileExpression, expressionChildren } from './expression.ts';
+import type { Expr } from './sql/ast.ts';
+import { columnIndex, compileExpression, expressionChildren, matchesQualifier } from './expression.ts';
 import type { ScopeColumn } from './expression.ts';
 import type { Relation } from './plan.ts';
 import { keyPart, rowKey, truth } from './values.ts';
@@ -25,13 +25,13 @@ export function impliedConjunctions(expression: Expr | null | undefined): Expr[]
 
 export function references(expression: Expr): number {
   if (expression.type === 'ref') return 1;
-  if (['select', 'with', 'with recursive', 'values', 'union', 'union all'].includes(expression.type)) return Infinity;
+  if (expression.type === 'select' || expression.type === 'with' || expression.type === 'values') return Infinity;
   return expressionChildren(expression).reduce((count, child) => count + references(child), 0);
 }
 
 export function usesOnly(expression: Expr, columns: readonly ScopeColumn[]): boolean {
   if (expression.type === 'ref') {
-    return columns.some((column) => column.name === expression.name && (!expression.table || column.qualifier === expression.table.name));
+    return columns.some((column) => column.name === expression.name && matchesQualifier(column, expression.table));
   }
   return expressionChildren(expression).every((child) => usesOnly(child, columns));
 }
@@ -97,9 +97,7 @@ function estimateJoin(left: Relation, right: Relation, keys: readonly [number, n
 export function joinRelations(left: Relation, right: Relation, type: 'INNER JOIN' | 'CROSS JOIN' | 'LEFT JOIN' | 'RIGHT JOIN' | 'FULL JOIN', conditions: readonly Expr[], parameters: SqlRow): Relation {
   const columns = [...left.columns, ...right.columns];
   const keys = keysFor(left, right, conditions);
-  const predicates = conditions
-    .filter((condition) => Number.isFinite(references(condition)) && usesOnly(condition, columns))
-    .map((condition) => compileExpression(condition, { columns, parameters }));
+  const predicates = conditions.map((condition) => compileExpression(condition, { columns, parameters }));
   const preserveLeft = type === 'LEFT JOIN' || type === 'FULL JOIN';
   const preserveRight = type === 'RIGHT JOIN' || type === 'FULL JOIN';
   const leftKeys = keys.map(([index]) => index);
@@ -175,7 +173,9 @@ export function joinInnerInputs(inputs: readonly Relation[], conditions: readonl
       }
     }
     const next = remaining.splice(bestIndex, 1)[0];
-    const eligible = conditions.filter((condition) => !usesOnly(condition, result.columns) && !usesOnly(condition, next.columns));
+    const columns = [...result.columns, ...next.columns];
+    const eligible = conditions.filter((condition) => Number.isFinite(references(condition)) && usesOnly(condition, columns) &&
+      !usesOnly(condition, result.columns) && !usesOnly(condition, next.columns));
     result = joinRelations(result, next, 'INNER JOIN', eligible, parameters);
   }
   const columns = inputs.flatMap((input) => input.columns);
