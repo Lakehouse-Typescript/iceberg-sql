@@ -1,0 +1,374 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import {
+  decimal,
+  memoryTable,
+  SqlSession,
+  timestamp,
+} from '../src/index.ts';
+import type { Column, ScanRequest, TableProvider } from '../src/index.ts';
+import { parseSql } from '../src/parser/parse.ts';
+import { requireValue } from '../src/shared/require-value.ts';
+import { loadPartitionProgram } from './fixture-values.ts';
+
+test('evaluates Spark-style string functions, including Unicode and null concatenation', async () => {
+  const sql = new SqlSession();
+  const result = await sql.query(
+    "SELECT lower('ClOÉ'), upper('ClOé'), length('a😀é'),\n" +
+      "    trim('  spaced  '), trim(leading '😀' FROM " +
+      "'😀😀abc😀'), trim(trailing FROM '  spaced  '),\n" +
+      "    concat('order-', 7, '-east'), concat('a', NULL), 'a' " +
+      "|| NULL, 'x' || (2 + 3) || 'z',\n" +
+      "    char_length('abc  ')",
+  );
+  assert.deepEqual(result.rows, [
+    [
+      'cloé',
+      'CLOÉ',
+      3,
+      'spaced',
+      'abc😀',
+      '  spaced',
+      'order-7-east',
+      null,
+      null,
+      'x5z',
+      5,
+    ],
+  ]);
+  assert.deepEqual(
+    result.columns.map(({ type }) => type),
+    [
+      'string',
+      'string',
+      'integer',
+      'string',
+      'string',
+      'string',
+      'string',
+      'string',
+      'string',
+      'string',
+      'integer',
+    ],
+  );
+  assert.deepEqual(
+    (await sql.query(`SELECT length(NULL), trim(NULL), trim('text', NULL)`))
+      .rows,
+    [[null, null, null]],
+  );
+  assert.deepEqual(
+    parseSql("SELECT '9' || 8 + 3"),
+    parseSql("SELECT ('9' || 8) + 3"),
+  );
+});
+
+test('preserves common decimal precision and scale for LEAST and GREATEST', async () => {
+  const sql = new SqlSession();
+  const result = await sql.query(
+    'SELECT LEAST(1, 2.5), GREATEST(3, 2.5), LEAST(NULL, 2.5)',
+  );
+  assert.deepEqual(result.rows, [[
+    decimal('1.0'), decimal('3.0'), decimal('2.5'),
+  ]]);
+  assert.deepEqual(
+    result.columns.map(({ icebergType }) => icebergType),
+    ['decimal(11,1)', 'decimal(11,1)', 'decimal(2,1)'],
+  );
+});
+
+test('rounds exact decimal and integer values and integrates scalar functions with aggregation', async () => {
+  const sql = new SqlSession();
+  const result = await sql.query(
+    'SELECT round(9.995, 2), round(-9.995, 2), round(149, -2), ' +
+      'round(-150, -2),\n' +
+      '    round(9007199254740993, -1), abs(-9007199254740993), ' +
+      'abs(-1.230), nullif(7, 7.00), nullif(7, NULL),\n' +
+      '    greatest(NULL, 9007199254740993, 5), least(NULL, 2, ' +
+      '1.25), least(NULL, NULL)',
+  );
+  assert.deepEqual(result.rows, [
+    [
+      decimal('10.00'),
+      decimal('-10.00'),
+      100,
+      -200,
+      9007199254740990n,
+      9007199254740993n,
+      decimal('1.230'),
+      null,
+      7,
+      9007199254740993n,
+      decimal('1.25'),
+      null,
+    ],
+  ]);
+  assert.deepEqual(
+    result.columns.map(({ type }) => type),
+    [
+      'decimal',
+      'decimal',
+      'integer',
+      'integer',
+      'bigint',
+      'bigint',
+      'decimal',
+      'integer',
+      'integer',
+      'bigint',
+      'decimal',
+      'unknown',
+    ],
+  );
+  const grouped = await sql.query(
+    'SELECT lower(trim(region)) AS region, round(sum(amount), ' +
+      '$1) FROM\n' +
+      "    (VALUES (' WEST ', 1.255), ('west', 2.000), ('East', " +
+      '4.125)) AS events(region, amount)\n' +
+      '    GROUP BY lower(trim(region)) ORDER BY region',
+    { parameters: [2] },
+  );
+  assert.deepEqual(grouped.rows, [
+    ['east', decimal('4.13')],
+    ['west', decimal('3.26')],
+  ]);
+  await assert.rejects(
+    sql.query('SELECT round(2.34, x) FROM (VALUES (1)) t(x)'),
+    /ROUND scale must be constant/,
+  );
+  await assert.rejects(
+    sql.query("SELECT round('text')"),
+    /ROUND expects numeric/,
+  );
+  await assert.rejects(
+    sql.query('SELECT lower()'),
+    /LOWER expects 1 arguments/,
+  );
+});
+
+test('casts date-only strings to midnight in both timestamp types', async () => {
+  const sql = new SqlSession();
+  const { rows } = await sql.query(`
+    SELECT CAST(' 2024-02-29 ' AS TIMESTAMP_LTZ),
+           CAST('2024-02-29' AS TIMESTAMP_NTZ),
+           TRY_CAST('2023-02-29' AS TIMESTAMP_NTZ)
+  `);
+  assert.deepEqual(rows, [[
+    timestamp('2024-02-29T00:00:00Z'),
+    timestamp('2024-02-29T00:00:00'),
+    null,
+  ]]);
+  await assert.rejects(
+    sql.query("SELECT CAST('2023-02-29' AS TIMESTAMP_LTZ)"),
+    /Invalid timestamp/,
+  );
+});
+
+test('truncates timestamps by UTC calendar units and treats invalid units as null', async () => {
+  const { columns, rows } = await new SqlSession()
+    .query(`SELECT date_trunc('week', DATE '2026-11-29'),
+    date_trunc('quarter', TIMESTAMP '2024-02-29 21:22:23.123456789'),
+    date_trunc('microsecond', TIMESTAMP '1969-12-31 23:59:59.999999999'),
+    date_trunc('day', TIMESTAMP WITH TIME ZONE '2026-11-29T00:01:00+01:00'),
+    date_trunc('MM', '2024-02-29'), date_trunc('invalid', DATE '2024-02-29')`);
+  assert.deepEqual(
+    columns.map(({ type }) => type),
+    [
+      'timestamp',
+      'timestamp',
+      'timestamp',
+      'timestamptz',
+      'timestamp',
+      'timestamp',
+    ],
+  );
+  assert.deepEqual(rows, [
+    [
+      timestamp('2026-11-23T00:00:00'),
+      timestamp('2024-01-01T00:00:00'),
+      timestamp('1969-12-31T23:59:59.999999'),
+      timestamp('2026-11-28T00:00:00Z'),
+      timestamp('2024-02-01T00:00:00'),
+      null,
+    ],
+  ]);
+});
+
+test('compares values with IS DISTINCT FROM and paginates SELECT and set queries with FETCH', async () => {
+  const sql = new SqlSession();
+  assert.deepEqual(
+    (
+      await sql.query(
+        'SELECT NULL IS DISTINCT FROM NULL, 1 IS NOT DISTINCT FROM ' +
+          'NULL,\n' +
+          '    NULL IS DISTINCT FROM 1, 1 IS NOT DISTINCT FROM 1.0, ' +
+          'NOT 1 IS DISTINCT FROM 1,\n' +
+          "    'a' || 'b' IS NOT DISTINCT FROM 'ab' AND true",
+      )
+    ).rows,
+    [[false, false, true, true, true, true]],
+  );
+  assert.deepEqual(
+    (
+      await sql.query(`SELECT x FROM (VALUES (3), (1), (2)) t(x)
+    ORDER BY x OFFSET 1 ROWS FETCH NEXT ROW ONLY`)
+    ).rows,
+    [[2]],
+  );
+  assert.deepEqual(
+    (
+      await sql.query(
+        `SELECT 3 UNION ALL SELECT 1 UNION ALL SELECT 2
+    ORDER BY 1 FETCH FIRST $1 ROWS ONLY`,
+        { parameters: [2] },
+      )
+    ).rows,
+    [[1], [2]],
+  );
+  await assert.rejects(
+    sql.query('SELECT 1 LIMIT ALL FETCH NEXT ROW ONLY'),
+    /Use either FETCH or LIMIT/,
+  );
+});
+
+test('keeps only the requested ordered page and preserves encounter order for ties', async () => {
+  const data = Array.from({ length: 500 }, (_, id) => [
+    id,
+    id % 7 === 0 ? null : (id * 43) % 23,
+  ]);
+  const sql = new SqlSession().register(
+    'scores',
+    memoryTable(
+      [
+        { name: 'id', type: 'integer' },
+        { name: 'score', type: 'integer' },
+      ],
+      data,
+      19,
+    ),
+  );
+  const statement = 'SELECT id FROM scores ORDER BY score DESC NULLS FIRST';
+  const full = (await sql.query(statement)).rows;
+  for (const [offset, limit] of [
+    [0, 1],
+    [5, 8],
+    [70, 6],
+    [485, 40],
+    [499, 0],
+  ] satisfies [number, number][]) {
+    const page = statement + ' LIMIT $1 OFFSET $2';
+    const options = { parameters: [limit, offset] };
+    assert.deepEqual(
+      (await sql.query(page, options)).rows,
+      full.slice(offset, offset + limit),
+    );
+    const plan = await sql.explain(page, options);
+    assert.equal(plan.inputs?.[0]?.operator, 'TopN');
+    assert.equal(plan.inputs?.[0]?.detail, `retain ${offset + limit}`);
+  }
+  assert.equal((await sql.explain(statement)).operator, 'Sort');
+});
+
+test('merges bounded scan partitions using hidden sort keys and stable ties before pagination', async () => {
+  const samples = [
+    { id: [1, 2, 3, 4, 5], score: [7, 9, 9, 6, 5] },
+    { id: [6, 7, 8, 9, 10], score: [9, 10, 9, null, 11] },
+  ];
+  const columns: readonly Column[] = [
+    { name: 'id', type: 'integer', icebergType: 'int' },
+    { name: 'score', type: 'integer', icebergType: 'int' },
+  ];
+  let runs = 0;
+  const provider: TableProvider = {
+    ...memoryTable(
+      columns,
+      samples.flatMap(({ id, score }) =>
+        id.map((value, index) => [
+          value,
+          requireValue(score[index], 'Missing score'),
+        ]),
+      ),
+    ),
+    exposesDecimalCoefficients: true,
+    async runColumnPartitions<T>(
+      request: ScanRequest,
+      program: URL,
+      input: unknown,
+    ) {
+      assert.equal(program.pathname.split('/').pop(), 'top-n-partition.ts');
+      assert.deepEqual(
+        request.columns.map(({ name }) => name),
+        ['id', 'score'],
+      );
+      runs++;
+      request.telemetry?.partitionRows?.(10n);
+      const run = await loadPartitionProgram<T>(program);
+      return Promise.all(
+        samples.map((columns) =>
+          run(
+            (async function* () {
+              yield { rowCount: columns.id.length, columns };
+            })(),
+            input,
+          ),
+        ),
+      );
+    },
+  };
+  const sql = new SqlSession().register('scores', provider);
+  const statement =
+    'SELECT id + 100 AS result FROM scores ORDER BY score DESC ' +
+    'NULLS FIRST LIMIT 5 OFFSET 1';
+  assert.deepEqual((await sql.query(statement)).rows, [
+    [110],
+    [107],
+    [102],
+    [103],
+    [106],
+  ]);
+  assert.equal(runs, 1);
+  const plan = await sql.explainAnalyze(statement);
+  assert.equal(runs, 2);
+  assert.equal(plan.outputRows, 5n);
+  const topN = plan.inputs?.[0];
+  assert.equal(topN?.outputRows, 6n);
+  assert.equal(topN?.inputs?.[0]?.outputRows, 10n);
+  assert.equal(topN?.inputs?.[0]?.inputs?.[0]?.outputRows, 10n);
+});
+
+test('skips column values outside an unordered page through derived projections', async () => {
+  const reads: number[] = [];
+  let closed = false;
+  const sql = new SqlSession().register('events', {
+    columns: [{ name: 'id', type: 'integer' }],
+    async *scan() {
+      try {
+        for (let start = 0; start < 12; start += 4) {
+          yield {
+            rowCount: 4,
+            vectors: [
+              {
+                get(row) {
+                  reads.push(start + row);
+                  return start + row;
+                },
+              },
+            ],
+          };
+        }
+      } finally {
+        closed = true;
+      }
+    },
+  });
+  const page =
+    'SELECT k FROM (SELECT id AS k FROM events) q LIMIT 2 OFFSET 5';
+  assert.deepEqual((await sql.query(page)).rows, [[5], [6]]);
+  assert.deepEqual(reads, [5, 6]);
+  assert.equal(closed, true);
+  reads.length = 0;
+  closed = false;
+  assert.equal((await sql.explainAnalyze(page)).outputRows, 2n);
+  assert.deepEqual(reads, [5, 6]);
+  assert.equal(closed, true);
+});
