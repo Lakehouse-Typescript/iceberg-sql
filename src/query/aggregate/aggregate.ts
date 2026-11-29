@@ -1,0 +1,326 @@
+import { SqlError } from '../../shared/errors.ts';
+import type { Expr, ExprCall } from '../../parser/ast.ts';
+import type { ExpressionContext } from '../../expression/expression.ts';
+import {
+  compileExpression,
+  expressionChildren,
+  expressionKey,
+  isAggregate,
+} from '../../expression/expression.ts';
+import type { SqlRow, SqlValue } from '../../values/values.ts';
+import type { GroupingPlan } from './grouping.ts';
+import type { RowBatch } from '../../query-plan/plan.ts';
+import type { ColumnBatch } from '../../table-source/source.ts';
+import {
+  groupColumnBatches,
+  groupingColumnSlots,
+  prepareColumnAggregation,
+} from './column-aggregate.ts';
+
+import { specification } from './aggregate-specification.ts';
+import type {
+  Accumulator,
+  AggregateSpec,
+  VectorAggregate,
+} from './aggregate-specification.ts';
+import { requireValue } from '../../shared/require-value.ts';
+import {
+  executeGroupingSets,
+  executeRowAggregates,
+} from './aggregate-groups.ts';
+import type { Group, GroupOperations } from './aggregate-groups.ts';
+import type { MemoryReservation } from '../../runtime/working-memory.ts';
+
+export function collectAggregates(expressions: readonly Expr[]): ExprCall[] {
+  const result: ExprCall[] = [];
+  function visit(expression: Expr): void {
+    if (isAggregate(expression)) {
+      result.push(expression);
+    } else {
+      expressionChildren(expression).forEach(visit);
+    }
+  }
+  expressions.forEach(visit);
+  return result;
+}
+
+function shareArithmetic(
+  calls: readonly ExprCall[],
+  context: ExpressionContext,
+): ExpressionContext {
+  const expressions = new Map<string, Expr[]>();
+  function visit(expr: Expr): boolean {
+    if (context.computed?.has(expr) || context.subqueries?.has(expr)) {
+      return false;
+    }
+    let pure = true;
+    for (const child of expressionChildren(expr)) {
+      if (!visit(child)) {
+        pure = false;
+      }
+    }
+    if (
+      expr.type === 'binary' &&
+      (expr.op === '+' || expr.op === '-' || expr.op === '*') &&
+      pure
+    ) {
+      const key = expressionKey(expr, context.columns);
+      const known = expressions.get(key);
+      if (known) {
+        known.push(expr);
+      } else {
+        expressions.set(key, [expr]);
+      }
+      return true;
+    }
+    return (
+      expr.type === 'ref' ||
+      expr.type === 'integer' ||
+      expr.type === 'numeric' ||
+      expr.type === 'parameter'
+    );
+  }
+  for (const call of calls) {
+    for (const arg of call.args) {
+      visit(arg);
+    }
+  }
+  const computed = new Map(context.computed);
+  const shared = { ...context, computed };
+  for (const matches of expressions.values()) {
+    const [first, second] = matches;
+    if (!first || !second) {
+      continue;
+    }
+    const read = compileExpression(first, shared);
+    let previous: SqlRow | undefined;
+    let value: SqlValue = null;
+    const memoize = (row: SqlRow) => {
+      if (row !== previous) {
+        value = read(row);
+        previous = row;
+      }
+      return value;
+    };
+    for (const match of matches) {
+      computed.set(match, memoize);
+    }
+  }
+  return shared;
+}
+
+export function prepareFrameAggregate(
+  call: ExprCall,
+  context: ExpressionContext,
+) {
+  if (call.distinct) {
+    throw new SqlError(
+      'UNSUPPORTED_FEATURE',
+      'Window aggregates require a non-DISTINCT argument',
+    );
+  }
+  const spec = specification(call, context);
+  const empty = spec.create();
+  return (
+    rows: readonly SqlRow[],
+    signal?: AbortSignal,
+    memory?: MemoryReservation,
+  ) => {
+    let width = 1;
+    while (width < rows.length) {
+      width *= 2;
+    }
+    memory?.adjust(width * 2 * 96);
+    const tree: Accumulator[] = new Array(width * 2);
+    const stateAt = (index: number) =>
+      requireValue(tree[index], 'Missing frame aggregate state');
+    for (let i = 0; i < width; i++) {
+      signal?.throwIfAborted();
+      const row = rows[i];
+      const state = row ? spec.create() : empty;
+      if (row) {
+        spec.add(state, row, memory);
+      }
+      tree[width + i] = state;
+    }
+    for (let i = width - 1; i > 0; i--) {
+      tree[i] = spec.merge(stateAt(2 * i), stateAt(2 * i + 1));
+    }
+    let previousStart = -1,
+      previousEnd = -1;
+    let value: SqlValue = null;
+    return (start: number, end: number): SqlValue => {
+      if (previousStart === start && previousEnd === end) {
+        return value;
+      }
+      let left = empty;
+      let right = empty;
+      for (
+        let lo = start + width, hi = end + width;
+        lo < hi;
+        lo = Math.floor(lo / 2), hi = Math.floor(hi / 2)
+      ) {
+        if (lo % 2) {
+          left = spec.merge(left, stateAt(lo++));
+        }
+        if (hi % 2) {
+          right = spec.merge(stateAt(--hi), right);
+        }
+      }
+      previousStart = start;
+      previousEnd = end;
+      value = spec.finish(spec.merge(left, right));
+      return value;
+    };
+  };
+}
+
+function vectorExecution(
+  grouping: GroupingPlan,
+  context: ExpressionContext,
+  specs: readonly AggregateSpec[],
+  { initial, result }: GroupOperations,
+) {
+  const indices = groupingColumnSlots(grouping.keys, context);
+  const vectors = specs.map(({ vector }) => vector);
+  if (
+    !indices ||
+    !vectors.every(
+      (vector): vector is VectorAggregate => vector !== undefined,
+    )
+  ) {
+    return;
+  }
+  if (
+    !indices.length &&
+    vectors.length &&
+    vectors.every(({ slot }) => slot === 'rows')
+  ) {
+    return async function* (
+      input: AsyncIterable<ColumnBatch, unknown, unknown>,
+      signal?: AbortSignal,
+    ) {
+      let count = 0n;
+      for await (const { rowCount } of input) {
+        signal?.throwIfAborted();
+        count += BigInt(rowCount);
+      }
+      yield [
+        ...context.columns.map(() => null),
+        ...vectors.map(() => count),
+      ];
+    };
+  }
+  const collect = groupColumnBatches(
+    indices,
+    context.columns,
+    initial,
+    (group, columns, row) => {
+      for (const [index, { slot, add }] of vectors.entries()) {
+        add(
+          stateAt(group, index),
+          slot === 'rows'
+            ? 1
+            : requireValue(columns[slot], 'Missing aggregate column').get(row),
+          null,
+        );
+      }
+    },
+  );
+  return async function* (
+    input: AsyncIterable<ColumnBatch, unknown, unknown>,
+    signal?: AbortSignal,
+  ) {
+    const groups = requireValue(
+      await collect(input, signal),
+      'Missing vector aggregate groups',
+    );
+    for (const group of groups) {
+      signal?.throwIfAborted();
+      yield result(group);
+    }
+  };
+}
+
+function stateAt(group: Group, index: number): Accumulator {
+  return requireValue(group.accumulators[index], 'Missing aggregate state');
+}
+
+export function prepareAggregation(
+  grouping: GroupingPlan,
+  calls: readonly ExprCall[],
+  context: ExpressionContext,
+  columnInput?: { decimalCoefficients?: boolean },
+) {
+  const keys = grouping.keys.map((expr) => compileExpression(expr, context));
+  const aggregateContext = shareArithmetic(calls, context);
+  const bindVectors = Boolean(columnInput && !grouping.sets);
+  const computed = new Map(context.computed);
+  const signatures = new Map<string, number>();
+  const specs: AggregateSpec[] = [];
+  const uniqueCalls: ExprCall[] = [];
+  for (const call of calls) {
+    const signature = JSON.stringify(call);
+    let index = signatures.get(signature);
+    if (index === undefined) {
+      index = specs.length;
+      signatures.set(signature, index);
+      specs.push(specification(call, aggregateContext, bindVectors));
+      uniqueCalls.push(call);
+    }
+    const slot = context.columns.length + index;
+    computed.set(call, (row) =>
+      requireValue(row[slot], 'Missing aggregate output'),
+    );
+  }
+  const initial = (row: SqlRow): Group => ({
+    row,
+    accumulators: specs.map((spec) => spec.create()),
+  });
+  const empty = () => initial(context.columns.map(() => null));
+  const result = (group: Group): SqlRow => [
+    ...group.row,
+    ...specs.map((spec, i) => spec.finish(stateAt(group, i))),
+  ];
+  const accumulate = (
+    group: Group, row: SqlRow, memory?: MemoryReservation,
+  ) => {
+    for (const [index, spec] of specs.entries()) {
+      spec.add(stateAt(group, index), row, memory);
+    }
+  };
+  const groupingOffset = context.columns.length + specs.length;
+  const operations = { initial, empty, result, accumulate };
+  const sets = grouping.sets;
+  const executeColumns =
+    bindVectors && columnInput?.decimalCoefficients
+      ? prepareColumnAggregation(grouping.keys, uniqueCalls, context)
+      : undefined;
+  return {
+    context: { ...context, computed },
+    groupingOffset,
+    emptyRow: () => result(empty()),
+    executeColumns,
+    executeVectorColumns:
+      bindVectors && !executeColumns
+        ? vectorExecution(grouping, context, specs, operations)
+        : undefined,
+    execute(
+      input: AsyncIterable<SqlRow, unknown, unknown>,
+      signal?: AbortSignal,
+      batches?: AsyncIterable<RowBatch, unknown, unknown>,
+    ) {
+      return sets
+        ? executeGroupingSets(
+            grouping,
+            sets,
+            keys,
+            context,
+            operations,
+            input,
+            signal,
+          )
+        : executeRowAggregates(keys, operations, input, signal, batches);
+    },
+  };
+}
