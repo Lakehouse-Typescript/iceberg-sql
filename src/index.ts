@@ -1,10 +1,97 @@
-export { SqlSession } from './session.ts';
-export type { QueryOptions, QueryResult } from './session.ts';
-export type { PlanStep } from './plan.ts';
-export { columnVector, icebergSource, memoryTable } from './source.ts';
-export type { AppendRequest, AppendResult, Column, ColumnBatch, ColumnVector, IcebergField, IcebergScanTable, IcebergSourceOptions, ScanRequest, TableProvider } from './source.ts';
-export { writableIcebergSource } from './iceberg-write.ts';
-export type { IcebergAppendTable } from './iceberg-write.ts';
-export { SqlSyntaxError } from './sql/tokenize.ts';
-export { date, decimal, formatDate, formatDecimal } from './values.ts';
-export type { Decimal, SqlDate, SqlRow, SqlType, SqlValue } from './values.ts';
+export { SqlSession } from './session/session.ts';
+export type {
+  ExecuteResult,
+  QueryOptions,
+  QueryResult,
+  QueryStream,
+} from './session/session.ts';
+export type { PlanStep } from './query-plan/plan.ts';
+export type { AnalyzedPlanStep } from './runtime/profile.ts';
+export type { ScanTelemetry } from './table-source/source.ts';
+export { columnVector, memoryTable } from './table-source/source.ts';
+export { icebergSource } from './iceberg/scan/table-source.ts';
+export type {
+  AppendRequest,
+  AppendResult,
+  Column,
+  ColumnBatch,
+  ColumnVector,
+  CountRequest,
+  IcebergCountOptions,
+  IcebergField,
+  IcebergScanOptions,
+  IcebergScanTable,
+  IcebergSnapshotSelection,
+  IcebergSourceOptions,
+  MutationResult,
+  ScanRequest,
+  TableCommandResult,
+  TableProvider,
+} from './table-source/source.ts';
+export type { ScanPredicate } from './table-source/scan-predicate.ts';
+export type {
+  IcebergChange,
+  IcebergRangeRead,
+  IcebergRangeScanOptions,
+} from './table-source/source.ts';
+export type {
+  IcebergFieldType,
+  IcebergNestedType,
+} from './table-source/source.ts';
+export type {
+  IcebergMetadataTable,
+} from './iceberg/scan/metadata-table-source.ts';
+export type {
+  IcebergSchema, IcebergSnapshotMetadata,
+} from './iceberg/table-metadata.ts';
+export {
+  icebergLocalCatalog, icebergRestCatalog,
+} from './iceberg/catalog/catalog.ts';
+export type {
+  IcebergLocalCatalog,
+  IcebergRestCatalog,
+  SqlCatalog,
+  SqlOperationOptions,
+  SqlTableDefinition,
+  SqlTableIdentifier,
+} from './iceberg/catalog/catalog.ts';
+export {
+  writableIcebergSource,
+} from './iceberg/write/writable-table-source.ts';
+export type {
+  IcebergAppendTable,
+} from './iceberg/write/writable-table-source.ts';
+export type {
+  IcebergMutationTable,
+  NativeMergeOptions,
+  NativeMergeAction,
+  NativeRow,
+  NativeUpdate,
+} from './iceberg/write/row-mutations.ts';
+export type {
+  MutationRequest, RowAction, RowPatch,
+} from './session/mutation.ts';
+export { getSqlErrorCode, SqlError, SqlSyntaxError } from './shared/errors.ts';
+export type { SqlErrorCode } from './shared/errors.ts';
+export { SqlLimitError } from './runtime/limits.ts';
+export type { SqlLimits, SqlSessionOptions } from './runtime/limits.ts';
+export {
+  binary, date, decimal, formatDate, formatDecimal, time,
+} from './values/values.ts';
+export type {
+  Decimal,
+  SqlBinary,
+  SqlDate,
+  SqlTime,
+  SqlVariant,
+  SqlList,
+  SqlMap,
+  SqlRow,
+  SqlStruct,
+  SqlType,
+  SqlValue,
+} from './values/values.ts';
+export { formatTimestamp, timestamp } from './values/timestamp.ts';
+export type { SqlTimestamp } from './values/timestamp.ts';
+export { formatInterval, interval } from './values/interval.ts';
+export type { SqlInterval, SqlIntervalType } from './values/interval.ts';
