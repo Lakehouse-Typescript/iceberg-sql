@@ -1,0 +1,146 @@
+import { invalidArgument } from '../../shared/errors.ts';
+import type { Expr, Join } from '../../parser/ast.ts';
+import { columnIndex } from '../../expression/expression.ts';
+import type { ScopeColumn } from '../../expression/expression.ts';
+import {
+  checkComparable,
+  comparisonCoercion,
+  mergeTypes,
+  promoteValue,
+} from '../../values/values.ts';
+import type { SqlRow } from '../../values/values.ts';
+import { decimalScale } from '../../query-plan/output-column.ts';
+import { joinColumn, joinValue } from './join-keys.ts';
+import { identifierKey } from '../../parser/identifiers.ts';
+
+export interface NamedJoinColumns {
+  readonly names: readonly string[];
+  readonly pairs: readonly [number, number][];
+  readonly columns: readonly ScopeColumn[];
+  project(row: SqlRow): SqlRow;
+}
+
+function fullJoinKey(left: ScopeColumn, right: ScopeColumn): ScopeColumn {
+  const type =
+    comparisonCoercion([left.type, right.type]) ??
+    mergeTypes(left.type, right.type);
+  if (type === 'double') {
+    return {
+      name: left.name,
+      type,
+      icebergType:
+        left.icebergType === 'float' && right.icebergType === 'float'
+          ? 'float'
+          : 'double',
+    };
+  }
+  const leftScale = decimalScale(left.icebergType);
+  const rightScale = decimalScale(right.icebergType);
+  if (
+    type === 'decimal' &&
+    (leftScale !== undefined || rightScale !== undefined)
+  ) {
+    return {
+      name: left.name,
+      type,
+      icebergType: `decimal(38,${Math.max(leftScale ?? 0, rightScale ?? 0)})`,
+    };
+  }
+  const storage =
+    right.type === type &&
+    (left.type !== type || right.icebergType === `${type}_ns`)
+      ? right
+      : left;
+  return {
+    name: left.name,
+    type,
+    icebergType: storage.icebergType,
+    icebergFieldType: storage.icebergFieldType,
+  };
+}
+
+export function namedJoinColumns(
+  left: readonly ScopeColumn[],
+  right: readonly ScopeColumn[],
+  join: Join,
+): NamedJoinColumns | undefined {
+  if (!join.using && !join.natural) {
+    return;
+  }
+  const common = new Set(
+    right
+      .filter((column) => !column.qualifiedOnly)
+      .map(({ name }) => identifierKey(name)),
+  );
+  const names = join.using?.map(({ name }) => name) ?? [
+    ...new Set(
+      left
+        .filter(
+          (column) =>
+            !column.qualifiedOnly && common.has(identifierKey(column.name)),
+        )
+        .map(({ name }) => name),
+    ),
+  ];
+  if (new Set(names.map(identifierKey)).size !== names.length) {
+    throw invalidArgument('Duplicate column in JOIN USING');
+  }
+  if (!names.length) {
+    return;
+  }
+
+  const pairs = names.map((name): [number, number] => {
+    const reference: Expr = { type: 'ref', name };
+    const pair: [number, number] = [
+      columnIndex(left, reference),
+      columnIndex(right, reference),
+    ];
+    checkComparable(
+      joinColumn(left, pair[0]).type,
+      joinColumn(right, pair[1]).type,
+    );
+    return pair;
+  });
+  const full = join.type === 'FULL JOIN';
+  const fromRight = join.type === 'RIGHT JOIN';
+  const sources = [...left, ...right];
+  const slots = pairs.map(([a, b]): [number, number] => [a, left.length + b]);
+  const keySlots = new Set(slots.flat());
+  const retained = [
+    ...slots.flatMap(([a, b]) =>
+      (full ? [a, b] : [fromRight ? a : b]).filter(
+        (slot) => joinColumn(sources, slot).qualifier !== undefined,
+      ),
+    ),
+    ...sources.flatMap((_column, slot) => (keySlots.has(slot) ? [] : [slot])),
+  ];
+  const keys = slots.map(([a, b]) =>
+    full
+      ? fullJoinKey(joinColumn(sources, a), joinColumn(sources, b))
+      : joinColumn(sources, fromRight ? b : a),
+  );
+  return {
+    names,
+    pairs,
+    columns: [
+      ...keys,
+      ...retained.map((slot) => {
+        const column = joinColumn(sources, slot);
+        return keySlots.has(slot)
+          ? { ...column, qualifiedOnly: true }
+          : column;
+      }),
+    ],
+    project: (row) => [
+      ...slots.map(([a, b], i) =>
+        full
+          ? promoteValue(
+              joinValue(row, a) ?? joinValue(row, b),
+              joinColumn(keys, i).type,
+            )
+          : joinValue(row, fromRight ? b : a),
+      ),
+      ...retained.map((slot) => joinValue(row, slot)),
+    ],
+  };
+}
