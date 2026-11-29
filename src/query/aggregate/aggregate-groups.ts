@@ -1,0 +1,250 @@
+import { columnAccess } from '../../expression/expression.ts';
+import type {
+  Evaluate,
+  ExpressionContext,
+} from '../../expression/expression.ts';
+import { groupingBit } from './grouping.ts';
+import type { GroupingPlan } from './grouping.ts';
+import type { Accumulator } from './aggregate-specification.ts';
+import { forEachRow } from '../../query-plan/plan.ts';
+import type { RowBatch } from '../../query-plan/plan.ts';
+import { requireValue } from '../../shared/require-value.ts';
+import { hashKey, keyPart, rowKey } from '../../values/values.ts';
+import type { HashKey, SqlRow, SqlValue } from '../../values/values.ts';
+import { workingMemory } from '../../runtime/working-memory.ts';
+import type { MemoryReservation } from '../../runtime/working-memory.ts';
+
+export interface Group {
+  readonly row: SqlRow;
+  readonly accumulators: Accumulator[];
+}
+
+interface GroupingLevel {
+  readonly mask: bigint;
+  readonly members: ReadonlySet<number>;
+  readonly positions: readonly number[];
+  readonly omittedColumns: readonly number[];
+  readonly groups: Map<string, Group & { readonly keys: SqlRow }>;
+}
+
+export interface GroupOperations {
+  readonly initial: (row: SqlRow) => Group;
+  readonly empty: () => Group;
+  readonly result: (group: Group) => SqlRow;
+  readonly accumulate: (
+    group: Group, row: SqlRow, memory?: MemoryReservation,
+  ) => void;
+}
+
+function reserveGroup(
+  memory: MemoryReservation | undefined,
+  group: Group,
+  key: HashKey,
+  keys?: SqlRow,
+): void {
+  if (!memory) {
+    return;
+  }
+  memory.row(group.row, 64 + group.accumulators.length * 96);
+  memory.value(key, 40);
+  if (keys) {
+    memory.row(keys, 0);
+  }
+}
+
+function prepareLevels(
+  sets: NonNullable<GroupingPlan['sets']>,
+  sourceSlots: readonly (number | undefined)[],
+  signal?: AbortSignal,
+  memory?: MemoryReservation,
+): GroupingLevel[] {
+  const width = sourceSlots.length;
+  const all = (1n << BigInt(width)) - 1n;
+  const levels: GroupingLevel[] = [];
+  for (const mask of sets.masks()) {
+    signal?.throwIfAborted();
+    memory?.adjust(160 + 24 * width);
+    const positions: number[] = [];
+    const omittedColumns: number[] = [];
+    for (const [index, slot] of sourceSlots.entries()) {
+      if (mask & groupingBit(width, index)) {
+        positions.push(index);
+      } else if (slot !== undefined) {
+        omittedColumns.push(slot);
+      }
+    }
+    levels.push({
+      positions,
+      members: new Set(positions),
+      omittedColumns,
+      mask: all ^ mask,
+      groups: new Map<string, Group & { readonly keys: SqlRow }>(),
+    });
+  }
+  return levels;
+}
+
+function groupingKey(positions: readonly number[], values: SqlRow): string {
+  const [first, second] = positions;
+  if (first === undefined) {
+    return '';
+  }
+  if (second === undefined) {
+    return keyPart(requireValue(values[first], 'Missing grouping value'));
+  }
+  return rowKey(positions.map((index) =>
+    requireValue(values[index], 'Missing grouping value')));
+}
+
+function groupingRow(row: SqlRow, omitted: readonly number[]): SqlRow {
+  if (!omitted.length) {
+    return row;
+  }
+  const fields = [...row];
+  for (const index of omitted) {
+    fields[index] = null;
+  }
+  return fields;
+}
+
+export async function* executeGroupingSets(
+  grouping: GroupingPlan,
+  sets: NonNullable<GroupingPlan['sets']>,
+  keys: readonly Evaluate[],
+  context: ExpressionContext,
+  { initial, result, accumulate }: GroupOperations,
+  input: AsyncIterable<SqlRow, unknown, unknown>,
+  signal?: AbortSignal,
+): AsyncGenerator<SqlRow, void, unknown> {
+  const sourceSlots = grouping.keys.map((expr) => {
+    if (expr.type !== 'ref') {
+      return undefined;
+    }
+    const { index, path } = columnAccess(context.columns, expr);
+    return path.length ? undefined : index;
+  });
+  const memory = workingMemory(signal)?.reserve('Aggregate');
+  try {
+    let levels: GroupingLevel[] = [];
+    for await (const row of input) {
+      signal?.throwIfAborted();
+      if (!levels.length) {
+        levels = prepareLevels(sets, sourceSlots, signal, memory);
+      }
+      const values = keys.map((evaluate) => evaluate(row));
+      for (const level of levels) {
+        const key = groupingKey(level.positions, values);
+        let group = level.groups.get(key);
+        if (!group) {
+          group = {
+            ...initial(groupingRow(row, level.omittedColumns)),
+            keys: values.map((value, index) =>
+              level.members.has(index) ? value : null,
+            ),
+          };
+          reserveGroup(memory, group, key, group.keys);
+          level.groups.set(key, group);
+        }
+        accumulate(group, row, memory);
+      }
+    }
+    for (const level of levels) {
+      for (const group of level.groups.values()) {
+        signal?.throwIfAborted();
+        yield [...result(group), ...group.keys, level.mask];
+      }
+    }
+  } finally {
+    memory?.release();
+  }
+}
+
+export async function* executeRowAggregates(
+  keys: readonly Evaluate[],
+  { empty, initial, result, accumulate }: GroupOperations,
+  input: AsyncIterable<SqlRow, unknown, unknown>,
+  signal?: AbortSignal,
+  batches?: AsyncIterable<RowBatch, unknown, unknown>,
+): AsyncGenerator<SqlRow, void, unknown> {
+  const groups = new Map<HashKey, Group>();
+  const pairs =
+    keys.length === 2 ? new Map<HashKey, Map<HashKey, Group>>() : undefined;
+  const pairedOrder: Group[] = [];
+  const multiple =
+    keys.length > 2 ? new Array<SqlValue>(keys.length) : undefined;
+  const single = keys.length === 1;
+  const ungrouped = !keys.length ? empty() : undefined;
+  const memory = workingMemory(signal)?.reserve('Aggregate');
+  const [first, second] = keys;
+  let previousValue: SqlValue;
+  let previousGroup: Group | undefined;
+  const add = (row: SqlRow) => {
+    signal?.throwIfAborted();
+    if (ungrouped) {
+      accumulate(ungrouped, row, memory);
+      return;
+    }
+    let index = groups;
+    let key: HashKey;
+    if (pairs) {
+      const leading = requireValue(first, 'Missing first grouping key');
+      const trailing = requireValue(second, 'Missing second grouping key');
+      const value = hashKey(leading(row));
+      const level = pairs.get(value);
+      if (level) {
+        index = level;
+      } else {
+        memory?.value(value, 64);
+        pairs.set(value, (index = new Map<HashKey, Group>()));
+      }
+      key = hashKey(trailing(row));
+    } else if (multiple) {
+      let repeated = previousGroup !== undefined;
+      let slot = 0;
+      for (const evaluate of keys) {
+        const value = evaluate(row);
+        repeated &&= value === multiple[slot];
+        multiple[slot++] = value;
+      }
+      if (repeated && previousGroup) {
+        accumulate(previousGroup, row, memory);
+        return;
+      }
+      key = rowKey(multiple);
+    } else {
+      const value = requireValue(first, 'Missing grouping key')(row);
+      if (previousGroup && previousValue === value) {
+        accumulate(previousGroup, row, memory);
+        return;
+      }
+      previousValue = value;
+      key = hashKey(value);
+    }
+    let group = index.get(key);
+    if (!group) {
+      group = initial(row);
+      reserveGroup(memory, group, key);
+      index.set(key, group);
+      if (pairs) {
+        pairedOrder.push(group);
+      }
+    }
+    if (single || multiple) {
+      previousGroup = group;
+    }
+    accumulate(group, row, memory);
+  };
+  try {
+    if (ungrouped) {
+      reserveGroup(memory, ungrouped, '');
+      groups.set('', ungrouped);
+    }
+    await forEachRow(() => input, batches, add);
+    for (const group of pairs ? pairedOrder : groups.values()) {
+      signal?.throwIfAborted();
+      yield result(group);
+    }
+  } finally {
+    memory?.release();
+  }
+}
