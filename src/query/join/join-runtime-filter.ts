@@ -1,0 +1,150 @@
+import type {
+  Relation,
+  RuntimeFilter,
+  RuntimeFilters,
+} from '../../query-plan/plan.ts';
+import type { HashKey } from '../../values/values.ts';
+import { hashKey } from '../../values/values.ts';
+import {
+  filterForKeys,
+  filterKeyLimit,
+  joinColumn,
+  joinValue,
+  rowsFor,
+  standardRuntimeFilterKeyCap,
+} from './join-keys.ts';
+import type { BuildIndex, JoinInputPlan } from './join-execution.ts';
+
+function addFilter(filters: RuntimeFilter[], filter: RuntimeFilter): void {
+  const position = filters.findIndex(
+    ({ column }) => column === filter.column,
+  );
+  const previous = filters[position];
+  if (!previous) {
+    filters.push(filter);
+  } else if (filter.values.length < previous.values.length) {
+    filters[position] = filter;
+  }
+}
+
+export function propagatedFilters(
+  left: Relation,
+  right: Relation,
+  keys: readonly [number, number][],
+  kept: readonly number[] | undefined,
+  filters: RuntimeFilters | undefined,
+) {
+  const leftFilters: RuntimeFilter[] = [];
+  const rightFilters: RuntimeFilter[] = [];
+  const leftWidth = left.columns.length;
+  for (const filter of filters ?? []) {
+    const slot = kept?.[filter.column] ?? filter.column;
+    const leftSide = slot < leftWidth;
+    const position = leftSide ? slot : slot - leftWidth;
+    const pair = keys.find((key) => key[leftSide ? 0 : 1] === position);
+    const shared =
+      pair &&
+      joinColumn(left.columns, pair[0]).type ===
+        joinColumn(right.columns, pair[1]).type;
+    if (leftSide) {
+      addFilter(leftFilters, { ...filter, column: position });
+      if (pair && shared) {
+        addFilter(rightFilters, { ...filter, column: pair[1] });
+      }
+    } else {
+      addFilter(rightFilters, { ...filter, column: position });
+      if (pair && shared) {
+        addFilter(leftFilters, { ...filter, column: pair[0] });
+      }
+    }
+  }
+  return { leftFilters, rightFilters };
+}
+
+export function filteredSize(
+  relation: Relation,
+  filters: RuntimeFilters,
+): number {
+  if (!relation.supportsRuntimeFilter) {
+    return rowsFor(relation);
+  }
+  return filters.reduce((rows, { column, values }) => {
+    const distinct = joinColumn(relation.columns, column).distinctValues;
+    return distinct ? rows * Math.min(1, values.length / distinct) : rows;
+  }, rowsFor(relation));
+}
+
+export function columnProbeKey(
+  input: JoinInputPlan,
+  size: number,
+): number | undefined {
+  const { build, buildKeys, probe, probeKeys, keepProbe } = input;
+  const [probeKey] = probeKeys;
+  const [buildKey] = buildKeys;
+  if (
+    keepProbe ||
+    probeKeys.length !== 1 ||
+    probeKey === undefined ||
+    buildKey === undefined ||
+    !probe.columnBatches ||
+    probe.plan.operator !== 'Scan' ||
+    probe.columns.length > 2 ||
+    size <= standardRuntimeFilterKeyCap
+  ) {
+    return;
+  }
+  const type = joinColumn(probe.columns, probeKey).type;
+  if (
+    (type === 'integer' || type === 'bigint') &&
+    type === joinColumn(build.columns, buildKey).type &&
+    size <= filterKeyLimit(probe, probeKey)
+  ) {
+    return probeKey;
+  }
+}
+
+function keyMembers(
+  index: BuildIndex,
+  slot: number,
+  maximum: number,
+): Set<HashKey> {
+  const members = new Set<HashKey>();
+  for (const bucket of index.values()) {
+    if (Array.isArray(bucket)) {
+      for (const entry of bucket) {
+        members.add(hashKey(joinValue(entry.row, slot)));
+      }
+    } else {
+      members.add(hashKey(joinValue(bucket.row, slot)));
+    }
+    if (members.size > maximum) {
+      break;
+    }
+  }
+  return members;
+}
+
+export function addBuildFilters(
+  { build, buildKeys, probe, probeKeys, probeFilters }: JoinInputPlan,
+  index: BuildIndex,
+): void {
+  for (const [keyIndex, position] of probeKeys.entries()) {
+    const type = joinColumn(probe.columns, position).type;
+    const source = buildKeys[keyIndex];
+    if (
+      source === undefined ||
+      (type !== 'integer' && type !== 'bigint') ||
+      type !== joinColumn(build.columns, source).type
+    ) {
+      continue;
+    }
+    const values =
+      probeKeys.length > 1
+        ? keyMembers(index, source, filterKeyLimit(probe, position))
+        : index;
+    const candidate = filterForKeys(probe, position, values);
+    if (candidate) {
+      addFilter(probeFilters, candidate);
+    }
+  }
+}

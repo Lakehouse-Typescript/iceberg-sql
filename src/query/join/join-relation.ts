@@ -1,0 +1,206 @@
+import type { Expr, Join, JoinType } from '../../parser/ast.ts';
+import { compilePredicate } from '../../expression/expression.ts';
+import type { ScopeColumn } from '../../expression/expression.ts';
+import { comparisonCoercion } from '../../values/values.ts';
+import type { SqlRow } from '../../values/values.ts';
+import type { Relation } from '../../query-plan/plan.ts';
+import { profiled } from '../../runtime/profile.ts';
+import { conjunctions } from './join-predicates.ts';
+import {
+  estimateJoin,
+  joinColumn,
+  joinValue,
+  keysFor,
+  rowsFor,
+} from './join-keys.ts';
+import { namedJoinColumns } from './join-output.ts';
+import type { NamedJoinColumns } from './join-output.ts';
+import { countLeftJoin } from './join-count.ts';
+import { executeJoin } from './join-execution.ts';
+
+export function explicitJoin(
+  left: Relation,
+  right: Relation,
+  join: Join,
+  parameters: SqlRow,
+): Relation {
+  return joinRelations(
+    left,
+    right,
+    join.type,
+    conjunctions(join.on),
+    parameters,
+    namedJoinColumns(left.columns, right.columns, join),
+  );
+}
+
+function joinConditions(
+  left: Relation,
+  right: Relation,
+  named: NamedJoinColumns | undefined,
+  input: readonly ScopeColumn[],
+  conditions: readonly Expr[],
+  parameters: SqlRow,
+) {
+  const keys = named
+    ? named.pairs.filter(
+        ([a, b]) =>
+          joinColumn(left.columns, a).type !== 'unknown' &&
+          joinColumn(right.columns, b).type !== 'unknown',
+      )
+    : keysFor(left, right, conditions);
+  const residual: Expr[] = [];
+  const predicates = conditions.flatMap((condition) => {
+    const evaluate = compilePredicate(condition, {
+      columns: input,
+      parameters,
+    });
+    const [pair] = named ? [] : keysFor(left, right, [condition]);
+    if (pair) {
+      const [a, b] = pair;
+      const type = joinColumn(left.columns, a).type;
+      if (
+        (type === 'bigint' || type === 'integer') &&
+        type === joinColumn(right.columns, b).type
+      ) {
+        return [];
+      }
+    }
+    residual.push(condition);
+    return [evaluate];
+  });
+  const types = keys.map(([a, b]) => {
+    const leftType = joinColumn(left.columns, a).type;
+    const rightType = joinColumn(right.columns, b).type;
+    return leftType === rightType
+      ? undefined
+      : comparisonCoercion([leftType, rightType]);
+  });
+  return {
+    keys,
+    residual,
+    predicates,
+    coercions: types.some(Boolean) ? types : undefined,
+  };
+}
+
+function projection(
+  leftWidth: number,
+  columns: readonly ScopeColumn[],
+  named: NamedJoinColumns | undefined,
+  required?: ReadonlySet<ScopeColumn>,
+) {
+  const retained =
+    required &&
+    columns.flatMap((column, position) =>
+      required.has(column) ? [position] : [],
+    );
+  const kept = retained?.length === columns.length ? undefined : retained;
+  const leftSlots = kept?.filter((slot) => slot < leftWidth) ?? [];
+  const rightSlots =
+    kept
+      ?.filter((slot) => slot >= leftWidth)
+      .map((slot) => slot - leftWidth) ?? [];
+  const visible =
+    kept?.map((position) => joinColumn(columns, position)) ?? columns;
+  const project =
+    named?.project ??
+    (kept
+      ? (row: SqlRow) => kept.map((position) => joinValue(row, position))
+      : (row: SqlRow) => row);
+  return { kept, leftSlots, rightSlots, visible, project };
+}
+
+function preferRightBuild(
+  left: number,
+  right: number,
+  preserveLeft: boolean,
+  preserveRight: boolean,
+): boolean {
+  if (preserveLeft && !preserveRight) {
+    return right <= left * 4;
+  }
+  if (preserveRight && !preserveLeft) {
+    return right * 4 < left;
+  }
+  return right <= left;
+}
+
+export function joinRelations(
+  left: Relation,
+  right: Relation,
+  type: JoinType,
+  conditions: readonly Expr[],
+  parameters: SqlRow,
+  named?: NamedJoinColumns,
+  required?: ReadonlySet<ScopeColumn>,
+): Relation {
+  const input = [...left.columns, ...right.columns];
+  const { keys, residual, predicates, coercions } = joinConditions(
+    left,
+    right,
+    named,
+    input,
+    conditions,
+    parameters,
+  );
+  const { kept, leftSlots, rightSlots, visible, project } = projection(
+    left.columns.length,
+    input,
+    named,
+    required,
+  );
+  const preserveLeft = type === 'LEFT JOIN' || type === 'FULL JOIN';
+  const preserveRight = type === 'RIGHT JOIN' || type === 'FULL JOIN';
+  const leftSize = rowsFor(left);
+  const rightSize = rowsFor(right);
+  const defaultBuildRight = preferRightBuild(
+    leftSize,
+    rightSize,
+    preserveLeft,
+    preserveRight,
+  );
+  const canPropagate =
+    (type === 'INNER JOIN' || type === 'CROSS JOIN') &&
+    !named &&
+    (left.supportsRuntimeFilter || right.supportsRuntimeFilter);
+  const [key] = keys;
+  const leftJoinCounts =
+    type === 'LEFT JOIN' && !named && key && keys.length === 1
+      ? countLeftJoin(left, right, key, residual, parameters)
+      : undefined;
+  const execution = executeJoin({
+    left,
+    right,
+    keys,
+    leftKeys: keys.map(([index]) => index),
+    rightKeys: keys.map(([, index]) => index),
+    coercions,
+    predicates,
+    named,
+    kept,
+    project,
+    leftSlots,
+    rightSlots,
+    preserveLeft,
+    preserveRight,
+    defaultBuildRight,
+    canPropagate,
+  });
+  return profiled({
+    columns: named?.columns ?? visible,
+    estimatedRows: Math.max(
+      estimateJoin(left, right, keys),
+      preserveLeft ? leftSize : 0,
+      preserveRight ? rightSize : 0,
+    ),
+    supportsRuntimeFilter: canPropagate,
+    ...(leftJoinCounts && { leftJoinCounts }),
+    plan: {
+      operator: keys.length ? 'HashJoin' : 'NestedLoopJoin',
+      detail: named ? `${type} USING (${named.names.join(', ')})` : type,
+      inputs: [left.plan, right.plan],
+    },
+    ...execution,
+  });
+}
