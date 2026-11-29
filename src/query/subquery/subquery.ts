@@ -1,0 +1,296 @@
+import {
+  columnAccess,
+  compileExpression,
+  expressionType,
+  findColumnAccess,
+} from '../../expression/expression.ts';
+import type {
+  ExpressionContext,
+  ScopeColumn,
+  SubqueryExpression,
+} from '../../expression/expression.ts';
+import { conjunctions } from '../join/join.ts';
+import type {
+  Relation,
+  RowBatch,
+  RuntimeFilter,
+} from '../../query-plan/plan.ts';
+import { measureWork, profiled } from '../../runtime/profile.ts';
+import { requireValue } from '../../shared/require-value.ts';
+import type { Expr, SelectFromStatement } from '../../parser/ast.ts';
+import { correlated } from './subquery-correlated.ts';
+import {
+  collect,
+  correlation,
+  hasProjectionAggregate,
+  refs,
+} from './subquery-expressions.ts';
+import { uncorrelated } from './subquery-independent.ts';
+import type {
+  BoundSubquery,
+  Correlation,
+  PlanQuery,
+  Resolver,
+  Subquery,
+} from './subquery-types.ts';
+import type { SqlRow, SqlType } from '../../values/values.ts';
+
+export {
+  hasProjectionAggregate,
+  isQuery,
+  referencedColumns,
+} from './subquery-expressions.ts';
+
+export interface SubqueryPlanner {
+  schema(statement: SelectFromStatement): readonly ScopeColumn[];
+  plan: PlanQuery;
+}
+
+function resolveSubquery(
+  subquery: Subquery,
+  columns: readonly ScopeColumn[],
+  parameters: SqlRow,
+  { schema, plan }: SubqueryPlanner,
+  operandType: SqlType | undefined,
+): Resolver {
+  const { statement } = subquery;
+  if (statement.type !== 'select' || !statement.where) {
+    return uncorrelated(subquery, plan, operandType);
+  }
+  const local = schema(statement);
+  const keys: Correlation[] = [];
+  const residual: Expr[] = [];
+  const filters: Expr[] = [];
+  for (const test of conjunctions(statement.where)) {
+    if (refs(test).every((ref) => findColumnAccess(local, ref))) {
+      filters.push(test);
+      continue;
+    }
+    const key =
+      test.type === 'binary' && test.op === '='
+        ? correlation(test.left, test.right, local, columns)
+        : undefined;
+    if (key) {
+      keys.push(key);
+    } else {
+      residual.push(test);
+    }
+  }
+  const hasOuterResidual = residual.some((test) =>
+    refs(test).some(
+      (ref) =>
+        !findColumnAccess(local, ref) && findColumnAccess(columns, ref),
+    ),
+  );
+  return keys.length || hasOuterResidual
+    ? correlated(
+        subquery,
+        statement,
+        keys,
+        residual,
+        filters,
+        local,
+        columns,
+        parameters,
+        plan,
+        operandType,
+      )
+    : uncorrelated(subquery, plan, operandType);
+}
+
+interface SubqueryEntry {
+  readonly resolver: Resolver;
+  readonly filterColumn: number | undefined;
+  bind(signal?: AbortSignal, outerRows?: readonly SqlRow[]): Promise<void>;
+}
+
+function prepareEntry(
+  subquery: Subquery,
+  source: Relation,
+  parameters: SqlRow,
+  planner: SubqueryPlanner,
+  subqueries: Map<Expr, SubqueryExpression>,
+  whereTerms: ReadonlySet<Expr>,
+): SubqueryEntry {
+  const { operand } = subquery;
+  const context = { columns: source.columns, parameters, subqueries };
+  const operandType = operand ? expressionType(operand, context) : undefined;
+  const resolver = resolveSubquery(
+    subquery,
+    source.columns,
+    parameters,
+    planner,
+    operandType,
+  );
+  let evaluate: BoundSubquery | undefined;
+  subqueries.set(subquery.expression, {
+    type: resolver.type,
+    fieldType: resolver.fieldType,
+    outerExpressions: resolver.outerExpressions ?? [],
+    compile(context: ExpressionContext) {
+      const probe = operand
+        ? compileExpression(operand, context)
+        : undefined;
+      return (row) =>
+        requireValue(evaluate, 'Subquery evaluated before binding')(
+          row,
+          probe,
+        );
+    },
+  });
+  const column =
+    !subquery.skipped &&
+    resolver.integerKeys &&
+    source.supportsRuntimeFilter &&
+    whereTerms.has(subquery.expression) &&
+    operand?.type === 'ref'
+      ? columnAccess(source.columns, operand)
+      : undefined;
+  return {
+    resolver,
+    filterColumn: column && !column.path.length ? column.index : undefined,
+    async bind(signal, outerRows) {
+      if (subquery.skipped) {
+        return;
+      }
+      evaluate = await measureWork(resolver.plan, signal, () =>
+        resolver.bind(signal, outerRows),
+      );
+    },
+  };
+}
+
+function boundSource(
+  source: Relation,
+  entries: readonly SubqueryEntry[],
+  consumesInput: boolean,
+  drainsInput: () => boolean,
+): Relation {
+  let ready: Promise<void> | undefined;
+  let runtimeFilter: RuntimeFilter | undefined;
+  const filterEntries = entries.filter(
+    ({ filterColumn }) => filterColumn !== undefined,
+  );
+  let filtersReady: Promise<void> | undefined;
+  const bindFilters = (signal?: AbortSignal) =>
+    (filtersReady ??= (async () => {
+      for (const entry of filterEntries) {
+        await entry.bind(signal);
+        const values = entry.resolver.integerKeys?.();
+        if (
+          values &&
+          (!runtimeFilter || values.length < runtimeFilter.values.length)
+        ) {
+          const column = requireValue(
+            entry.filterColumn,
+            'Missing filter slot',
+          );
+          runtimeFilter = { column, values };
+        }
+      }
+    })());
+  const bind = (signal?: AbortSignal, outerRows?: readonly SqlRow[]) =>
+    (ready ??= (async () => {
+      await bindFilters(signal);
+      for (const entry of entries) {
+        if (entry.filterColumn === undefined) {
+          await entry.bind(signal, outerRows);
+        }
+      }
+    })());
+  const hasRestrictableSubquery = entries.some(
+    ({ resolver }) => resolver.usesOuterKeySet,
+  );
+  async function* boundBatches(
+    signal?: AbortSignal,
+  ): AsyncGenerator<RowBatch, void, unknown> {
+    const readBatches = requireValue(
+      source.batches,
+      'Missing input batches',
+    );
+    if (
+      ready ||
+      !hasRestrictableSubquery ||
+      !(consumesInput || drainsInput())
+    ) {
+      await bind(signal);
+      yield* readBatches.call(
+        source,
+        signal,
+        runtimeFilter && [runtimeFilter],
+      );
+      return;
+    }
+    let buffered: SqlRow[] = [];
+    await bindFilters(signal);
+    for await (const batch of readBatches.call(
+      source,
+      signal,
+      runtimeFilter && [runtimeFilter],
+    )) {
+      if (ready) {
+        yield batch;
+        continue;
+      }
+      for (const row of batch) {
+        buffered.push(row);
+        if (buffered.length === 131_072) {
+          await bind(signal);
+          yield buffered;
+          buffered = [];
+        }
+      }
+      if (ready && buffered.length) {
+        yield buffered;
+        buffered = [];
+      }
+    }
+    await bind(signal, buffered);
+    if (buffered.length) {
+      yield buffered;
+    }
+  }
+  return profiled({
+    columns: source.columns,
+    estimatedRows: source.estimatedRows,
+    plan: {
+      operator: 'BindSubqueries',
+      inputs: [source.plan, ...entries.map(({ resolver }) => resolver.plan)],
+    },
+    ...(source.batches && { batches: boundBatches }),
+    async *rows(signal) {
+      await bind(signal);
+      yield* source.rows(signal, runtimeFilter && [runtimeFilter]);
+    },
+  });
+}
+
+export function prepareSubqueries(
+  statement: SelectFromStatement,
+  source: Relation,
+  parameters: SqlRow,
+  createPlanner: () => SubqueryPlanner,
+  drainsInput: () => boolean,
+): { source: Relation; subqueries: ReadonlyMap<Expr, SubqueryExpression> } {
+  const subqueries = new Map<Expr, SubqueryExpression>();
+  const whereTerms = new Set(conjunctions(statement.where));
+  const entries = collect(statement).map((subquery) =>
+    prepareEntry(
+      subquery,
+      source,
+      parameters,
+      createPlanner(),
+      subqueries,
+      whereTerms,
+    ),
+  );
+  if (!entries.length) {
+    return { source, subqueries };
+  }
+  const consumesInput =
+    Boolean(statement.groupBy) || hasProjectionAggregate(statement);
+  return {
+    source: boundSource(source, entries, consumesInput, drainsInput),
+    subqueries,
+  };
+}
