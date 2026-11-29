@@ -1,0 +1,189 @@
+import { invalidArgument, SqlError } from '../../shared/errors.ts';
+import {
+  compileExpression,
+  expressionType,
+} from '../../expression/expression.ts';
+import type { ExpressionContext } from '../../expression/expression.ts';
+import { compareKey } from '../../runtime/ordering.ts';
+import type { OrderKey } from '../../runtime/ordering.ts';
+import type { WindowBound, WindowSpecification } from '../../parser/ast.ts';
+import {
+  arithmetic,
+  arithmeticType,
+  checkComparable,
+  compare,
+  isDecimal,
+  isInterval,
+  valueType,
+} from '../../values/values.ts';
+import type { SqlRow, SqlValue } from '../../values/values.ts';
+import { interval } from '../../values/interval.ts';
+import type { SqlInterval } from '../../values/interval.ts';
+import { requireValue } from '../../shared/require-value.ts';
+
+type Bound = {
+  type: WindowBound['type'];
+  offset?: NonNullable<ReturnType<typeof numericOffset>> | SqlInterval;
+};
+export type Frame = { unit: 'rows' | 'range'; start: Bound; end: Bound };
+export type Position = { order: SqlRow };
+
+function numericOffset(value: SqlValue) {
+  if (
+    typeof value === 'bigint' ||
+    (typeof value === 'number' && Number.isFinite(value)) ||
+    isDecimal(value)
+  ) {
+    return value;
+  }
+}
+
+export function integer(
+  value: SqlValue,
+  name: string,
+  minimum: number,
+): number {
+  if (typeof value !== 'number' && typeof value !== 'bigint') {
+    throw invalidArgument(`${name} requires an integer`);
+  }
+  const number = Number(value);
+  if (!Number.isSafeInteger(number) || number < minimum) {
+    throw invalidArgument(`${name} requires an integer >= ${minimum}`);
+  }
+  return number;
+}
+
+export function compileFrame(
+  spec: WindowSpecification,
+  order: readonly OrderKey[],
+  context: ExpressionContext,
+): Frame {
+  if (!spec.frame) {
+    return {
+      unit: 'range',
+      start: { type: 'unbounded-preceding' },
+      end: { type: order.length ? 'current' : 'unbounded-following' },
+    };
+  }
+  const { unit, start, end } = spec.frame;
+  const compile = (bound: WindowBound): Bound => {
+    if (!('offset' in bound)) {
+      return bound;
+    }
+    const value = compileExpression(bound.offset, {
+      ...context,
+      columns: [],
+    })([]);
+    if (unit === 'rows') {
+      return { type: bound.type, offset: integer(value, 'ROWS offset', 0) };
+    }
+    const offset = isInterval(value) ? value : numericOffset(value);
+    if (
+      order.length !== 1 ||
+      offset === undefined ||
+      (isInterval(offset) ? offset.value < 0n : compare(offset, 0) < 0)
+    ) {
+      throw invalidArgument(
+        'A RANGE offset requires one ORDER BY key and a nonnegative ' +
+          'number or interval',
+      );
+    }
+    const key = requireValue(spec.orderBy?.[0], 'Missing RANGE order key');
+    const keyType = expressionType(key.by, context);
+    if (keyType === 'date' && !isInterval(offset)) {
+      integer(offset, 'Date RANGE offset', 0);
+    }
+    checkComparable(keyType, arithmeticType('+', keyType, valueType(offset)));
+    return { type: bound.type, offset };
+  };
+  const first = compile(start);
+  const last = compile(end);
+  const boundary = (bound: Bound, other: Bound) => {
+    if (bound.offset === undefined) {
+      return other.offset !== undefined && isInterval(other.offset)
+        ? interval(0n, other.offset.type)
+        : 0;
+    }
+    if (bound.type !== 'preceding') {
+      return bound.offset;
+    }
+    const value = isInterval(bound.offset)
+      ? interval(-bound.offset.value, bound.offset.type)
+      : arithmetic('-', 0, bound.offset);
+    if (value === null) {
+      throw new SqlError('INTERNAL_ERROR', 'Missing window frame offset');
+    }
+    return value;
+  };
+  if (
+    first.type === 'unbounded-following' ||
+    last.type === 'unbounded-preceding' ||
+    (first.type !== 'unbounded-preceding' &&
+      last.type !== 'unbounded-following' &&
+      compare(boundary(first, last), boundary(last, first)) > 0)
+  ) {
+    throw invalidArgument('Invalid window frame bounds');
+  }
+  return { unit, start: first, end: last };
+}
+
+export function search(
+  length: number,
+  before: (index: number) => boolean,
+): number {
+  let start = 0;
+  let end = length;
+  while (start < end) {
+    const middle = Math.floor((start + end) / 2);
+    if (before(middle)) {
+      start = middle + 1;
+    } else {
+      end = middle;
+    }
+  }
+  return start;
+}
+
+export function frameEdge(
+  unit: Frame['unit'],
+  bound: Bound,
+  start: boolean,
+  position: number,
+  peers: readonly [number, number],
+  rows: readonly Position[],
+  order: readonly OrderKey[],
+): number {
+  if (bound.type === 'unbounded-preceding') {
+    return 0;
+  }
+  if (bound.type === 'unbounded-following') {
+    return rows.length;
+  }
+  const before = bound.type === 'preceding';
+  if (unit === 'rows') {
+    const offset = Number(bound.offset ?? 0) * (before ? -1 : 1);
+    return Math.min(
+      rows.length,
+      Math.max(0, position + offset + (start ? 0 : 1)),
+    );
+  }
+  if (bound.type === 'current') {
+    return peers[start ? 0 : 1];
+  }
+  const ordered = (index: number) => {
+    const row = requireValue(rows[index], 'Missing RANGE row');
+    return requireValue(row.order[0], 'Missing RANGE order value');
+  };
+  const value = ordered(position);
+  if (value === null) {
+    return peers[start ? 0 : 1];
+  }
+  const key = requireValue(order[0], 'Missing RANGE order');
+  const op = before === (key.direction === 1) ? '-' : '+';
+  const offset = requireValue(bound.offset, 'Missing RANGE offset');
+  const target = arithmetic(op, value, offset);
+  return search(rows.length, (index) => {
+    const result = compareKey(ordered(index), target, key);
+    return start ? result < 0 : result <= 0;
+  });
+}
