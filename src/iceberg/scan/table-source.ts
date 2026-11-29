@@ -1,0 +1,397 @@
+import { metadataScanTable } from './metadata-table-source.ts';
+import type { IcebergMetadataTable } from './metadata-table-source.ts';
+import { fieldsAtSnapshot, snapshotRowEstimate } from '../table-metadata.ts';
+import type { ScanPredicate } from '../../table-source/scan-predicate.ts';
+import {
+  convertIcebergField,
+  convertIcebergValue,
+  icebergColumn,
+  icebergDecimalVector,
+} from './read-values.ts';
+import { snapshotRangeTable } from './snapshot-range.ts';
+import { SqlError } from '../../shared/errors.ts';
+import { requireValue } from '../../shared/require-value.ts';
+import { workingMemory } from '../../runtime/working-memory.ts';
+import type {
+  Column,
+  ColumnBatch,
+  CountRequest,
+  IcebergColumnBatch,
+  IcebergField,
+  IcebergFieldType,
+  IcebergScanOptions,
+  IcebergScanTable,
+  IcebergSnapshotSelection,
+  IcebergSourceOptions,
+  ScanRequest,
+  TableProvider,
+} from '../../table-source/source.ts';
+
+export function partitionColumnSource(
+  columns: readonly Column[],
+  batches: ReturnType<IcebergScanTable['scanColumns']>,
+): TableProvider {
+  const fields = columns.map(({ name, icebergFieldType, icebergType }) => {
+    const type = icebergFieldType ?? icebergType;
+    if (!type) {
+      throw new SqlError('INTERNAL_ERROR', `Missing Iceberg type for ${name}`);
+    }
+    return { name, type };
+  });
+  return icebergSource({ schema: { fields }, scanColumns: () => batches });
+}
+
+export function icebergSourceFields(
+  table: IcebergScanTable,
+  fields?: readonly IcebergField[],
+): readonly IcebergField[] {
+  return requireValue(
+    fields ?? table.schema?.fields,
+    'Provide fields for an Iceberg table without a schema',
+    'INVALID_ARGUMENT',
+  );
+}
+
+function isFieldList(
+  value: IcebergSourceOptions | readonly IcebergField[],
+): value is readonly IcebergField[] {
+  return Array.isArray(value);
+}
+
+export function icebergSourceOptions(
+  options: IcebergSourceOptions | readonly IcebergField[],
+  legacy: IcebergSourceOptions,
+): IcebergSourceOptions {
+  return isFieldList(options) ? { ...legacy, fields: options } : options;
+}
+
+function collectorProgram(): URL | undefined {
+  const url = import.meta.url;
+  if (!url?.startsWith('file:')) {
+    return;
+  }
+  const name = url.endsWith('.ts')
+    ? './column-partition-collect.ts'
+    : './column-partition-collect.js';
+  return new URL(name, url);
+}
+
+const partitionCollector = collectorProgram();
+
+function estimatedFraction(
+  predicate: ScanPredicate,
+  distinct: ReadonlyMap<string, number>,
+): number {
+  if ('predicates' in predicate) {
+    const estimates = predicate.predicates.map((child) =>
+      estimatedFraction(child, distinct),
+    );
+    return predicate.op === 'and'
+      ? estimates.reduce((left, right) => left * right, 1)
+      : Math.min(
+          1,
+          estimates.reduce((left, right) => left + right, 0),
+        );
+  }
+  const [column] = predicate.column;
+  const ndv = column === undefined ? undefined : distinct.get(column);
+  switch (predicate.op) {
+    case 'eq':
+      return ndv ? 1 / ndv : 0.25;
+    case 'in':
+      return Math.min(1, predicate.values.length / (ndv ?? 8));
+    case 'lt':
+    case 'lte':
+    case 'gt':
+    case 'gte':
+      return 0.33;
+    case 'is-null':
+      return 0.05;
+    default:
+      return 1;
+  }
+}
+
+function decimalScalesFor(
+  table: IcebergScanTable,
+  fields: readonly IcebergField[],
+): ReadonlyMap<string, number> {
+  const scales = new Map<string, number>();
+  const physical = new Map(
+    table.schema?.fields.map(({ name, type }) => [name, type]),
+  );
+  const decimalType = /^decimal\(\s*(\d+)\s*,\s*(\d+)\s*\)$/;
+  for (const { name, type } of fields) {
+    const stored = physical.get(name);
+    const declared = typeof type === 'string' && decimalType.exec(type);
+    const actual = typeof stored === 'string' && decimalType.exec(stored);
+    if (
+      declared &&
+      actual &&
+      Number(declared[1]) === Number(actual[1]) &&
+      Number(declared[2]) === Number(actual[2])
+    ) {
+      scales.set(name, Number(actual[2]));
+    }
+  }
+  return scales;
+}
+
+interface IcebergProjection {
+  readonly snapshot: IcebergSnapshotSelection;
+  readonly estimatedRows: number | undefined;
+  readonly fieldTypes: ReadonlyMap<string, IcebergFieldType>;
+  readonly distinct: ReadonlyMap<string, number>;
+  readonly decimalScales: ReadonlyMap<string, number>;
+}
+
+function scanOptions(
+  { columns: requested, where, signal }: ScanRequest,
+  { snapshot, decimalScales }: IcebergProjection,
+): IcebergScanOptions {
+  const columns = requested.map(({ name }) => name);
+  const decimalRepresentation = columns.some((name) =>
+    decimalScales.has(name),
+  )
+    ? 'coefficient'
+    : undefined;
+  return {
+    ...snapshot,
+    columns,
+    where,
+    signal,
+    ...(decimalRepresentation && { decimalRepresentation }),
+  };
+}
+
+function countReader(
+  table: IcebergScanTable,
+  { snapshot }: IcebergProjection,
+): TableProvider['countRows'] {
+  const count = table.countRows?.bind(table);
+  if (!count) {
+    return;
+  }
+  return async function ({ where, signal, telemetry }: CountRequest) {
+    if (
+      !workingMemory(signal) && where &&
+      'predicates' in where &&
+      table.exactColumnPredicates &&
+      table.runLocalColumnPartitions &&
+      partitionCollector
+    ) {
+      const options = { ...snapshot, columns: [], where, signal };
+      const counts = await table.runLocalColumnPartitions<bigint>(
+        options,
+        partitionCollector,
+        'count',
+        telemetry,
+      );
+      if (counts) {
+        return counts.reduce((sum, rows) => sum + rows, 0n);
+      }
+    }
+    return count(
+      where || signal || telemetry || Object.keys(snapshot).length
+        ? { ...snapshot, where, signal, ...telemetry }
+        : undefined,
+    );
+  };
+}
+
+function collectBatches(
+  table: IcebergScanTable,
+  request: ScanRequest,
+  options: IcebergScanOptions,
+  { estimatedRows, distinct }: IcebergProjection,
+): Promise<readonly IcebergColumnBatch[] | undefined> | undefined {
+  const { columns, where, collectPartitions, telemetry } = request;
+  if (
+    !collectPartitions ||
+    !partitionCollector ||
+    !table.runLocalColumnPartitions ||
+    !where ||
+    !estimatedRows ||
+    columns.length > 8
+  ) {
+    return;
+  }
+  const cells = estimatedRows * Math.max(1, columns.length);
+  const maximum = Math.min(0.2, 2_800_000 / cells);
+  if (!(estimatedFraction(where, distinct) <= maximum)) {
+    return;
+  }
+  return table.runLocalColumnPartitions<IcebergColumnBatch[] | undefined>(
+    options,
+    partitionCollector,
+    undefined,
+    telemetry,
+  ).then((parts) => {
+    if (
+      parts?.every((part): part is IcebergColumnBatch[] => part !== undefined)
+    ) {
+      return parts.flat();
+    }
+  });
+}
+
+async function* scanTable(
+  table: IcebergScanTable,
+  { columns, where, signal, telemetry, collectPartitions }: ScanRequest,
+  projection: IcebergProjection,
+): AsyncGenerator<ColumnBatch, void, unknown> {
+  const request = {
+    columns,
+    where,
+    signal,
+    telemetry,
+    ...(collectPartitions && { collectPartitions }),
+  };
+  const settings = scanOptions(request, projection);
+  const pending = collectBatches(table, request, settings, projection);
+  const collected = pending && (await pending);
+  for await (const batch of collected ??
+    table.scanColumns(telemetry ? { ...settings, ...telemetry } : settings)) {
+    signal?.throwIfAborted();
+    yield {
+      rowCount: batch.rowCount,
+      vectors: columns.map(({ name, type }) => {
+        const values = requireValue(
+          batch.columns[name],
+          `Iceberg scan omitted column ${name}`,
+          'INVALID_RESPONSE',
+        );
+        const field = requireValue(
+          projection.fieldTypes.get(name),
+          `Unknown Iceberg field ${name}`,
+        );
+        if (typeof field !== 'string') {
+          return {
+            get: (row) => convertIcebergField(name, field, values[row]),
+          };
+        }
+        if (type === 'decimal') {
+          return icebergDecimalVector(
+            name,
+            values,
+            projection.decimalScales.get(name),
+          );
+        }
+        const nanoseconds = field.endsWith('_ns');
+        return {
+          get: (row) =>
+            convertIcebergValue(name, type, values[row], nanoseconds),
+        };
+      }),
+    };
+  }
+}
+
+function metadataSource(
+  table: IcebergScanTable,
+  name: IcebergMetadataTable,
+  selection?: IcebergSnapshotSelection,
+): TableProvider | undefined {
+  const metadata = metadataScanTable(table, name, selection);
+  if (!metadata) {
+    return;
+  }
+  return {
+    ...icebergSource(metadata),
+    supportsPredicatePushdown: false,
+    atSnapshot: (next) => requireValue(
+      metadataSource(table, name, next), 'Missing metadata table',
+    ),
+  };
+}
+
+export function icebergSource(
+  table: IcebergScanTable,
+  options?: IcebergSourceOptions,
+): TableProvider;
+export function icebergSource(
+  table: IcebergScanTable,
+  fields: readonly IcebergField[],
+  options?: IcebergSourceOptions,
+): TableProvider;
+export function icebergSource(
+  table: IcebergScanTable,
+  options: IcebergSourceOptions | readonly IcebergField[] = {},
+  legacy: IcebergSourceOptions = {},
+): TableProvider {
+  const {
+    estimatedRows: explicitEstimate,
+    fields: projection,
+    ...snapshot
+  } = icebergSourceOptions(options, legacy);
+  const available = icebergSourceFields(table, projection);
+  const fields =
+    snapshot.snapshotId !== undefined ||
+    snapshot.ref !== undefined ||
+    snapshot.asOf !== undefined
+      ? fieldsAtSnapshot(table, available, snapshot, projection !== undefined)
+      : available;
+  const estimatedRows =
+    explicitEstimate ?? snapshotRowEstimate(table.metadata, snapshot);
+  const columns = fields.map(icebergColumn);
+  const decimalCount = columns.filter(
+    ({ type }) => type === 'decimal',
+  ).length;
+  const decimalScales = decimalCount
+    ? decimalScalesFor(table, fields)
+    : new Map<string, number>();
+  const bound: IcebergProjection = {
+    snapshot,
+    estimatedRows,
+    fieldTypes: new Map(fields.map(({ name, type }) => [name, type])),
+    distinct: new Map(
+      fields.flatMap(({ name, distinctValues }): [string, number][] =>
+        distinctValues ? [[name, distinctValues]] : [],
+      ),
+    ),
+    decimalScales,
+  };
+  const countRows = countReader(table, bound);
+  return {
+    columns,
+    estimatedRows,
+    supportsPredicatePushdown: true,
+    exactColumnPredicates: table.exactColumnPredicates,
+    exposesDecimalCoefficients:
+      table.exactColumnPredicates === true &&
+      decimalScales.size === decimalCount,
+    ...(table.runLocalColumnPartitions && {
+      runColumnPartitions<T>(
+        request: ScanRequest,
+        program: URL,
+        input: unknown,
+      ) {
+        const runPartitions = requireValue(
+          table.runLocalColumnPartitions,
+          'Missing Iceberg column partition runner',
+        ).bind(table);
+        return runPartitions<T>(
+          scanOptions(request, bound), program, input, request.telemetry,
+        );
+      },
+    }),
+    ...(countRows && { countRows }),
+    atSnapshot(selection) {
+      return icebergSource(table, { ...selection, fields: projection });
+    },
+    ...((table.scanChanges || table.scanAppends) && {
+      snapshotRange(kind, range) {
+        const selected = snapshotRangeTable(table, fields, kind, range);
+        const provider = icebergSource(selected.table, {
+          fields: selected.fields,
+        });
+        return { ...provider, supportsPredicatePushdown: false };
+      },
+    }),
+    ...(table.scanMetadata && {
+      metadataTable: (name: IcebergMetadataTable) =>
+        metadataSource(table, name),
+    }),
+    scan: (request) => scanTable(table, request, bound),
+  };
+}
