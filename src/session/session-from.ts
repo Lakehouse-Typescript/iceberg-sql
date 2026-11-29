@@ -1,0 +1,324 @@
+import { SqlError } from '../shared/errors.ts';
+import type {
+  Expr,
+  From,
+  QName,
+  SelectFromStatement,
+  SnapshotClause,
+  SnapshotRangeClause,
+} from '../parser/ast.ts';
+import { compilePredicate } from '../expression/expression.ts';
+import type { ScopeColumn } from '../expression/expression.ts';
+import {
+  conjunctions,
+  explicitJoin,
+  impliedConjunctions,
+  joinInnerInputs,
+  joinRelations,
+  localFilters,
+  references,
+  scanConditions,
+  usesOnly,
+} from '../query/join/join.ts';
+import { singleRow } from '../query-plan/plan.ts';
+import type { Relation } from '../query-plan/plan.ts';
+import type { SelectInput } from '../query/select/select.ts';
+import type { TableProvider } from '../table-source/source.ts';
+import { unnestRelation } from './unnest.ts';
+import type { SqlRow } from '../values/values.ts';
+import {
+  partitionDemand,
+  remainingWhere,
+  projectedColumns,
+} from './session-relations.ts';
+import type {
+  CommonTables,
+  DerivedPlanner,
+  DrainInput,
+  FromInput,
+} from './session-plan.ts';
+import type { PredicateCandidate } from '../query/join/join.ts';
+import { requireValue } from '../shared/require-value.ts';
+import type { BindSource } from './session-scan.ts';
+import { createBinding } from './session-scan.ts';
+
+export interface FromEnvironment {
+  readonly scanRowsLimited: boolean;
+  derivedPlanner(
+    parameters: SqlRow,
+    tables: CommonTables,
+    drains: DrainInput,
+  ): DerivedPlanner;
+  sourceSchema(
+    statement: SelectFromStatement,
+    parameters: SqlRow,
+    tables: CommonTables,
+    derived: DerivedPlanner,
+    joinKeys?: Set<string>,
+  ): ScopeColumn[];
+  tableProvider(
+    name: QName,
+    snapshot: SnapshotClause | undefined,
+    parameters: SqlRow,
+    range?: SnapshotRangeClause,
+  ): TableProvider;
+}
+
+export function planFrom(
+  statement: SelectFromStatement,
+  parameters: SqlRow,
+  tables: CommonTables,
+  drainsInput: DrainInput,
+  boundDerived: DerivedPlanner | undefined,
+  environment: FromEnvironment,
+): SelectInput {
+  const sources = statement.from ?? [];
+  const topTerms = conjunctions(statement.where);
+  const finish = (input: FromInput) =>
+    completeInput(input, statement.where, topTerms);
+  if (!sources.length) {
+    return finish({ relation: singleRow() });
+  }
+  const collectPartitions = partitionDemand(statement, drainsInput);
+  const lateral = sources.some((from) => from.type === 'unnest');
+  const hasJoinFilters = sources.length > 1 && !lateral;
+  const whereCandidates = hasJoinFilters
+    ? topTerms.flatMap((term, index) => impliedConjunctions(term, index))
+    : [];
+  const scanFilters = hasJoinFilters
+    ? scanConditions(sources, whereCandidates)
+    : undefined;
+  const reorder = sources.every(
+    (from) =>
+      !from.join ||
+      (!from.join.on &&
+        !from.join.using &&
+        !from.join.natural &&
+        (from.join.type === 'INNER JOIN' || from.join.type === 'CROSS JOIN')),
+  );
+  const joinKeys = sources.some(
+    (from) => from.join?.using || from.join?.natural,
+  )
+    ? new Set<string>()
+    : undefined;
+  const planDerived =
+    boundDerived ??
+    environment.derivedPlanner(parameters, tables, collectPartitions);
+  const { bind, schema } = createBinding({
+    statement,
+    parameters,
+    tables,
+    collectPartitions,
+    sources,
+    topTerms,
+    scanFilters,
+    reorder,
+    joinKeys,
+    planDerived,
+    environment,
+  });
+  if (
+    sources.some(
+      (from) => from.join?.on && !Number.isFinite(references(from.join.on)),
+    )
+  ) {
+    throw new SqlError(
+      'UNSUPPORTED_FEATURE',
+      'Subqueries in JOIN predicates are not supported',
+    );
+  }
+  if (lateral) {
+    return finish({ relation: lateralSource(sources, bind, parameters) });
+  }
+  const inputs = sources.flatMap((from, index) =>
+    from.type === 'unnest' ? [] : [bind(from, index)],
+  );
+  if (inputs.length === 1) {
+    return finish(requireValue(inputs[0], 'Expected an input'));
+  }
+  if (reorder) {
+    return finish(
+      reorderedSource({
+        inputs,
+        whereCandidates,
+        parameters,
+        statement,
+        topTerms,
+        scope: schema(),
+      }),
+    );
+  }
+  return finish({
+    relation: joinInOrder(
+      sources,
+      inputs.map(({ relation }) => relation),
+      parameters,
+      statement.where,
+    ),
+  });
+}
+
+function completeInput(
+  { relation: source, enforced, wholeWherePushed, countRows }: FromInput,
+  where: Expr | undefined,
+  topTerms: readonly Expr[],
+): SelectInput {
+  let residual: readonly Expr[] = [];
+  if (!wholeWherePushed) {
+    if (enforced?.size) {
+      residual = topTerms.filter((_, index) => !enforced.has(index));
+    } else if (where) {
+      residual = [where];
+    }
+  }
+  return { source, residual, wholeWherePushed, countRows };
+}
+
+function lateralSource(
+  sources: readonly From[],
+  bind: BindSource,
+  parameters: SqlRow,
+): Relation {
+  let previous: Relation | undefined;
+  let group: Relation | undefined;
+  const cross = (left: Relation | undefined, right: Relation): Relation =>
+    left ? joinRelations(left, right, 'CROSS JOIN', [], parameters) : right;
+  for (const from of sources) {
+    if (group && !from.join) {
+      previous = cross(previous, group);
+      group = undefined;
+    }
+    if (from.type === 'unnest') {
+      group = unnestRelation(
+        from,
+        group ? cross(previous, group) : (previous ?? singleRow()),
+        parameters,
+      );
+      previous = undefined;
+    } else {
+      const { relation: next } = bind(from);
+      group =
+        group && from.join
+          ? explicitJoin(group, next, from.join, parameters)
+          : next;
+    }
+  }
+  return cross(previous, requireValue(group, 'Expected a lateral input'));
+}
+
+interface ReorderInputs {
+  readonly inputs: readonly FromInput[];
+  readonly whereCandidates: readonly PredicateCandidate[];
+  readonly parameters: SqlRow;
+  readonly statement: SelectFromStatement;
+  readonly topTerms: readonly Expr[];
+  readonly scope: readonly ScopeColumn[] | undefined;
+}
+
+function reorderedSource({
+  inputs,
+  whereCandidates,
+  parameters,
+  statement,
+  topTerms,
+  scope,
+}: ReorderInputs): FromInput {
+  const filtered = inputs.map(({ relation, enforced }) =>
+    localFilters(
+      relation,
+      whereCandidates.filter(
+        ({ whereIndex }) =>
+          whereIndex === undefined || !enforced?.has(whereIndex),
+      ),
+      parameters,
+    ),
+  );
+  const wildcard = statement.columns.some(
+    ({ expr }) => expr.type === 'ref' && expr.name === '*',
+  );
+  const columns = filtered.flatMap((input) => input.columns);
+  const applied = new Set(
+    inputs.flatMap(({ enforced }) => [...(enforced ?? [])]),
+  );
+  for (const { expression, whereIndex } of whereCandidates) {
+    const count = references(expression);
+    if (
+      (whereIndex !== undefined && applied.has(whereIndex)) ||
+      (count > 0 && Number.isFinite(count) && usesOnly(expression, columns))
+    ) {
+      compilePredicate(expression, {
+        columns: scope ?? columns,
+        parameters,
+      });
+      if (whereIndex !== undefined) {
+        applied.add(whereIndex);
+      }
+    }
+  }
+  let required: Set<ScopeColumn> | undefined;
+  if (!wildcard && filtered.length <= 8) {
+    const where = remainingWhere(topTerms, applied);
+    required = new Set(
+      filtered.flatMap(({ columns }) =>
+        projectedColumns(
+          { ...statement, where },
+          columns,
+          columns[0]?.qualifier ?? '',
+        ),
+      ),
+    );
+  }
+  const conditions = whereCandidates.map(({ expression }) => expression);
+  return {
+    relation: joinInnerInputs(
+      filtered,
+      conditions,
+      parameters,
+      wildcard,
+      required,
+    ),
+    enforced: applied,
+  };
+}
+
+function joinInOrder(
+  sources: readonly From[],
+  inputs: readonly Relation[],
+  parameters: SqlRow,
+  where?: Expr,
+): Relation {
+  const groups: Relation[] = [];
+  let group = requireValue(inputs[0], 'Expected a join input');
+  for (let index = 1; index < inputs.length; index++) {
+    const join = requireValue(sources[index], 'Expected a join source').join;
+    const next = requireValue(inputs[index], 'Expected a join input');
+    if (join) {
+      group = explicitJoin(group, next, join, parameters);
+    } else {
+      groups.push(group);
+      group = next;
+    }
+  }
+  groups.push(group);
+  if (groups.length === 1) {
+    return group;
+  }
+  const columns = groups.flatMap((relation) => relation.columns);
+  const conditions = impliedConjunctions(where)
+    .map(({ expression }) => expression)
+    .filter(
+      (expression) =>
+        expression.type === 'binary' &&
+        expression.op === '=' &&
+        expression.left.type === 'ref' &&
+        expression.right.type === 'ref' &&
+        usesOnly(expression, columns) &&
+        !groups.some((relation) => usesOnly(expression, relation.columns)),
+    );
+  if (conditions.length) {
+    return joinInnerInputs(groups, conditions, parameters);
+  }
+  return groups.reduce((left, right) =>
+    joinRelations(left, right, 'CROSS JOIN', [], parameters),
+  );
+}
