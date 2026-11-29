@@ -1,0 +1,207 @@
+import { invalidArgument } from '../../shared/errors.ts';
+import type { SqlTableDefinition } from './catalog-definition.ts';
+import type { IcebergRow } from '../write/writable-table-source.ts';
+import type { IcebergScanTable } from '../../table-source/source.ts';
+
+export interface SqlTableIdentifier {
+  readonly namespace: readonly string[];
+  readonly name: string;
+}
+
+export interface CatalogTable extends IcebergScanTable {
+  readonly schema: NonNullable<IcebergScanTable['schema']>;
+  readonly metadataLocation?: string | undefined;
+}
+
+export type Listing<T> =
+  | Iterable<T, unknown, unknown>
+  | AsyncIterable<T, unknown, unknown>
+  | Promise<
+      Iterable<T, unknown, unknown> | AsyncIterable<T, unknown, unknown>
+    >;
+
+export interface SqlOperationOptions {
+  readonly signal?: AbortSignal | undefined;
+}
+
+export interface SqlCatalog {
+  listNamespaces(
+    parent: readonly string[],
+    options?: SqlOperationOptions,
+  ): Listing<readonly string[]>;
+  listTables(
+    namespace: readonly string[],
+    options?: SqlOperationOptions,
+  ): Listing<SqlTableIdentifier>;
+  loadTable(
+    id: SqlTableIdentifier,
+    options?: SqlOperationOptions,
+  ): Promise<CatalogTable>;
+  createNamespace?(
+    namespace: readonly string[],
+    options?: SqlOperationOptions,
+  ): unknown;
+  createTable?(
+    id: SqlTableIdentifier,
+    definition: SqlTableDefinition,
+    options?: SqlOperationOptions,
+  ): Promise<PublishedTable>;
+  createTableAs?(
+    id: SqlTableIdentifier,
+    definition: SqlTableDefinition,
+    rows: AsyncIterable<IcebergRow, unknown, unknown>,
+    options?: SqlOperationOptions,
+  ): Promise<PublishedTable>;
+}
+
+type LocalDefinition = Omit<SqlTableDefinition, 'schema'> & {
+  formatVersion?: 1 | 2 | 3 | 4 | undefined;
+};
+export type AppendDraft = {
+  append(
+    rows: AsyncIterable<IcebergRow, unknown, unknown>,
+    options?: SqlOperationOptions,
+  ): Promise<unknown>;
+};
+
+export type CreateNamespace = (
+  namespace: readonly string[],
+  properties?: Record<string, string>,
+  options?: SqlOperationOptions,
+) => unknown;
+
+export interface IcebergLocalCatalog
+  extends Omit<
+    SqlCatalog,
+    'createTable' | 'createTableAs' | 'createNamespace'
+  > {
+  createNamespace?: CreateNamespace;
+  createTable(
+    id: SqlTableIdentifier,
+    schema: SqlTableDefinition['schema'],
+    options?: LocalDefinition & SqlOperationOptions,
+  ): Promise<PublishedTable>;
+  createTransaction?(
+    id: SqlTableIdentifier,
+    schema: SqlTableDefinition['schema'],
+    work: (transaction: { table: AppendDraft }) => Promise<void>,
+    definition?: LocalDefinition,
+    options?: SqlOperationOptions,
+  ): Promise<PublishedTable>;
+}
+
+function localDefinition({
+  properties,
+  ...definition
+}: Omit<SqlTableDefinition, 'schema'>): LocalDefinition {
+  const raw = properties?.['format-version'];
+  const formatVersion = raw === undefined ? undefined : Number(raw);
+  if (
+    formatVersion !== undefined &&
+    formatVersion !== 1 &&
+    formatVersion !== 2 &&
+    formatVersion !== 3 &&
+    formatVersion !== 4
+  ) {
+    throw invalidArgument(`Invalid Iceberg format version: ${raw}`);
+  }
+  const tableProperties =
+    properties &&
+    Object.fromEntries(
+      Object.entries(properties).filter(([key]) => key !== 'format-version'),
+    );
+  return { ...definition, properties: tableProperties, formatVersion };
+}
+
+export function icebergLocalCatalog(
+  catalog: IcebergLocalCatalog,
+): SqlCatalog {
+  const createNamespace = catalog.createNamespace?.bind(catalog);
+  const createTransaction = catalog.createTransaction?.bind(catalog);
+  return {
+    listNamespaces: (parent, options) =>
+      catalog.listNamespaces(parent, options),
+    listTables: (namespace, options) =>
+      catalog.listTables(namespace, options),
+    loadTable: (id, options) => catalog.loadTable(id, options),
+    ...(createNamespace && {
+      createNamespace: (
+        namespace: readonly string[],
+        options?: SqlOperationOptions,
+      ) => createNamespace(namespace, undefined, options),
+    }),
+    createTable(id, { schema, ...definition }, options) {
+      return catalog.createTable(id, schema, {
+        ...localDefinition(definition),
+        signal: options?.signal,
+      });
+    },
+    ...(createTransaction && {
+      createTableAs(
+        id: SqlTableIdentifier,
+        { schema, ...definition }: SqlTableDefinition,
+        rows: AsyncIterable<IcebergRow, unknown, unknown>,
+        options?: SqlOperationOptions,
+      ) {
+        return createTransaction(
+          id,
+          schema,
+          async (tx) => {
+            await tx.table.append(rows, options);
+          },
+          localDefinition(definition),
+          options,
+        );
+      },
+    }),
+  };
+}
+
+export type PublishedTable = {
+  metadataLocation?: string;
+  metadata?: IcebergScanTable['metadata'];
+};
+
+export function catalogError(
+  error: unknown,
+  kind: 'exists' | 'missing',
+  signal?: AbortSignal,
+): boolean {
+  if (
+    !error || typeof error !== 'object' ||
+    (signal?.aborted && Object.is(error, signal.reason))
+  ) {
+    return false;
+  }
+  const expected = kind === 'exists'
+    ? 'CATALOG_ALREADY_EXISTS'
+    : 'CATALOG_NOT_FOUND';
+  try {
+    const icebergCode = 'icebergCode' in error ? error.icebergCode : undefined;
+    if (icebergCode != null) {
+      return icebergCode === expected;
+    }
+    const code = 'code' in error ? error.code : undefined;
+    if (code === expected) {
+      return true;
+    }
+    const status = 'status' in error ? error.status : undefined;
+    return kind === 'exists' ? code === undefined && status === 409 :
+      status === 404;
+  } catch {
+    return false;
+  }
+}
+
+export {
+  icebergType,
+  partitionField,
+  tableDefinition,
+} from './catalog-definition.ts';
+export type {
+  IcebergSqlColumnType,
+  SqlTableDefinition,
+} from './catalog-definition.ts';
+
+export { icebergRestCatalog } from './catalog-rest.ts';
+export type { IcebergRestCatalog } from './catalog-rest.ts';

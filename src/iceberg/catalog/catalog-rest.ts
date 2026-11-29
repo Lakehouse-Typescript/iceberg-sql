@@ -1,0 +1,369 @@
+import type {
+  AppendDraft,
+  CatalogTable,
+  CreateNamespace,
+  Listing,
+  PublishedTable,
+  SqlCatalog,
+  SqlOperationOptions,
+  SqlTableDefinition,
+  SqlTableIdentifier,
+} from './catalog.ts';
+import type { IcebergRow } from '../write/writable-table-source.ts';
+import type {
+  NativeMergeOptions,
+  NativeRow,
+  NativeUpdate,
+} from '../write/row-mutations.ts';
+import type { IcebergMetadataTable } from '../scan/metadata-table-source.ts';
+import type { ScanPredicate } from '../../table-source/scan-predicate.ts';
+import type {
+  IcebergChange,
+  IcebergRangeScanOptions,
+  IcebergSnapshotSelection,
+} from '../../table-source/source.ts';
+import { currentSchema } from '../table-metadata.ts';
+import type { IcebergPartitionField } from '../table-metadata.ts';
+import type {
+  CompactOptions,
+  ExpireOptions,
+  RewriteOptions,
+  SchemaEdit,
+} from '../write/table-command.ts';
+import { requireValue } from '../../shared/require-value.ts';
+
+type MetadataOptions = IcebergSnapshotSelection & SqlOperationOptions;
+
+export interface IcebergRestCatalog
+  extends Omit<
+    SqlCatalog,
+    'listNamespaces' | 'listTables' | 'createNamespace'
+  > {
+  readonly supportsUnmatchedNullMergeKeys?: boolean | undefined;
+  listNamespaces(
+    parent: readonly string[],
+    pageSize?: number,
+    options?: SqlOperationOptions,
+  ): Listing<readonly string[]>;
+  listTables(
+    namespace: readonly string[],
+    options?: SqlOperationOptions,
+  ): Listing<SqlTableIdentifier>;
+  createNamespace?: CreateNamespace;
+  createTransaction?(
+    id: SqlTableIdentifier,
+    definition: SqlTableDefinition,
+    work: (transaction: AppendDraft) => Promise<void>,
+    options?: SqlOperationOptions,
+  ): Promise<PublishedTable>;
+  scanMetadata?(
+    id: SqlTableIdentifier,
+    name: IcebergMetadataTable,
+    options?: MetadataOptions,
+  ): AsyncIterable<object, unknown, unknown>;
+  scanAppends?(
+    id: SqlTableIdentifier,
+    options: IcebergRangeScanOptions,
+  ): AsyncIterable<Readonly<Record<string, unknown>>, unknown, unknown>;
+  scanChanges?(
+    id: SqlTableIdentifier,
+    options: IcebergRangeScanOptions,
+  ): AsyncIterable<IcebergChange, unknown, unknown>;
+  append?(
+    id: SqlTableIdentifier,
+    rows: AsyncIterable<IcebergRow, unknown, unknown>,
+    options?: SqlOperationOptions,
+  ): Promise<PublishedTable>;
+  replacePartitions?(
+    id: SqlTableIdentifier,
+    rows: AsyncIterable<IcebergRow, unknown, unknown>,
+    options?: SqlOperationOptions,
+  ): Promise<PublishedTable>;
+  deleteWhere?(
+    id: SqlTableIdentifier,
+    where: ScanPredicate,
+    options?: SqlOperationOptions,
+  ): Promise<PublishedTable>;
+  updateWhere?(
+    id: SqlTableIdentifier,
+    where: ScanPredicate,
+    update: NativeUpdate,
+    options?: SqlOperationOptions,
+  ): Promise<PublishedTable>;
+  mergeInto?(
+    id: SqlTableIdentifier,
+    rows: AsyncIterable<NativeRow, unknown, unknown>,
+    options: NativeMergeOptions,
+  ): Promise<PublishedTable>;
+  updateSchema?(
+    id: SqlTableIdentifier,
+    edit: SchemaEdit,
+    options?: SqlOperationOptions,
+  ): Promise<PublishedTable>;
+  updatePartitionSpec?(
+    id: SqlTableIdentifier,
+    fields: readonly IcebergPartitionField[],
+    options?: SqlOperationOptions & { expectedSpecId?: number },
+  ): Promise<PublishedTable>;
+  createRef?(
+    id: SqlTableIdentifier,
+    name: string,
+    snapshot: bigint,
+    type: 'branch' | 'tag',
+    ifNotExists: boolean,
+    options?: SqlOperationOptions,
+  ): Promise<PublishedTable>;
+  fastForwardBranch?(
+    id: SqlTableIdentifier,
+    from: string,
+    to: string,
+    options?: SqlOperationOptions,
+  ): Promise<PublishedTable>;
+  rollback?(
+    id: SqlTableIdentifier,
+    snapshot: bigint,
+    options?: SqlOperationOptions,
+  ): Promise<PublishedTable>;
+  rollbackToTime?(
+    id: SqlTableIdentifier,
+    time: bigint,
+    options?: SqlOperationOptions,
+  ): Promise<PublishedTable>;
+  compact?(
+    id: SqlTableIdentifier,
+    options?: CompactOptions,
+  ): Promise<PublishedTable>;
+  rewriteManifests?(
+    id: SqlTableIdentifier,
+    options?: RewriteOptions,
+  ): Promise<PublishedTable>;
+  expireSnapshots?(
+    id: SqlTableIdentifier,
+    options?: ExpireOptions,
+  ): Promise<PublishedTable>;
+}
+
+type WriteMethod =
+  | 'append'
+  | 'replacePartitions'
+  | 'deleteWhere'
+  | 'updateWhere'
+  | 'mergeInto'
+  | 'updateSchema'
+  | 'updatePartitionSpec'
+  | 'createRef'
+  | 'fastForwardBranch'
+  | 'rollback'
+  | 'rollbackToTime'
+  | 'compact'
+  | 'rewriteManifests'
+  | 'expireSnapshots';
+
+type CatalogWrite<Args extends unknown[]> = (
+  id: SqlTableIdentifier,
+  ...args: Args
+) => Promise<PublishedTable>;
+
+type TableArgs<Method> =
+  Method extends CatalogWrite<infer Args> ? Args : never;
+
+type WrappedTable = CatalogTable & {
+  readonly supportsUnmatchedNullMergeKeys?: boolean | undefined;
+} & {
+  [Key in WriteMethod]?: (
+    ...args: TableArgs<IcebergRestCatalog[Key]>
+  ) => Promise<WrappedTable>;
+};
+
+function wrapRead(
+  catalog: IcebergRestCatalog,
+  id: SqlTableIdentifier,
+  original: CatalogTable,
+  published: PublishedTable | undefined,
+): CatalogTable {
+  let latest: CatalogTable | undefined;
+  const read = async (signal?: AbortSignal): Promise<CatalogTable> =>
+    published
+      ? (latest ??= await catalog.loadTable(id, { signal }))
+      : original;
+  return {
+    schema: currentSchema(published?.metadata) ?? original.schema,
+    metadata: published?.metadata ?? original.metadata,
+    metadataLocation: published
+      ? published.metadataLocation
+      : original.metadataLocation,
+    async *scanColumns(settings) {
+      yield* (await read(settings.signal)).scanColumns(settings);
+    },
+    ...(original.countRows && {
+      async countRows(settings) {
+        const table = await read(settings?.signal);
+        const count = requireValue(table.countRows, 'Missing REST row count');
+        return count.call(table, settings);
+      },
+    }),
+    ...(catalog.scanMetadata && {
+      scanMetadata(name, settings) {
+        const scan = requireValue(
+          catalog.scanMetadata,
+          'Missing REST metadata reader',
+        );
+        return scan.call(catalog, id, name, settings);
+      },
+    }),
+    ...(catalog.scanAppends && {
+      scanAppends(settings) {
+        const scan = requireValue(
+          catalog.scanAppends,
+          'Missing REST append reader',
+        );
+        return scan.call(catalog, id, settings);
+      },
+    }),
+    ...(catalog.scanChanges && {
+      scanChanges(settings) {
+        const scan = requireValue(
+          catalog.scanChanges,
+          'Missing REST change reader',
+        );
+        return scan.call(catalog, id, settings);
+      },
+    }),
+  };
+}
+
+function wrapWrites(
+  catalog: IcebergRestCatalog,
+  id: SqlTableIdentifier,
+  currentPartitionSpecId: () => number,
+  after: (write: Promise<PublishedTable>) => Promise<WrappedTable>,
+) {
+  function bind<Args extends unknown[]>(
+    read: () => CatalogWrite<Args> | undefined,
+  ) {
+    if (!read()) {
+      return;
+    }
+    return (...args: Args) => {
+      const operation = requireValue(read(), 'Missing REST write method');
+      return after(operation.call(catalog, id, ...args));
+    };
+  }
+  const append = bind(() => catalog.append);
+  const replacePartitions = bind(() => catalog.replacePartitions);
+  const deleteWhere = bind(() => catalog.deleteWhere);
+  const updateWhere = bind(() => catalog.updateWhere);
+  const mergeInto = bind(() => catalog.mergeInto);
+  const updateSchema = bind(() => catalog.updateSchema);
+  const partition = bind(() => catalog.updatePartitionSpec);
+  const createRef = bind(() => catalog.createRef);
+  const fastForwardBranch = bind(() => catalog.fastForwardBranch);
+  const rollback = bind(() => catalog.rollback);
+  const rollbackToTime = bind(() => catalog.rollbackToTime);
+  const compact = bind(() => catalog.compact);
+  const rewriteManifests = bind(() => catalog.rewriteManifests);
+  const expireSnapshots = bind(() => catalog.expireSnapshots);
+  return {
+    ...(append && { append }),
+    ...(replacePartitions && { replacePartitions }),
+    ...(deleteWhere && { deleteWhere }),
+    ...(updateWhere && { updateWhere }),
+    ...(mergeInto && {
+      mergeInto,
+      supportsUnmatchedNullMergeKeys: catalog.supportsUnmatchedNullMergeKeys,
+    }),
+    ...(updateSchema && { updateSchema }),
+    ...(partition && {
+      updatePartitionSpec(
+        fields: readonly IcebergPartitionField[],
+        settings?: SqlOperationOptions,
+      ) {
+        return partition(fields, {
+          ...settings,
+          expectedSpecId: currentPartitionSpecId(),
+        });
+      },
+    }),
+    ...(createRef && { createRef }),
+    ...(fastForwardBranch && { fastForwardBranch }),
+    ...(rollback && { rollback }),
+    ...(rollbackToTime && { rollbackToTime }),
+    ...(compact && { compact }),
+    ...(rewriteManifests && { rewriteManifests }),
+    ...(expireSnapshots && { expireSnapshots }),
+  };
+}
+
+function wrapTable(
+  catalog: IcebergRestCatalog,
+  id: SqlTableIdentifier,
+  original: CatalogTable,
+  published?: PublishedTable,
+): WrappedTable {
+  return {
+    ...wrapRead(catalog, id, original, published),
+    ...wrapWrites(
+      catalog,
+      id,
+      () =>
+        (published?.metadata ?? original.metadata)?.['default-spec-id'] ?? 0,
+      async (write) => wrapTable(catalog, id, original, await write),
+    ),
+  };
+}
+
+function tableAs(catalog: IcebergRestCatalog): SqlCatalog['createTableAs'] {
+  if (!catalog.createTableAs && !catalog.createTransaction) {
+    return;
+  }
+  return (id, definition, rows, options) => {
+    if (catalog.createTableAs) {
+      return catalog.createTableAs(id, definition, rows, options);
+    }
+    const transaction = requireValue(
+      catalog.createTransaction,
+      'Missing REST create transaction',
+    );
+    return transaction.call(
+      catalog,
+      id,
+      definition,
+      async (tx) => {
+        await tx.append(rows, options);
+      },
+      options,
+    );
+  };
+}
+
+export function icebergRestCatalog(catalog: IcebergRestCatalog): SqlCatalog {
+  const createTableAs = tableAs(catalog);
+  return {
+    listNamespaces: (parent, options) =>
+      catalog.listNamespaces(parent, undefined, options),
+    listTables: (name, options) =>
+      catalog.listTables(name, options),
+    ...(catalog.createNamespace && {
+      createNamespace(name, options) {
+        const create = requireValue(
+          catalog.createNamespace,
+          'Missing REST namespace creation',
+        );
+        return create.call(catalog, name, undefined, options);
+      },
+    }),
+    ...(catalog.createTable && {
+      createTable(id, definition, options) {
+        const create = requireValue(
+          catalog.createTable,
+          'Missing REST table creation',
+        );
+        return create.call(catalog, id, definition, options);
+      },
+    }),
+    ...(createTableAs && { createTableAs }),
+    async loadTable(id, options) {
+      return wrapTable(catalog, id, await catalog.loadTable(id, options));
+    },
+  };
+}
