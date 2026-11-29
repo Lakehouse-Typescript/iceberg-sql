@@ -1,10 +1,21 @@
 {
   "name": "iceberg-sql",
-  "version": "0.1.0-development",
-  "private": true,
+  "version": "0.1.0-rc.1",
+  "description": "Embedded SQL for Apache Iceberg in TypeScript",
+  "license": "Apache-2.0",
   "type": "module",
+  "publishConfig": {
+    "access": "public",
+    "tag": "next"
+  },
+  "engines": {
+    "node": ">=22.15.0"
+  },
   "files": [
-    "dist"
+    "dist",
+    "docs/*.md",
+    "bench/browser/README.md",
+    "bench/sql-workloads/README.md"
   ],
   "exports": {
     ".": {
@@ -14,15 +25,39 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
+    "lint": "npm run lint:code && npm run lint:lines && npm run lint:names",
+    "lint:code": "oxlint .",
+    "lint:lines": "node scripts/check-line-length.mjs",
+    "lint:names": "node scripts/check-names.mjs",
+    "lint:types": "node scripts/check-types.mjs",
     "prepack": "npm run build",
-    "test": "node --test test/*.test.ts",
-    "workflows": "node --test test/workflows/suite.test.ts",
+    "test": "node --experimental-strip-types --test \"test/*.test.ts\"",
+    "test:package": "node scripts/test-package.mjs",
+    "test:runtime": "node scripts/test-package.mjs --web",
+    "workflows": "node --experimental-strip-types test/workflows/suite.test.ts",
+    "test:interop": "node scripts/test-interop.mjs",
+    "test:interop:reference": "node scripts/test-reference-interop.mjs",
     "tpch:prepare": "node bench/prepare-tpch.ts",
     "tpch:register": "node bench/register-iceberg.ts",
-    "tpch:run": "node bench/run-tpch.ts"
+    "tpch:run": "node bench/run-tpch.ts",
+    "tpcds:prepare": "node bench/prepare-tpcds.ts",
+    "tpcds:register": "node bench/register-iceberg.ts --tpcds",
+    "tpcds:run": "node bench/run-tpcds.ts"
+  },
+  "peerDependencies": {
+    "iceberg-typescript": "0.1.0-rc.1"
+  },
+  "peerDependenciesMeta": {
+    "iceberg-typescript": {
+      "optional": true
+    }
   },
   "devDependencies": {
     "@types/node": "24.10.1",
-    "typescript": "5.9.3"
+    "esbuild": "0.28.2",
+    "oxlint": "1.95.0",
+    "playwright-core": "1.65.1",
+    "typescript": "5.9.3",
+    "workerd": "1.20260730.1"
   }
 }
