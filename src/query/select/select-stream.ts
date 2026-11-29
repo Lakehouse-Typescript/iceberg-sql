@@ -1,0 +1,200 @@
+import type { Expr } from '../../parser/ast.ts';
+import type { ColumnCursor, Evaluate } from '../../expression/expression.ts';
+import { rowKey, truth } from '../../values/values.ts';
+import type { SqlRow } from '../../values/values.ts';
+import type { ColumnBatch, ColumnVector } from '../../table-source/source.ts';
+import { batchesFor, transformBatches } from '../../query-plan/plan.ts';
+import type { PlanStep, Relation, RowBatch } from '../../query-plan/plan.ts';
+import { measureBatches, measureRows } from '../../runtime/profile.ts';
+import { requireValue } from '../../shared/require-value.ts';
+import { workingMemory } from '../../runtime/working-memory.ts';
+
+async function* filter(
+  input: AsyncIterable<SqlRow, unknown, unknown>,
+  predicate: Evaluate,
+): AsyncGenerator<SqlRow, void, unknown> {
+  for await (const row of input) {
+    if (truth(predicate(row)) === true) {
+      yield row;
+    }
+  }
+}
+
+export function filteredRows(
+  input: SqlRows,
+  predicate: Evaluate | undefined,
+  step: PlanStep | undefined,
+  signal?: AbortSignal,
+): SqlRows {
+  return step
+    ? measureRows(step, predicate ? filter(input, predicate) : input, signal)
+    : input;
+}
+
+export function emptyLimitRows(step?: PlanStep, signal?: AbortSignal): SqlRows {
+  return measureRows(
+    requireValue(step, 'Expected a LIMIT step'),
+    (async function* () {})(),
+    signal,
+  );
+}
+
+function* filterBatch(
+  batch: RowBatch,
+  predicate: Evaluate,
+): Generator<SqlRow, void, unknown> {
+  for (const row of batch) {
+    if (truth(predicate(row)) === true) {
+      yield row;
+    }
+  }
+}
+
+export function filteredBatches(
+  source: Relation,
+  predicate: Evaluate | undefined,
+  enabled: boolean,
+  signal?: AbortSignal,
+  filterStep?: PlanStep | false,
+) {
+  const batches = enabled ? batchesFor(source, signal) : undefined;
+  const filtered = batches && predicate
+    ? transformBatches(batches, (batch) => filterBatch(batch, predicate))
+    : batches;
+  return filtered && filterStep
+    ? measureBatches(filterStep, filtered, signal)
+    : filtered;
+}
+
+export function projectedBatches(
+  source: Relation,
+  project: (row: SqlRow) => SqlRow,
+  predicate: Evaluate | undefined,
+  projectStep: PlanStep,
+  filterStep?: PlanStep,
+) {
+  return (signal?: AbortSignal) => {
+    const input = requireValue(
+      filteredBatches(source, predicate, true, signal, filterStep),
+      'Missing projection batches',
+    );
+    const projected = transformBatches(input, function* (batch) {
+      for (const row of batch) {
+        yield project(row);
+      }
+    });
+    return measureBatches(projectStep, projected, signal);
+  };
+}
+
+export function bindWhere<Input>(
+  terms: readonly Expr[],
+  compile: (term: Expr) => Evaluate<Input>,
+): Evaluate<Input> | undefined {
+  if (!terms.length) {
+    return;
+  }
+  if (terms.length === 1) {
+    return compile(requireValue(terms[0], 'Expected a filter term'));
+  }
+  const predicates = terms.map(compile);
+  return (input) =>
+    predicates.every((predicate) => truth(predicate(input)) === true);
+}
+
+export async function* filterColumnBatches(
+  input: AsyncIterable<ColumnBatch, unknown, unknown>,
+  predicate: Evaluate<ColumnCursor>,
+  signal?: AbortSignal,
+): AsyncGenerator<ColumnBatch, void, unknown> {
+  for await (const batch of input) {
+    const { rowCount, vectors } = batch;
+    const cursor = { vectors, index: 0 };
+    let selected: number[] | undefined;
+    for (let index = 0; index < rowCount; index++) {
+      signal?.throwIfAborted();
+      cursor.index = index;
+      if (truth(predicate(cursor)) === true) {
+        selected?.push(index);
+      } else {
+        selected ??= Array.from({ length: index }, (_, previous) => previous);
+      }
+    }
+    if (!selected) {
+      yield batch;
+    } else if (selected.length) {
+      const indices = selected;
+      yield {
+        rowCount: indices.length,
+        vectors: vectors.map((vector) => remapVector(vector, indices)),
+      };
+    }
+  }
+}
+
+export async function* distinctRows<T>(
+  input: AsyncIterable<T, unknown, unknown>,
+  row: (item: T) => SqlRow,
+  signal?: AbortSignal,
+): AsyncGenerator<T, void, unknown> {
+  const seen = new Set<string>();
+  const memory = workingMemory(signal)?.reserve('Distinct');
+  try {
+    for await (const item of input) {
+      const key = rowKey(row(item));
+      if (seen.has(key)) {
+        continue;
+      }
+      memory?.value(key, 40);
+      seen.add(key);
+      yield item;
+    }
+  } finally {
+    memory?.release();
+  }
+}
+
+export async function* paginate(
+  input: AsyncIterable<SqlRow, unknown, unknown>,
+  offset: number,
+  limit: number,
+): AsyncGenerator<SqlRow, void, unknown> {
+  let skipped = 0,
+    emitted = 0;
+  for await (const row of input) {
+    if (skipped++ < offset) {
+      continue;
+    }
+    yield row;
+    if (++emitted === limit) {
+      return;
+    }
+  }
+}
+
+function remapVector(
+  vector: ColumnVector,
+  indices: readonly number[],
+): ColumnVector {
+  const position = (index: number) =>
+    requireValue(indices[index], 'Expected a selected row index');
+  const decimal = vector.decimalCoefficient;
+  return {
+    get: (index) => vector.get(position(index)),
+    ...(decimal && {
+      decimalCoefficient: (index: number) =>
+        decimal.call(vector, position(index)),
+    }),
+  };
+}
+
+export type SqlRows = AsyncIterable<SqlRow, unknown, unknown>;
+
+export async function* projectRows<T>(
+  rows: SqlRows,
+  project: (row: SqlRow) => T,
+): AsyncGenerator<T, void, unknown> {
+  for await (const row of rows) {
+    yield project(row);
+  }
+}
