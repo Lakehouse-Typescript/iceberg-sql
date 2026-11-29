@@ -1,0 +1,339 @@
+import { invalidArgument, SqlError } from '../shared/errors.ts';
+import {
+  nanosPerDay, timestamp, timestampMillis,
+} from '../values/timestamp.ts';
+import {
+  checkComparable,
+  comparisonCoercion,
+  compare,
+  decimal,
+  equal,
+  exactInteger,
+  formatDecimal,
+  isDate,
+  isDecimal,
+  isInterval,
+  isList,
+  isTimestamp,
+  mergeTypes,
+  promoteValue,
+  roundDecimal,
+  signedInteger,
+  sqlString,
+} from '../values/values.ts';
+import type { SqlType, SqlValue } from '../values/values.ts';
+import { interval, isIntervalType } from '../values/interval.ts';
+import { arity, requireType, strict } from './scalar-signature.ts';
+import type { ScalarCall } from './scalar-signature.ts';
+import { sparkScalar } from './spark-scalar.ts';
+
+const numeric = new Set<SqlType>([
+  'integer',
+  'bigint',
+  'decimal',
+  'double',
+  'unknown',
+]);
+const text = new Set<SqlType>(['string', 'unknown']);
+const temporal = new Set<SqlType>([
+  'timestamp',
+  'timestamptz',
+  'date',
+  'string',
+  'unknown',
+]);
+
+function trim(
+  value: string,
+  characters: string,
+  trimLeft: boolean,
+  trimRight: boolean,
+): string {
+  if (characters === ' ') {
+    if (trimLeft && trimRight) {
+      return value.replace(/^ +| +$/g, '');
+    }
+    return value.replace(trimLeft ? /^ +/ : / +$/, '');
+  }
+  const removable = new Set(characters);
+  const points = Array.from(value);
+  let first = 0,
+    last = points.length;
+  while (trimLeft && first < last && removable.has(points[first] ?? '')) {
+    first++;
+  }
+  while (trimRight && first < last && removable.has(points[last - 1] ?? '')) {
+    last--;
+  }
+  return points.slice(first, last).join('');
+}
+
+function round(
+  value: Exclude<SqlValue, null>,
+  scale: number,
+  type: SqlType,
+): SqlValue {
+  if (typeof value === 'number' && !Number.isFinite(value)) {
+    return value;
+  }
+  const exact = isDecimal(value) ? value : decimal(String(value));
+  const rounded = roundDecimal(exact, scale);
+  if (type === 'integer') {
+    return Number(signedInteger(rounded.coefficient, 32));
+  }
+  if (typeof value === 'bigint') {
+    return signedInteger(rounded.coefficient, 64);
+  }
+  if (typeof value === 'number') {
+    return Number(formatDecimal(rounded));
+  }
+  return rounded;
+}
+
+const truncationUnits: Readonly<Record<string, bigint>> = {
+  microsecond: 1_000n,
+  millisecond: 1_000_000n,
+  second: 1_000_000_000n,
+  minute: 60_000_000_000n,
+  hour: 3_600_000_000_000n,
+  day: nanosPerDay,
+  dd: nanosPerDay,
+};
+
+function floor(value: bigint, unit: bigint): bigint {
+  return value - (((value % unit) + unit) % unit);
+}
+
+function truncationTimestamp(value: Exclude<SqlValue, null>) {
+  if (isTimestamp(value)) {
+    return value;
+  }
+  if (isDate(value)) {
+    return timestamp(BigInt(value.day) * nanosPerDay);
+  }
+  const text = String(value);
+  const input = /^\d{4}-\d{2}-\d{2}$/.test(text) ? `${text}T00:00:00` : text;
+  return timestamp(timestamp(input).epochNanoseconds);
+}
+
+function truncateTimestamp(
+  format: string,
+  value: Exclude<SqlValue, null>,
+): SqlValue {
+  const unit = format.toLowerCase();
+  const fixed = Object.hasOwn(truncationUnits, unit)
+    ? truncationUnits[unit]
+    : undefined;
+  const year = ['year', 'yyyy', 'yy'].includes(unit);
+  const month = ['month', 'mm', 'mon'].includes(unit);
+  if (!fixed && !year && !month && unit !== 'week' && unit !== 'quarter') {
+    return null;
+  }
+  const time = truncationTimestamp(value);
+  if (fixed) {
+    return timestamp(floor(time.epochNanoseconds, fixed), time.withTimeZone);
+  }
+  if (unit === 'week') {
+    const shift = 3n * nanosPerDay;
+    return timestamp(
+      floor(time.epochNanoseconds + shift, 7n * nanosPerDay) - shift,
+      time.withTimeZone,
+    );
+  }
+  const input = new Date(Number(timestampMillis(time)));
+  const result = new Date(0);
+  const currentMonth = input.getUTCMonth();
+  const quarterStart = Math.floor(currentMonth / 3) * 3;
+  const monthStart = month ? currentMonth : quarterStart;
+  const startMonth = year ? 0 : monthStart;
+  const valueMs = result.setUTCFullYear(
+    input.getUTCFullYear(),
+    startMonth,
+    1,
+  );
+  if (!Number.isSafeInteger(valueMs)) {
+    throw new SqlError(
+      'NUMERIC_OUT_OF_RANGE',
+      'DATE_TRUNC result is outside the supported calendar range',
+    );
+  }
+  return timestamp(BigInt(valueMs) * 1_000_000n, time.withTimeZone);
+}
+
+export function concatCall(args: readonly SqlType[]): ScalarCall {
+  if (args.includes('list')) {
+    if (args.some((type) => type !== 'list' && type !== 'unknown')) {
+      throw invalidArgument('CONCAT expects strings or lists');
+    }
+    return strict('list', (values) => ({
+      kind: 'list',
+      elements: values.flatMap((value) => {
+        if (!isList(value)) {
+          throw invalidArgument('CONCAT expects lists');
+        }
+        return value.elements;
+      }),
+    }));
+  }
+  if (args.includes('map') || args.includes('struct')) {
+    throw invalidArgument('CONCAT expects strings or lists');
+  }
+  return strict('string', (values) => values.map(sqlString).join(''));
+}
+
+function textCall(name: string, args: readonly SqlType[]): ScalarCall {
+  arity(name, args, 1);
+  requireType(name, args, text, 'string');
+  const length = name.endsWith('length');
+  return strict(length ? 'integer' : 'string', ([value]) => {
+    if (typeof value !== 'string') {
+      throw invalidArgument(`${name.toUpperCase()} expects a string`);
+    }
+    if (name === 'lower') {
+      return value.toLowerCase();
+    }
+    if (name === 'upper') {
+      return value.toUpperCase();
+    }
+    let count = 0;
+    for (const _ of value) {
+      count++;
+    }
+    return count;
+  });
+}
+
+function nullIf(args: readonly SqlType[]): ScalarCall {
+  const [first = 'unknown', second = 'unknown'] = args;
+  arity('nullif', args, 2);
+  checkComparable(first, second);
+  const target = comparisonCoercion([first, second]);
+  return {
+    type: first,
+    evaluate([value = null, other = null]) {
+      const left = target ? promoteValue(value, target) : value;
+      const right = target ? promoteValue(other, target) : other;
+      return equal(left, right) === true ? null : value;
+    },
+  };
+}
+
+export function scalarCall(
+  name: string,
+  args: readonly SqlType[],
+): ScalarCall | undefined {
+  const [first = 'unknown', second = 'unknown'] = args;
+  switch (name) {
+    case 'lower':
+    case 'upper':
+    case 'length':
+    case 'char_length':
+    case 'character_length':
+      return textCall(name, args);
+    case 'trim':
+    case 'btrim':
+    case 'ltrim':
+    case 'rtrim':
+      arity(name, args, 1, 2);
+      requireType(name, args, text, 'string');
+      return strict('string', ([value, characters = ' ']) => {
+        if (typeof value !== 'string' || typeof characters !== 'string') {
+          throw invalidArgument(`${name.toUpperCase()} expects strings`);
+        }
+        return trim(value, characters, name !== 'rtrim', name !== 'ltrim');
+      });
+    case 'concat':
+      return concatCall(args);
+    case 'nullif':
+      return nullIf(args);
+    case 'greatest':
+    case 'least': {
+      if (args.length < 2) {
+        throw invalidArgument(
+          `${name.toUpperCase()} expects at least two arguments`,
+        );
+      }
+      const coercion = comparisonCoercion(args);
+      const type = coercion ?? args.reduce(mergeTypes, 'unknown');
+      const direction = name === 'greatest' ? 1 : -1;
+      if (type === 'map') {
+        throw invalidArgument(
+          `${name.toUpperCase()} expects orderable arguments`,
+        );
+      }
+      return {
+        type,
+        evaluate(values) {
+          let best: SqlValue = null;
+          for (const input of values) {
+            const value = coercion || isIntervalType(type)
+              ? promoteValue(input, type)
+              : input;
+            if (
+              value !== null &&
+              (best === null || compare(value, best) * direction > 0)
+            ) {
+              best = value;
+            }
+          }
+          return promoteValue(best, type);
+        },
+      };
+    }
+    case 'abs':
+      arity(name, args, 1);
+      if (!isIntervalType(first)) {
+        requireType(name, args, numeric, 'numeric or interval');
+      }
+      return strict(first, ([value]) => {
+        if (value === undefined) {
+          throw invalidArgument('ABS expects a numeric value');
+        }
+        if (isInterval(value)) {
+          return value.value < 0n
+            ? interval(-value.value, value.type)
+            : value;
+        }
+        if (isDecimal(value)) {
+          return value.coefficient < 0n
+            ? decimal(-value.coefficient, value.scale)
+            : value;
+        }
+        if (typeof value === 'bigint') {
+          return value < 0n ? signedInteger(-value, 64) : value;
+        }
+        if (typeof value === 'number') {
+          const magnitude = Math.abs(value);
+          return first === 'integer'
+            ? Number(signedInteger(exactInteger(magnitude), 32))
+            : magnitude;
+        }
+        throw invalidArgument('ABS expects a numeric value');
+      });
+    case 'round':
+      arity(name, args, 1, 2);
+      requireType(name, args, numeric, 'numeric');
+      return strict(first, ([value, places = 0]) => {
+        if (value === undefined) {
+          throw invalidArgument('ROUND expects a numeric value');
+        }
+        const scale = Number(signedInteger(exactInteger(places), 32));
+        return round(value, scale, first);
+      });
+    case 'date_trunc':
+      arity(name, args, 2);
+      requireType(name, [first], text, 'string format');
+      requireType(name, [second], temporal, 'date or timestamp');
+      return strict(
+        second === 'timestamptz' ? 'timestamptz' : 'timestamp',
+        ([format, value]) => {
+          if (typeof format !== 'string' || value === undefined) {
+            throw invalidArgument('DATE_TRUNC expects a string format');
+          }
+          return truncateTimestamp(format, value);
+        },
+      );
+    default:
+      return sparkScalar(name, args);
+  }
+}
