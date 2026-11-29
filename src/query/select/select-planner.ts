@@ -1,0 +1,313 @@
+import { invalidArgument } from '../../shared/errors.ts';
+import type { Expr, SelectFromStatement } from '../../parser/ast.ts';
+import {
+  collectAggregates, prepareAggregation,
+} from '../aggregate/aggregate.ts';
+import {
+  columnAccess,
+  compileExpression,
+  compilePredicate,
+  expressionKey,
+  readColumn,
+  windowExpressions,
+} from '../../expression/expression.ts';
+import type {
+  ExpressionContext, SubqueryExpression,
+} from '../../expression/expression.ts';
+import type { PlanStep, ReadCount, Relation } from '../../query-plan/plan.ts';
+import { orderCapacity, orderKeys } from '../../runtime/ordering.ts';
+import {
+  prepareWindows, windowCalls, windowsByName,
+} from '../window/window.ts';
+import type { SqlRow } from '../../values/values.ts';
+import { outputColumn } from '../../query-plan/output-column.ts';
+import { bindGroupingOutputs, groupingPlan } from '../aggregate/grouping.ts';
+import type { TopNPartitionInput } from './top-n-partition.ts';
+import {
+  expandColumns,
+  selectedName,
+  aliasExpression,
+  validateGrouping,
+  rowNumberLimit,
+  queryBound,
+} from './select-shaping.ts';
+import { bindWhere } from './select-stream.ts';
+import { sameIdentifier } from '../../parser/identifiers.ts';
+
+export interface SelectInput {
+  readonly source: Relation;
+  readonly residual: readonly Expr[];
+  readonly wholeWherePushed?: true | undefined;
+  readonly countRows?: ReadCount | undefined;
+}
+
+function prepareInput(
+  statement: SelectFromStatement,
+  source: Relation,
+  parameters: SqlRow,
+  subqueries: ReadonlyMap<Expr, SubqueryExpression>,
+) {
+  const items = expandColumns(statement.columns, source.columns);
+  if (!items.length) {
+    throw invalidArgument('SELECT requires at least one column');
+  }
+  const context: ExpressionContext = {
+    columns: source.columns,
+    parameters,
+    subqueries,
+  };
+  const groupingExpression = (expression: Expr) => {
+    if (
+      expression.type === 'ref' &&
+      !expression.table &&
+      source.columns.some(({ name }) => sameIdentifier(name, expression.name))
+    ) {
+      return expression;
+    }
+    return aliasExpression(expression, items);
+  };
+  const grouping = groupingPlan(
+    statement.groupBy,
+    source.columns,
+    groupingExpression,
+  );
+  const orderItems = (statement.orderBy ?? []).map((item) => ({
+    ...item,
+    by: aliasExpression(item.by, items),
+  }));
+  const distinct = statement.distinct === 'distinct';
+  if (distinct) {
+    const selected = new Set(
+      items.map(({ expr }) => expressionKey(expr, context.columns)),
+    );
+    if (
+      orderItems.some(
+        ({ by }) => !selected.has(expressionKey(by, context.columns)),
+      )
+    ) {
+      throw invalidArgument(
+        'ORDER BY expressions must appear in the SELECT DISTINCT list',
+      );
+    }
+  }
+  const resultExpressions = [
+    ...items.map(({ expr }) => expr),
+    ...orderItems.map(({ by }) => by),
+  ];
+  const windowOperations = windowCalls(resultExpressions);
+  const resolveWindow = windowsByName(statement.windows);
+  for (const { over } of windowOperations) {
+    if (over.base) {
+      resultExpressions.push(...windowExpressions(resolveWindow(over)));
+    }
+  }
+  if (statement.having) {
+    resultExpressions.push(statement.having);
+  }
+  const calls = collectAggregates(resultExpressions);
+  const sourceColumns = subqueries.size ? undefined : source.columnBatches;
+  const aggregation =
+    statement.groupBy || calls.length || statement.having
+      ? prepareAggregation(
+          grouping,
+          calls,
+          context,
+          sourceColumns && {
+            ...(source.exposesDecimalCoefficients !== undefined && {
+              decimalCoefficients: source.exposesDecimalCoefficients,
+            }),
+          },
+        )
+      : undefined;
+  if (aggregation) {
+    resultExpressions.forEach((expression) =>
+      validateGrouping(expression, grouping.positions, context),
+    );
+  }
+  const aggregateContext =
+    aggregation && grouping.sets
+      ? bindGroupingOutputs(
+          grouping,
+          resultExpressions,
+          aggregation.context,
+          aggregation.groupingOffset,
+          groupingExpression,
+        )
+      : (aggregation?.context ?? context);
+  const windows = windowOperations.length
+    ? prepareWindows(windowOperations, resolveWindow, aggregateContext)
+    : undefined;
+  const resultContext = windows?.context ?? aggregateContext;
+  return {
+    items,
+    context,
+    grouping,
+    orderItems,
+    distinct,
+    windowOperations,
+    calls,
+    sourceColumns,
+    aggregation,
+    aggregateContext,
+    windows,
+    resultContext,
+  };
+}
+
+export function prepareSelect(
+  statement: SelectFromStatement,
+  source: Relation,
+  residual: readonly Expr[],
+  parameters: SqlRow,
+  subqueries: ReadonlyMap<Expr, SubqueryExpression>,
+) {
+  const input = prepareInput(statement, source, parameters, subqueries);
+  const {
+    items,
+    context,
+    orderItems,
+    aggregation,
+    aggregateContext,
+    windows,
+    resultContext,
+  } = input;
+  const predicate = bindWhere(residual, (term) =>
+    compilePredicate(term, context),
+  );
+  const maximumInputRank = rowNumberLimit(source, residual);
+  const having = statement.having
+    ? compilePredicate(statement.having, aggregateContext)
+    : undefined;
+  const projections = items.map(({ expr }) => {
+    if (!aggregation && !windows && expr.type === 'ref') {
+      const access = columnAccess(resultContext.columns, expr);
+      return {
+        evaluate: readColumn(access),
+        slot: access.path.length ? undefined : access.index,
+      };
+    }
+    return {
+      evaluate: compileExpression(expr, resultContext),
+      slot: undefined,
+    };
+  });
+  const order = orderKeys(orderItems, resultContext);
+  const orderSlots = orderItems.map(({ by }) =>
+    items.findIndex(({ expr }) => by === expr),
+  );
+  const limit = queryBound(statement.limit?.limit, context, Infinity);
+  const offset = queryBound(statement.limit?.offset, context, 0);
+  const capacity = orderCapacity(limit, offset);
+  const columns = items.map((item) =>
+    outputColumn(selectedName(item), item.expr, context),
+  );
+  return {
+    ...input,
+    predicate,
+    maximumInputRank,
+    having,
+    projections,
+    order,
+    orderSlots,
+    limit,
+    offset,
+    capacity,
+    columns,
+    statement,
+    source,
+    residual,
+    parameters,
+    subqueries,
+  };
+}
+export type PreparedSelect = ReturnType<typeof prepareSelect>;
+
+export function selectStages(selection: PreparedSelect, input: SelectInput) {
+  const {
+    statement,
+    source,
+    grouping,
+    calls,
+    aggregation,
+    having,
+    windows,
+    windowOperations,
+    columns,
+    distinct,
+    order,
+    capacity,
+    parameters,
+    items,
+    orderItems,
+    orderSlots,
+    predicate,
+    subqueries,
+    limit,
+    offset,
+  } = selection;
+  const { wholeWherePushed } = input;
+  let plan: PlanStep = source.plan;
+  const wrap = (operator: string, detail?: string) =>
+    (plan = { operator, detail, inputs: [plan] });
+  const filterStep =
+    statement.where &&
+    wrap('Filter', wholeWherePushed ? 'scan predicate' : undefined);
+  const levels = grouping.sets
+    ? `, ${grouping.sets.count} grouping sets`
+    : '';
+  const aggregateDetail =
+    `${grouping.keys.length} keys, ${calls.length}` +
+    ` aggregate expressions${levels}`;
+  const aggregateStep =
+    aggregation && wrap('Aggregate', aggregateDetail);
+  const havingStep = having && wrap('Having');
+  const windowStep =
+    windows && wrap('Window', `${windowOperations.length} window functions`);
+  const projectStep = wrap(
+    'Project',
+    columns.map(({ name }) => name).join(', '),
+  );
+  const distinctStep = distinct && wrap('Distinct');
+  const sortStep = order.length
+    ? wrap(
+        capacity === Infinity ? 'Sort' : 'TopN',
+        capacity === Infinity ? undefined : `retain ${capacity}`,
+      )
+    : undefined;
+  const partitionSort: TopNPartitionInput | undefined =
+    sortStep &&
+    capacity <= 4_096 &&
+    !aggregation &&
+    !windows &&
+    !distinct &&
+    !predicate &&
+    !subqueries.size &&
+    source.runColumnPartitions
+      ? {
+          columns: source.columns,
+          parameters,
+          projections: items.map(({ expr }) => expr),
+          orderItems,
+          orderSlots,
+          capacity,
+        }
+      : undefined;
+  const limitStep =
+    limit !== Infinity || offset
+      ? wrap('Limit', `${limit}, offset ${offset}`)
+      : undefined;
+  return {
+    plan,
+    filterStep,
+    aggregateStep,
+    havingStep,
+    windowStep,
+    projectStep,
+    distinctStep,
+    sortStep,
+    partitionSort,
+    limitStep,
+  };
+}
+
+export type SelectStages = ReturnType<typeof selectStages>;
