@@ -310,3 +310,18 @@ test('independent and correlated subqueries charge retained state', async () => 
     '(SELECT 1 FROM numbers b WHERE a.n = b.n)',
   ), 'Correlated EXISTS');
 });
+
+test('recursive rounds release subquery membership state', async () => {
+  const db = new SqlSession({
+    limits: { maxWorkingMemoryBytes: 2000 },
+  }).register('allowed', memoryTable(
+    columns, Array.from({ length: 12 }, (_, index) => [index + 1]),
+  ));
+  const result = await db.explainAnalyze(
+    'WITH RECURSIVE walk(n) AS (SELECT 1 UNION ALL ' +
+    'SELECT n + 1 FROM walk WHERE n < 12 AND n IN (SELECT n FROM allowed)) ' +
+    'SELECT n FROM walk',
+  );
+  assert.equal(result.outputRows, 12n);
+  assert(result.peakWorkingMemoryBytes);
+});

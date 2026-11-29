@@ -241,16 +241,39 @@ export function prepareMembership(
   negate: boolean,
   hash: boolean,
   coercion?: ComparisonCoercion,
+  retain?: (value: SqlValue) => void,
 ): (value: SqlValue) => SqlValue {
   if (!values.length) {
     return () => negate;
   }
   const includesNull = values.includes(null);
-  const nonNull = values.filter((value) => value !== null);
-  const candidates = coercion
-    ? nonNull.map((value) => promoteValue(value, coercion))
-    : nonNull;
-  const keys = hash ? new Set(candidates.map(keyPart)) : undefined;
+  const promote = (value: NonNull) =>
+    coercion ? promoteValue(value, coercion) : value;
+  let contains: (value: SqlValue) => boolean;
+  if (hash) {
+    const keys = new Set<string>();
+    for (const value of values) {
+      if (value !== null) {
+        const key = keyPart(promote(value));
+        if (!keys.has(key)) {
+          retain?.(key);
+          keys.add(key);
+        }
+      }
+    }
+    contains = (value) => keys.has(keyPart(value));
+  } else {
+    const candidates: SqlValue[] = [];
+    for (const value of values) {
+      if (value !== null) {
+        const candidate = promote(value);
+        retain?.(candidate);
+        candidates.push(candidate);
+      }
+    }
+    contains = (value) =>
+      candidates.some((candidate) => equal(value, candidate));
+  }
   return (value) => {
     if (value === null) {
       return null;
@@ -258,10 +281,7 @@ export function prepareMembership(
     if (coercion) {
       value = promoteValue(value, coercion);
     }
-    const found = keys
-      ? keys.has(keyPart(value))
-      : candidates.some((candidate) => equal(value, candidate));
-    if (found) {
+    if (contains(value)) {
       return !negate;
     }
     if (includesNull) {

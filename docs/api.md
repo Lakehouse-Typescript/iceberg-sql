@@ -84,8 +84,9 @@ before operators consume them. This includes queries such as `COUNT(*)`.
 
 `maxWorkingMemoryBytes` sets an optional estimate-based budget per statement.
 Joins, sorts, windows, aggregate groups and their retained values, distinct
-and set-operation keys, recursive CTE rounds, reused CTE rows, and results
-collected by `query()` share this budget. It applies to `stream()`,
+and set-operation keys, subquery lookup state, recursive CTE rounds, reused
+CTE rows, and results collected by `query()` share this budget. It applies to
+`stream()`,
 `explainAnalyze()`, and the tracked read operators in SQL writes. A statement
 that needs more working memory raises `SqlLimitError` with the responsible
 `operator`. Use `EXPLAIN ANALYZE` to see `peak_working_memory_bytes` on the root

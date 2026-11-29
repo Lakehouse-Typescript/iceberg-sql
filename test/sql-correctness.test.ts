@@ -1364,9 +1364,11 @@ test('EXISTS evaluates row presence without evaluating selected values', async (
   const { rows } = await db.query(
     'SELECT EXISTS (SELECT 1 / 0 FROM items ORDER BY 1), ' +
     'EXISTS (SELECT 1 / 0 FROM items LIMIT 0), ' +
-    'EXISTS (SELECT SUM(1 / 0) FROM items WHERE FALSE)',
+    'EXISTS (SELECT SUM(1 / 0) FROM items WHERE FALSE), ' +
+    'EXISTS (SELECT n AS k FROM items GROUP BY k OFFSET 1), ' +
+    'EXISTS (SELECT n FROM items GROUP BY 1 OFFSET 1)',
   );
-  assert.deepEqual(rows, [[true, false, true]]);
+  assert.deepEqual(rows, [[true, false, true, true, true]]);
   await assert.rejects(db.query(
     'SELECT EXISTS (SELECT missing FROM items)',
   ), { sqlCode: 'COLUMN_NOT_FOUND' });

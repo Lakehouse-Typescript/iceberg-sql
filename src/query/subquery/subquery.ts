@@ -1,3 +1,4 @@
+import { workingMemory } from '../../runtime/working-memory.ts';
 import {
   columnAccess,
   compileExpression,
@@ -222,32 +223,40 @@ function boundSource(
       return;
     }
     let buffered: SqlRow[] = [];
-    await bindFilters(signal);
-    for await (const batch of readBatches.call(
-      source,
-      signal,
-      runtimeFilter && [runtimeFilter],
-    )) {
-      if (ready) {
-        yield batch;
-        continue;
-      }
-      for (const row of batch) {
-        buffered.push(row);
-        if (buffered.length === 131_072) {
-          await bind(signal);
+    const memory = workingMemory(signal)?.reserve('Correlated outer rows');
+    try {
+      await bindFilters(signal);
+      for await (const batch of readBatches.call(
+        source,
+        signal,
+        runtimeFilter && [runtimeFilter],
+      )) {
+        if (ready) {
+          yield batch;
+          continue;
+        }
+        for (const row of batch) {
+          memory?.row(row, 8);
+          buffered.push(row);
+          if (buffered.length === 131_072) {
+            await bind(signal);
+            yield buffered;
+            buffered = [];
+            memory?.release();
+          }
+        }
+        if (ready && buffered.length) {
           yield buffered;
           buffered = [];
+          memory?.release();
         }
       }
-      if (ready && buffered.length) {
+      await bind(signal, buffered);
+      if (buffered.length) {
         yield buffered;
-        buffered = [];
       }
-    }
-    await bind(signal, buffered);
-    if (buffered.length) {
-      yield buffered;
+    } finally {
+      memory?.release();
     }
   }
   return profiled({
