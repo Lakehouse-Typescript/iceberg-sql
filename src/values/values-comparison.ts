@@ -1,0 +1,272 @@
+import { invalidArgument } from '../shared/errors.ts';
+import type { SqlInterval } from './interval.ts';
+import { commonIntervalType, convertInterval } from './interval.ts';
+import type { SqlValue, SqlRow, ComparisonCoercion } from './values-core.ts';
+import {
+  castDate,
+  isDecimal,
+  isDate,
+  isTimestamp,
+  isInterval,
+  isStruct,
+  isList,
+  isMap,
+  sqlString,
+  asDecimal,
+  promoteValue,
+  align,
+} from './values-core.ts';
+import { keyPart } from './values-keys.ts';
+import { structFieldOrder } from './struct-order.ts';
+
+type Primitive = string | number | bigint | boolean;
+type NonNull = Exclude<SqlValue, null>;
+
+const surrogate = /[\uD800-\uDFFF]/;
+const encoder = new TextEncoder();
+
+function stringOrder(left: string, right: string): number {
+  if (left === right || (!surrogate.test(left) && !surrogate.test(right))) {
+    return ordered(left, right);
+  }
+  return byteOrder(encoder.encode(left), encoder.encode(right)) ||
+    ordered(left, right);
+}
+
+function byteOrder(left: Uint8Array, right: Uint8Array): number {
+  for (let index = 0; index < Math.min(left.length, right.length); index++) {
+    const difference = (left[index] ?? 0) - (right[index] ?? 0);
+    if (difference) {
+      return difference;
+    }
+  }
+  return left.length - right.length;
+}
+
+function primitiveOrder(left: Primitive, right: Primitive): number {
+  if (typeof left === 'string' && typeof right === 'string') {
+    return stringOrder(left, right);
+  }
+  if (typeof left === 'number' && Number.isNaN(left)) {
+    return Number.isNaN(right) ? 0 : 1;
+  }
+  if (typeof right === 'number' && Number.isNaN(right)) {
+    return -1;
+  }
+  return ordered(left, right);
+}
+
+function ordered(left: Primitive, right: Primitive): number {
+  if (left < right) {
+    return -1;
+  }
+  return left > right ? 1 : 0;
+}
+
+function compareIntervals(left: SqlInterval, right: SqlInterval): number {
+  const type =
+    left.type === right.type
+      ? left.type
+      : commonIntervalType(left.type, right.type);
+  if (!type) {
+    throw invalidArgument(
+      `Values are not comparable: ${left.type}, ${right.type}`,
+    );
+  }
+  return ordered(
+    convertInterval(left, type).value,
+    convertInterval(right, type).value,
+  );
+}
+
+function compareDecimals(left: NonNull, right: NonNull): number {
+  if (
+    typeof left === 'number' &&
+    !Number.isFinite(left) &&
+    isDecimal(right)
+  ) {
+    return left === -Infinity ? -1 : 1;
+  }
+  if (
+    typeof right === 'number' &&
+    !Number.isFinite(right) &&
+    isDecimal(left)
+  ) {
+    return right === -Infinity ? 1 : -1;
+  }
+  const l = asDecimal(left);
+  const r = asDecimal(right);
+  if (l.scale === r.scale) {
+    return ordered(l.coefficient, r.coefficient);
+  }
+  const [a, b] = align(l, r);
+  return ordered(a, b);
+}
+
+function temporalOrder(left: NonNull, right: NonNull): number | undefined {
+  if (
+    typeof left === 'object' && left.kind === 'time' &&
+    typeof right === 'object' && right.kind === 'time'
+  ) {
+    return ordered(left.microseconds, right.microseconds);
+  }
+  if (isDate(left)) {
+    if (isDate(right)) {
+      return left.day - right.day;
+    }
+    if (typeof right === 'string') {
+      return left.day - castDate(right).day;
+    }
+  }
+  if (isDate(right) && typeof left === 'string') {
+    return castDate(left).day - right.day;
+  }
+  if (
+    isTimestamp(left) &&
+    isTimestamp(right) &&
+    left.withTimeZone === right.withTimeZone
+  ) {
+    return ordered(left.epochNanoseconds, right.epochNanoseconds);
+  }
+}
+
+function compoundOrder(left: NonNull, right: NonNull): number | undefined {
+  if (
+    typeof left === 'object' && left.kind === 'binary' &&
+    typeof right === 'object' && right.kind === 'binary'
+  ) {
+    return byteOrder(left.bytes, right.bytes);
+  }
+  if (isList(left) && isList(right)) {
+    return compareRows(left.elements, right.elements);
+  }
+  if (isStruct(left) && isStruct(right)) {
+    const keys = structFieldOrder(left);
+    const other = structFieldOrder(right);
+    if (
+      keys.length === other.length &&
+      keys.every((key, index) => key === other[index])
+    ) {
+      return compareRows(
+        keys.map((key) => left.fields[key] ?? null),
+        keys.map((key) => right.fields[key] ?? null),
+      );
+    }
+  }
+}
+
+function numeric(value: NonNull): value is number | bigint {
+  return typeof value === 'number' || typeof value === 'bigint';
+}
+
+export function compare(left: NonNull, right: NonNull): number {
+  if (
+    typeof left === typeof right &&
+    typeof left !== 'object' &&
+    typeof right !== 'object'
+  ) {
+    return primitiveOrder(left, right);
+  }
+  if (isInterval(left) && isInterval(right)) {
+    return compareIntervals(left, right);
+  }
+  if (isDecimal(left) || isDecimal(right)) {
+    return compareDecimals(left, right);
+  }
+  const specialized =
+    temporalOrder(left, right) ?? compoundOrder(left, right);
+  if (specialized !== undefined) {
+    return specialized;
+  }
+  if (numeric(left) && numeric(right)) {
+    return primitiveOrder(left, right);
+  }
+  if (
+    (typeof left === 'object' && left.kind === 'variant') ||
+    (typeof right === 'object' && right.kind === 'variant')
+  ) {
+    throw invalidArgument('VARIANT values are not comparable');
+  }
+  throw invalidArgument(
+    `Values are not comparable: ${sqlString(left)}, ${sqlString(right)}`,
+  );
+}
+
+function compareRows(left: SqlRow, right: SqlRow): number {
+  for (let index = 0; index < Math.min(left.length, right.length); index++) {
+    const a = left[index] ?? null;
+    const b = right[index] ?? null;
+    const difference =
+      a === null || b === null
+        ? Number(b === null) - Number(a === null)
+        : compare(a, b);
+    if (difference) {
+      return difference;
+    }
+  }
+  return left.length - right.length;
+}
+
+export function equal(left: SqlValue, right: SqlValue): boolean | null {
+  if (left === null || right === null) {
+    return null;
+  }
+  if (typeof left === typeof right && typeof left !== 'object') {
+    return (
+      left === right ||
+      (typeof left === 'number' && Number.isNaN(left) && Number.isNaN(right))
+    );
+  }
+  if (
+    (isMap(left) && isMap(right)) ||
+    (isStruct(left) && isStruct(right)) ||
+    (isList(left) && isList(right))
+  ) {
+    return keyPart(left) === keyPart(right);
+  }
+  return compare(left, right) === 0;
+}
+
+export function truth(value: SqlValue): boolean | null {
+  if (value === null || typeof value === 'boolean') {
+    return value;
+  }
+  throw invalidArgument(
+    `Expected a boolean value, received ${sqlString(value)}`,
+  );
+}
+
+export function prepareMembership(
+  values: readonly SqlValue[],
+  negate: boolean,
+  hash: boolean,
+  coercion?: ComparisonCoercion,
+): (value: SqlValue) => SqlValue {
+  if (!values.length) {
+    return () => negate;
+  }
+  const includesNull = values.includes(null);
+  const nonNull = values.filter((value) => value !== null);
+  const candidates = coercion
+    ? nonNull.map((value) => promoteValue(value, coercion))
+    : nonNull;
+  const keys = hash ? new Set(candidates.map(keyPart)) : undefined;
+  return (value) => {
+    if (value === null) {
+      return null;
+    }
+    if (coercion) {
+      value = promoteValue(value, coercion);
+    }
+    const found = keys
+      ? keys.has(keyPart(value))
+      : candidates.some((candidate) => equal(value, candidate));
+    if (found) {
+      return !negate;
+    }
+    if (includesNull) {
+      return null;
+    }
+    return negate;
+  };
+}
