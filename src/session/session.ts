@@ -1,0 +1,380 @@
+import { invalidArgument, SqlError } from '../shared/errors.ts';
+import { parseSql } from '../parser/parse.ts';
+import type {
+  Statement,
+  AlterTableStatement,
+  CallStatement,
+} from '../parser/ast.ts';
+import type { PlanStep, Relation } from '../query-plan/plan.ts';
+import type {
+  Column, MutationResult, TableProvider,
+} from '../table-source/source.ts';
+import { isQuery } from '../query/subquery/subquery.ts';
+import type {
+  SqlCatalog, SqlOperationOptions,
+} from '../iceberg/catalog/catalog.ts';
+import {
+  registeredTableKey, resolvedTable, tableName,
+} from './table-references.ts';
+import { identifierKey } from '../parser/identifiers.ts';
+import { resolveProcedure } from '../iceberg/write/table-command.ts';
+import { analyzePlan, analyzeRelation } from '../runtime/profile.ts';
+import type { AnalyzedPlanStep } from '../runtime/profile.ts';
+import type { SqlRow } from '../values/values.ts';
+import { abortableRows } from './session-relations.ts';
+import type { CatalogBinding, TableRegistry } from './session-catalogs.ts';
+import {
+  resolveTables,
+  showCatalog,
+  createCatalogObject,
+} from './session-catalogs.ts';
+import { mutateRows, insertRows } from './session-writes.ts';
+import { SessionPlanner } from './session-plan.ts';
+import { resolveLimits } from '../runtime/limits.ts';
+import type {
+  ResolvedSqlLimits, SqlSessionOptions,
+} from '../runtime/limits.ts';
+import { executionSignal, workingMemory } from '../runtime/working-memory.ts';
+import { checkResultRows } from '../runtime/query-limits.ts';
+
+export interface QueryOptions extends SqlOperationOptions {
+  readonly parameters?: SqlRow;
+}
+
+export interface QueryResult {
+  readonly columns: readonly Column[];
+  readonly rows: readonly SqlRow[];
+}
+
+export interface QueryStream {
+  readonly columns: readonly Column[];
+  readonly rows: AsyncIterable<SqlRow, unknown, unknown>;
+}
+
+type DdlCommand =
+  | 'create-namespace'
+  | 'create-table'
+  | 'create-table-as'
+  | 'alter-table';
+
+export type DdlResult = {
+  readonly kind: 'ddl';
+  readonly metadataLocation?: string | undefined;
+} & (
+  | {
+      readonly status: 'applied';
+      readonly command: 'create-table-as';
+      readonly rowsWritten: bigint;
+    }
+  | {
+      readonly status: 'applied';
+      readonly command: Exclude<DdlCommand, 'create-table-as'>;
+    }
+  | { readonly status: 'skipped'; readonly command: DdlCommand }
+);
+
+export type ExecuteResult =
+  | ({
+      readonly kind: 'write';
+      readonly rowsWritten?: bigint;
+    } & MutationResult)
+  | DdlResult
+  | {
+      readonly kind: 'maintenance';
+      readonly metadataLocation?: string | undefined;
+    };
+
+export class SqlSession {
+  readonly #tables = new Map<string, TableProvider>();
+
+  readonly #catalogs = new Map<string, CatalogBinding>();
+
+  readonly #limits: ResolvedSqlLimits;
+  readonly #restricted: boolean;
+
+  constructor(options: SqlSessionOptions = {}) {
+    const { access = 'full' } = options;
+    if (access !== 'full' && access !== 'restricted') {
+      throw invalidArgument('Unknown SQL session access mode');
+    }
+    this.#restricted = access === 'restricted';
+    this.#limits = resolveLimits(options.limits, this.#restricted);
+  }
+
+  attachCatalog(
+    name: string,
+    catalog: SqlCatalog,
+    namespace: readonly string[] = ['default'],
+  ): this {
+    if (this.#restricted) {
+      throw new SqlError(
+        'ACCESS_DENIED', 'Restricted sessions cannot attach catalogs',
+      );
+    }
+    const key = identifierKey(name);
+    if (!name || this.#catalogs.has(key)) {
+      throw invalidArgument(
+        `Catalog already attached or name is empty: ${name}`,
+      );
+    }
+    this.#catalogs.set(key, { catalog, namespace: [...namespace] });
+    return this;
+  }
+
+  register(name: string, table: TableProvider): this {
+    const key = registeredTableKey(name);
+    if (!name || this.#tables.has(key)) {
+      throw invalidArgument(
+        `Table already registered or name is empty: ${name}`,
+      );
+    }
+    if (
+      new Set(table.columns.map(({ name }) => identifierKey(name))).size !==
+      table.columns.length
+    ) {
+      throw invalidArgument(`Table ${name} contains duplicate column names`);
+    }
+    this.#tables.set(key, table);
+    return this;
+  }
+
+  async explain(sql: string, options: QueryOptions = {}): Promise<PlanStep> {
+    options.signal?.throwIfAborted();
+    const statement = this.#readStatement(sql);
+    const tables = await resolveTables(
+      this.#tables,
+      this.#catalogs,
+      statement,
+      options.signal,
+    );
+    options.signal?.throwIfAborted();
+    return this.#queryPlan(tables, statement, options.parameters ?? []).plan;
+  }
+
+  async explainAnalyze(
+    sql: string,
+    options: QueryOptions = {},
+  ): Promise<AnalyzedPlanStep> {
+    options.signal?.throwIfAborted();
+    const planningStarted = performance.now();
+    const statement = this.#readStatement(sql);
+    const query =
+      statement.type === 'explain-analyze' ? statement.query : statement;
+    if (!isQuery(query) && query.type !== 'show') {
+      throw new SqlError(
+        'INVALID_OPERATION',
+        'EXPLAIN ANALYZE requires a read-only query',
+      );
+    }
+    const tables = await resolveTables(
+      this.#tables,
+      this.#catalogs,
+      query,
+      options.signal,
+    );
+    options.signal?.throwIfAborted();
+    const relation = this.#queryPlan(tables, query, options.parameters ?? []);
+    const planningMs = performance.now() - planningStarted;
+    return analyzePlan(
+      relation,
+      executionSignal(options.signal, this.#limits),
+      planningMs,
+      this.#restrictedResultLimit(),
+    );
+  }
+
+  async stream(
+    sql: string,
+    options: QueryOptions = {},
+  ): Promise<QueryStream> {
+    const signal = executionSignal(options.signal, this.#limits);
+    return this.#openStream(sql, options.parameters ?? [], signal);
+  }
+
+  async #openStream(
+    sql: string,
+    parameters: SqlRow,
+    signal?: AbortSignal,
+  ): Promise<QueryStream> {
+    signal?.throwIfAborted();
+    const planningStarted = performance.now();
+    const statement = this.#readStatement(sql);
+    const tables = await resolveTables(
+      this.#tables,
+      this.#catalogs,
+      statement,
+      signal,
+    );
+    signal?.throwIfAborted();
+    const relation = this.#queryPlan(
+      tables, statement, parameters, planningStarted,
+    );
+    const rows = relation.rows(signal);
+    return {
+      columns: relation.columns,
+      rows: signal
+        ? abortableRows(rows, signal, this.#restrictedResultLimit())
+        : rows,
+    };
+  }
+
+  async query(sql: string, options: QueryOptions = {}): Promise<QueryResult> {
+    const signal = executionSignal(options.signal, this.#limits);
+    const budget = workingMemory(signal);
+    const { columns, rows: stream } = signal === options.signal
+      ? await this.stream(sql, options)
+      : await this.#openStream(sql, options.parameters ?? [], signal);
+    const limit = this.#restricted ? undefined : this.#limits.maxResultRows;
+    const memory = budget?.reserve('Result');
+    const rows: SqlRow[] = [];
+    try {
+      for await (const row of stream) {
+        checkResultRows(limit, rows.length + 1);
+        memory?.row(row, 8);
+        rows.push(row);
+      }
+      return { columns, rows };
+    } finally {
+      memory?.release();
+    }
+  }
+
+  async execute(
+    sql: string,
+    options: QueryOptions = {},
+  ): Promise<ExecuteResult> {
+    options.signal?.throwIfAborted();
+    if (this.#restricted) {
+      throw new SqlError(
+        'ACCESS_DENIED', 'Restricted sessions do not execute SQL writes',
+      );
+    }
+    const statement = parseSql(sql, this.#limits);
+    const signal = executionSignal(options.signal, this.#limits);
+    if (
+      statement.type === 'create-table' ||
+      statement.type === 'create-namespace'
+    ) {
+      return createCatalogObject(
+        this.#tables,
+        this.#catalogs,
+        statement,
+        { ...options, signal },
+        this.#limits,
+      );
+    }
+    const parameters = options.parameters ?? [];
+    if (
+      statement.type === 'alter-table' ||
+      statement.type === 'call-statement'
+    ) {
+      return this.#manage(statement, parameters, options.signal);
+    }
+    if (!('target' in statement)) {
+      throw new SqlError('INVALID_OPERATION', 'Expected a write statement');
+    }
+    const tables = await resolveTables(
+      this.#tables,
+      this.#catalogs,
+      statement,
+      signal,
+    );
+    const target = resolvedTable(tables, statement.target);
+    const planner = new SessionPlanner(tables, this.#limits);
+    return statement.type === 'insert'
+      ? insertRows(statement, target, planner, parameters, signal)
+      : mutateRows(statement, target, planner, parameters, signal);
+  }
+
+  async #manage(
+    statement: AlterTableStatement | CallStatement,
+    parameters: SqlRow,
+    signal?: AbortSignal,
+  ): Promise<ExecuteResult> {
+    const command =
+      statement.type === 'alter-table'
+        ? { ...statement, catalog: undefined }
+        : resolveProcedure(statement, parameters);
+    const { target, action, catalog } = command;
+    if (catalog && !this.#catalogs.has(identifierKey(catalog))) {
+      throw new SqlError(
+        'CATALOG_NOT_FOUND',
+        'Unknown Iceberg catalog: ' + catalog,
+      );
+    }
+    const tables = await resolveTables(
+      this.#tables,
+      this.#catalogs,
+      {
+        type: 'select',
+        columns: [],
+        from: [{ type: 'table', name: target }],
+      },
+      signal,
+    );
+    const name = tableName(target);
+    const table = resolvedTable(tables, target);
+    if (!table?.manage) {
+      throw new SqlError(
+        table ? 'UNSUPPORTED_FEATURE' : 'TABLE_NOT_FOUND',
+        table
+          ? 'Table management is unavailable: ' + name
+          : 'Unknown table: ' + name,
+      );
+    }
+    signal?.throwIfAborted();
+    const { status = 'applied', metadataLocation } = await table.manage(
+      action,
+      parameters,
+      signal,
+    );
+    return statement.type === 'alter-table'
+      ? { kind: 'ddl', command: 'alter-table', status, metadataLocation }
+      : { kind: 'maintenance', metadataLocation };
+  }
+
+  #readStatement(sql: string): Statement {
+    const statement = parseSql(sql, this.#limits);
+    if (
+      this.#restricted &&
+      !isQuery(statement) && statement.type !== 'explain-analyze'
+    ) {
+      throw new SqlError(
+        'ACCESS_DENIED', 'Restricted sessions require a read query',
+      );
+    }
+    return statement;
+  }
+
+  #restrictedResultLimit(): number | undefined {
+    return this.#restricted ? this.#limits.maxResultRows : undefined;
+  }
+
+  #queryPlan(
+    tables: TableRegistry,
+    statement: Statement,
+    parameters: SqlRow,
+    planningStarted?: number,
+  ): Relation {
+    const planner = new SessionPlanner(tables, this.#limits, this.#restricted);
+
+    if (statement.type === 'show') {
+      return showCatalog(this.#catalogs, statement);
+    }
+    if (statement.type === 'explain-analyze') {
+      const relation = planner.plan(statement.query, parameters, new Map());
+      const planningMs = planningStarted === undefined
+        ? undefined : performance.now() - planningStarted;
+      return analyzeRelation(
+        relation, planningMs, this.#restrictedResultLimit(),
+      );
+    }
+    if (!isQuery(statement)) {
+      throw new SqlError(
+        'INVALID_OPERATION',
+        'Expected one read-only SQL statement',
+      );
+    }
+    return planner.plan(statement, parameters, new Map());
+  }
+}
