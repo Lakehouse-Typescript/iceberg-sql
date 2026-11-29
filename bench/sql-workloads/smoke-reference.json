@@ -1,0 +1,641 @@
+{
+  "referenceVersion": "1.4.4",
+  "queries": [
+    {
+      "name": "01-lineitem-count",
+      "columns": [
+        {
+          "name": "line_count",
+          "type": "BIGINT"
+        }
+      ],
+      "rows": [
+        [
+          "33"
+        ]
+      ]
+    },
+    {
+      "name": "02-express-freight-count",
+      "columns": [
+        {
+          "name": "line_count",
+          "type": "BIGINT"
+        }
+      ],
+      "rows": [
+        [
+          "2"
+        ]
+      ]
+    },
+    {
+      "name": "03-missing-order",
+      "columns": [
+        {
+          "name": "o_orderkey",
+          "type": "INTEGER"
+        },
+        {
+          "name": "o_orderdate",
+          "type": "DATE"
+        },
+        {
+          "name": "o_totalprice",
+          "type": "DECIMAL(5,2)"
+        }
+      ],
+      "rows": []
+    },
+    {
+      "name": "04-order-lines",
+      "columns": [
+        {
+          "name": "l_orderkey",
+          "type": "INTEGER"
+        },
+        {
+          "name": "l_linenumber",
+          "type": "INTEGER"
+        },
+        {
+          "name": "l_partkey",
+          "type": "INTEGER"
+        },
+        {
+          "name": "l_quantity",
+          "type": "DECIMAL(5,2)"
+        },
+        {
+          "name": "l_extendedprice",
+          "type": "DECIMAL(5,2)"
+        },
+        {
+          "name": "l_shipdate",
+          "type": "DATE"
+        }
+      ],
+      "rows": [
+        [
+          "104960",
+          "1",
+          "11",
+          "8.00",
+          "100.10",
+          "1996-04-10"
+        ],
+        [
+          "104960",
+          "2",
+          "12",
+          "7.00",
+          "20.95",
+          "1996-04-10"
+        ],
+        [
+          "524289",
+          "1",
+          "13",
+          "310.00",
+          "44.00",
+          "1995-04-10"
+        ],
+        [
+          "524289",
+          "2",
+          "13",
+          "320.00",
+          "44.00",
+          "1995-05-10"
+        ],
+        [
+          "1048578",
+          "1",
+          "15",
+          "21.00",
+          "81.00",
+          "1994-09-26"
+        ],
+        [
+          "1048578",
+          "2",
+          "16",
+          "12.00",
+          "30.00",
+          "1997-07-11"
+        ],
+        [
+          "2097153",
+          "1",
+          "15",
+          "30.00",
+          "50.00",
+          "1994-11-03"
+        ],
+        [
+          "4194304",
+          "1",
+          "14",
+          "5.00",
+          "41.80",
+          "1997-11-11"
+        ]
+      ]
+    },
+    {
+      "name": "05-largest-discounts",
+      "columns": [
+        {
+          "name": "l_orderkey",
+          "type": "INTEGER"
+        },
+        {
+          "name": "l_linenumber",
+          "type": "INTEGER"
+        },
+        {
+          "name": "discount_value",
+          "type": "DECIMAL(8,4)"
+        }
+      ],
+      "rows": [
+        [
+          "104960",
+          "1",
+          "8.0080"
+        ],
+        [
+          "104960",
+          "2",
+          "2.0950"
+        ]
+      ]
+    },
+    {
+      "name": "06-net-line-revenue",
+      "columns": [
+        {
+          "name": "line_count",
+          "type": "BIGINT"
+        },
+        {
+          "name": "net_revenue",
+          "type": "DECIMAL(38,4)"
+        },
+        {
+          "name": "discount_value",
+          "type": "DECIMAL(38,4)"
+        },
+        {
+          "name": "quantity",
+          "type": "DECIMAL(38,2)"
+        }
+      ],
+      "rows": [
+        [
+          "33",
+          "652.6870",
+          "15.4130",
+          "869.25"
+        ]
+      ]
+    },
+    {
+      "name": "07-shipping-mode-totals",
+      "columns": [
+        {
+          "name": "l_shipmode",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "line_count",
+          "type": "BIGINT"
+        },
+        {
+          "name": "quantity",
+          "type": "DECIMAL(38,2)"
+        },
+        {
+          "name": "gross_revenue",
+          "type": "DECIMAL(38,2)"
+        }
+      ],
+      "rows": [
+        [
+          "RAIL",
+          "2",
+          "35.00",
+          "91.80"
+        ],
+        [
+          "SHIP",
+          "27",
+          "478.25",
+          "330.25"
+        ],
+        [
+          "TRUCK",
+          "1",
+          "320.00",
+          "44.00"
+        ]
+      ]
+    },
+    {
+      "name": "08-order-status-by-priority",
+      "columns": [
+        {
+          "name": "o_orderstatus",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "o_orderpriority",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "order_count",
+          "type": "BIGINT"
+        }
+      ],
+      "rows": [
+        [
+          "F",
+          "1-URGENT",
+          "2"
+        ],
+        [
+          "F",
+          "2-HIGH",
+          "1"
+        ],
+        [
+          "O",
+          "1-URGENT",
+          "1"
+        ],
+        [
+          "O",
+          "2-HIGH",
+          "2"
+        ],
+        [
+          "O",
+          "3-MEDIUM",
+          "1"
+        ]
+      ]
+    },
+    {
+      "name": "09-orders-shipped-by-mode",
+      "columns": [
+        {
+          "name": "l_shipmode",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "order_count",
+          "type": "BIGINT"
+        }
+      ],
+      "rows": [
+        [
+          "SHIP",
+          "1"
+        ],
+        [
+          "TRUCK",
+          "1"
+        ]
+      ]
+    },
+    {
+      "name": "10-order-priority-rollup",
+      "columns": [
+        {
+          "name": "o_orderstatus",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "o_orderpriority",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "level_id",
+          "type": "BIGINT"
+        },
+        {
+          "name": "order_count",
+          "type": "BIGINT"
+        },
+        {
+          "name": "total_value",
+          "type": "DECIMAL(38,2)"
+        }
+      ],
+      "rows": [
+        [
+          "F",
+          "2-HIGH",
+          "0",
+          "1",
+          "44.00"
+        ],
+        [
+          "O",
+          "2-HIGH",
+          "0",
+          "1",
+          "41.80"
+        ],
+        [
+          "F",
+          null,
+          "1",
+          "1",
+          "44.00"
+        ],
+        [
+          "O",
+          null,
+          "1",
+          "1",
+          "41.80"
+        ],
+        [
+          null,
+          null,
+          "3",
+          "2",
+          "85.80"
+        ]
+      ]
+    },
+    {
+      "name": "11-busiest-supplier-modes",
+      "columns": [
+        {
+          "name": "l_suppkey",
+          "type": "INTEGER"
+        },
+        {
+          "name": "l_shipmode",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "line_count",
+          "type": "BIGINT"
+        }
+      ],
+      "rows": [
+        [
+          "1",
+          "SHIP",
+          "25"
+        ]
+      ]
+    },
+    {
+      "name": "12-quarterly-sales-by-segment",
+      "columns": [
+        {
+          "name": "c_mktsegment",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "o_orderstatus",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "order_count",
+          "type": "BIGINT"
+        },
+        {
+          "name": "total_value",
+          "type": "DECIMAL(38,2)"
+        }
+      ],
+      "rows": [
+        [
+          "BUILDING",
+          "O",
+          "1",
+          "81.00"
+        ]
+      ]
+    },
+    {
+      "name": "13-regional-freight",
+      "columns": [
+        {
+          "name": "n_name",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "l_shipmode",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "line_count",
+          "type": "BIGINT"
+        },
+        {
+          "name": "freight_value",
+          "type": "DECIMAL(38,2)"
+        }
+      ],
+      "rows": [
+        [
+          "CANADA",
+          "SHIP",
+          "1",
+          "30.00"
+        ]
+      ]
+    },
+    {
+      "name": "14-customers-without-open-orders",
+      "columns": [
+        {
+          "name": "c_mktsegment",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "customers_without_open_orders",
+          "type": "BIGINT"
+        },
+        {
+          "name": "open_order_count",
+          "type": "BIGINT"
+        }
+      ],
+      "rows": [
+        [
+          "AUTOMOBILE",
+          "1",
+          "1"
+        ],
+        [
+          "BUILDING",
+          "1",
+          "0"
+        ]
+      ]
+    },
+    {
+      "name": "15-orders-with-returned-lines",
+      "columns": [
+        {
+          "name": "o_orderpriority",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "order_count",
+          "type": "BIGINT"
+        }
+      ],
+      "rows": [
+        [
+          "1-URGENT",
+          "1"
+        ]
+      ]
+    },
+    {
+      "name": "16-suppliers-without-rail",
+      "columns": [
+        {
+          "name": "s_nationkey",
+          "type": "INTEGER"
+        },
+        {
+          "name": "supplier_count",
+          "type": "BIGINT"
+        }
+      ],
+      "rows": [
+        [
+          "1",
+          "1"
+        ],
+        [
+          "2",
+          "1"
+        ]
+      ]
+    },
+    {
+      "name": "17-consistent-high-volume-suppliers",
+      "columns": [
+        {
+          "name": "supplier_key",
+          "type": "INTEGER"
+        },
+        {
+          "name": "april_quantity",
+          "type": "DECIMAL(38,2)"
+        },
+        {
+          "name": "may_quantity",
+          "type": "DECIMAL(38,2)"
+        }
+      ],
+      "rows": [
+        [
+          "1",
+          "310.00",
+          "320.00"
+        ]
+      ]
+    },
+    {
+      "name": "18-top-orders-per-priority",
+      "columns": [
+        {
+          "name": "o_orderpriority",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "o_orderkey",
+          "type": "INTEGER"
+        },
+        {
+          "name": "o_totalprice",
+          "type": "DECIMAL(5,2)"
+        },
+        {
+          "name": "position",
+          "type": "BIGINT"
+        }
+      ],
+      "rows": [
+        [
+          "1-URGENT",
+          "7",
+          "120.05",
+          "1"
+        ],
+        [
+          "1-URGENT",
+          "104960",
+          "120.05",
+          "2"
+        ]
+      ]
+    },
+    {
+      "name": "19-supplier-running-quantities",
+      "columns": [
+        {
+          "name": "l_suppkey",
+          "type": "INTEGER"
+        },
+        {
+          "name": "l_shipdate",
+          "type": "DATE"
+        },
+        {
+          "name": "l_orderkey",
+          "type": "INTEGER"
+        },
+        {
+          "name": "l_linenumber",
+          "type": "INTEGER"
+        },
+        {
+          "name": "quantity_last_five",
+          "type": "DECIMAL(38,2)"
+        }
+      ],
+      "rows": [
+        [
+          "1",
+          "1996-04-10",
+          "104960",
+          "1",
+          "8.00"
+        ],
+        [
+          "1",
+          "1996-04-10",
+          "104960",
+          "2",
+          "15.00"
+        ]
+      ]
+    },
+    {
+      "name": "20-multi-channel-parts",
+      "columns": [
+        {
+          "name": "l_partkey",
+          "type": "INTEGER"
+        }
+      ],
+      "rows": [
+        [
+          "15"
+        ]
+      ]
+    }
+  ]
+}
