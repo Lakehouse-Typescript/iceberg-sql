@@ -1,0 +1,1246 @@
+{
+  "version": "4.1.3",
+  "settings": {
+    "spark.sql.ansi.enabled": "true",
+    "spark.sql.ansi.doubleQuotedIdentifiers": "false",
+    "spark.sql.caseSensitive": "false",
+    "spark.sql.decimalOperations.allowPrecisionLoss": "true",
+    "spark.sql.session.timeZone": "UTC",
+    "spark.sql.storeAssignmentPolicy": "ANSI",
+    "spark.sql.timestampType": "TIMESTAMP_LTZ"
+  },
+  "tables": [],
+  "queries": [
+    {
+      "name": "UTF-8 string comparison and ordering",
+      "sql": "SELECT label, label > '\ue000' AS above FROM VALUES ('\ud83d\ude00'), ('\ue000'), ('a') t(label) ORDER BY label",
+      "expected": {
+        "columns": [
+          {
+            "name": "label",
+            "type": "string"
+          },
+          {
+            "name": "above",
+            "type": "boolean"
+          }
+        ],
+        "rows": [
+          [
+            "a",
+            false
+          ],
+          [
+            "\ue000",
+            false
+          ],
+          [
+            "\ud83d\ude00",
+            true
+          ]
+        ]
+      }
+    },
+    {
+      "name": "substring character positions and lengths",
+      "sql": "SELECT SUBSTRING('\ud83d\ude00x', 1, 1) AS unicode, SUBSTRING('abcd', -2, 2) AS from_end, SUBSTRING('abcd', 0, 2) AS from_zero, SUBSTRING('abcd', 2, -1) AS negative_length, SUBSTRING('a\ud83d\ude00c', -2) AS through_end, SUBSTRING('abcd', -5, 2) AS before_start, SUBSTRING('abcd' FROM 2 FOR 2) AS keyword_form, SUBSTRING('abcd', 2, NULL) AS null_length",
+      "expected": {
+        "columns": [
+          {
+            "name": "unicode",
+            "type": "string"
+          },
+          {
+            "name": "from_end",
+            "type": "string"
+          },
+          {
+            "name": "from_zero",
+            "type": "string"
+          },
+          {
+            "name": "negative_length",
+            "type": "string"
+          },
+          {
+            "name": "through_end",
+            "type": "string"
+          },
+          {
+            "name": "before_start",
+            "type": "string"
+          },
+          {
+            "name": "keyword_form",
+            "type": "string"
+          },
+          {
+            "name": "null_length",
+            "type": "string"
+          }
+        ],
+        "rows": [
+          [
+            "\ud83d\ude00",
+            "cd",
+            "ab",
+            "",
+            "\ud83d\ude00c",
+            "a",
+            "bc",
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "name": "quoted identifiers and strings",
+      "sql": "SELECT `a``b` AS i, \"spark\" AS s FROM (SELECT 1 AS `a``b`) t",
+      "expected": {
+        "columns": [
+          {
+            "name": "i",
+            "type": "int"
+          },
+          {
+            "name": "s",
+            "type": "string"
+          }
+        ],
+        "rows": [
+          [
+            1,
+            "spark"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "raw and escaped strings",
+      "sql": "SELECT r'\\n' AS raw, '\\n' AS escaped, '\\u00e9' AS unicode, 'a' 'b' AS joined",
+      "expected": {
+        "columns": [
+          {
+            "name": "raw",
+            "type": "string"
+          },
+          {
+            "name": "escaped",
+            "type": "string"
+          },
+          {
+            "name": "unicode",
+            "type": "string"
+          },
+          {
+            "name": "joined",
+            "type": "string"
+          }
+        ],
+        "rows": [
+          [
+            "\\n",
+            "\n",
+            "\u00e9",
+            "ab"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "case-insensitive identifier binding",
+      "sql": "SELECT t.value AS v FROM (SELECT 1 AS `VaLuE`) `T` WHERE `VALUE` = 1",
+      "expected": {
+        "columns": [
+          {
+            "name": "v",
+            "type": "int"
+          }
+        ],
+        "rows": [
+          [
+            1
+          ]
+        ]
+      }
+    },
+    {
+      "name": "ambiguous case-insensitive identifier",
+      "sql": "SELECT value AS v FROM (SELECT 1 AS `VALUE`, 2 AS `VaLuE`) t",
+      "expected": {
+        "error": "AMBIGUOUS_REFERENCE"
+      }
+    },
+    {
+      "name": "null-safe comparisons",
+      "sql": "SELECT NULL <=> NULL AS both_null, NULL <=> 1 AS one_null, 2 <=> 3 AS different, 2 <=> 2 AS same",
+      "expected": {
+        "columns": [
+          {
+            "name": "both_null",
+            "type": "boolean"
+          },
+          {
+            "name": "one_null",
+            "type": "boolean"
+          },
+          {
+            "name": "different",
+            "type": "boolean"
+          },
+          {
+            "name": "same",
+            "type": "boolean"
+          }
+        ],
+        "rows": [
+          [
+            true,
+            false,
+            false,
+            true
+          ]
+        ]
+      }
+    },
+    {
+      "name": "null-safe join",
+      "sql": "SELECT a.id AS l, b.id AS r FROM (VALUES (1), (NULL)) a(id) JOIN (VALUES (NULL), (1)) b(id) ON a.id <=> b.id ORDER BY a.id",
+      "expected": {
+        "columns": [
+          {
+            "name": "l",
+            "type": "int"
+          },
+          {
+            "name": "r",
+            "type": "int"
+          }
+        ],
+        "rows": [
+          [
+            null,
+            null
+          ],
+          [
+            1,
+            1
+          ]
+        ]
+      }
+    },
+    {
+      "name": "implicit sort order and limit",
+      "sql": "SELECT id FROM (VALUES (1), (NULL), (2)) t(id) ORDER BY id LIMIT 2",
+      "expected": {
+        "columns": [
+          {
+            "name": "id",
+            "type": "int"
+          }
+        ],
+        "rows": [
+          [
+            null
+          ],
+          [
+            1
+          ]
+        ]
+      }
+    },
+    {
+      "name": "window null ordering",
+      "sql": "SELECT id, ROW_NUMBER() OVER (ORDER BY id) AS asc_row, ROW_NUMBER() OVER (ORDER BY id DESC) AS desc_row FROM (VALUES (1), (NULL), (2)) t(id) ORDER BY id NULLS LAST",
+      "expected": {
+        "columns": [
+          {
+            "name": "id",
+            "type": "int"
+          },
+          {
+            "name": "asc_row",
+            "type": "int"
+          },
+          {
+            "name": "desc_row",
+            "type": "int"
+          }
+        ],
+        "rows": [
+          [
+            1,
+            2,
+            2
+          ],
+          [
+            2,
+            3,
+            1
+          ],
+          [
+            null,
+            1,
+            3
+          ]
+        ]
+      }
+    },
+    {
+      "name": "fractional integer casts",
+      "sql": "SELECT CAST(3.7 AS INT) AS d, CAST(-2.5D AS INT) AS f, CAST(2147483647.5 AS INT) AS max_int",
+      "expected": {
+        "columns": [
+          {
+            "name": "d",
+            "type": "int"
+          },
+          {
+            "name": "f",
+            "type": "int"
+          },
+          {
+            "name": "max_int",
+            "type": "int"
+          }
+        ],
+        "rows": [
+          [
+            3,
+            -2,
+            2147483647
+          ]
+        ]
+      }
+    },
+    {
+      "name": "tolerant casts preserve result types",
+      "sql": "SELECT TRY_CAST('12.345' AS DECIMAL(5,2)) AS rounded, TRY_CAST('1000' AS DECIMAL(4,1)) AS decimal_overflow, TRY_CAST('2024-02-30' AS DATE) AS bad_date, TRY_CAST('yes' AS BOOLEAN) AS valid_bool, TRY_CAST('maybe' AS BOOLEAN) AS bad_bool, TRY_CAST(NULL AS BIGINT) AS absent",
+      "expected": {
+        "columns": [
+          {
+            "name": "rounded",
+            "type": "decimal(5,2)"
+          },
+          {
+            "name": "decimal_overflow",
+            "type": "decimal(4,1)"
+          },
+          {
+            "name": "bad_date",
+            "type": "date"
+          },
+          {
+            "name": "valid_bool",
+            "type": "boolean"
+          },
+          {
+            "name": "bad_bool",
+            "type": "boolean"
+          },
+          {
+            "name": "absent",
+            "type": "bigint"
+          }
+        ],
+        "rows": [
+          [
+            "12.35",
+            null,
+            null,
+            true,
+            null,
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "name": "tolerant casts over rows",
+      "sql": "SELECT id, TRY_CAST(raw AS INT) AS parsed FROM (VALUES (1, '42'), (2, 'oops'), (3, '2147483648'), (4, NULL)) t(id, raw) ORDER BY id",
+      "expected": {
+        "columns": [
+          {
+            "name": "id",
+            "type": "int"
+          },
+          {
+            "name": "parsed",
+            "type": "int"
+          }
+        ],
+        "rows": [
+          [
+            1,
+            42
+          ],
+          [
+            2,
+            null
+          ],
+          [
+            3,
+            null
+          ],
+          [
+            4,
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "name": "tolerant cast operand errors",
+      "sql": "SELECT TRY_CAST(1 / 0 AS INT) AS result",
+      "expected": {
+        "error": "DIVIDE_BY_ZERO"
+      }
+    },
+    {
+      "name": "tolerant cast type errors",
+      "sql": "SELECT TRY_CAST(1 AS DATE) AS result",
+      "expected": {
+        "error": "DATATYPE_MISMATCH.CAST_WITH_FUNC_SUGGESTION"
+      }
+    },
+    {
+      "name": "zero-based array subscripts and nulls",
+      "sql": "SELECT SPLIT('a,b', ',')[0] AS first, SPLIT('a,b', ',')[1] AS second, SPLIT(NULL, ',')[0] AS absent_array, SPLIT('a,b', ',')[NULL] AS absent_index",
+      "expected": {
+        "columns": [
+          {
+            "name": "first",
+            "type": "string"
+          },
+          {
+            "name": "second",
+            "type": "string"
+          },
+          {
+            "name": "absent_array",
+            "type": "string"
+          },
+          {
+            "name": "absent_index",
+            "type": "string"
+          }
+        ],
+        "rows": [
+          [
+            "a",
+            "b",
+            null,
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "name": "null array short-circuits a runtime index error",
+      "sql": "SELECT SPLIT(raw, ',')[CAST(1 / divisor AS INT)] AS result FROM (VALUES (CAST(NULL AS STRING), 0)) t(raw, divisor)",
+      "expected": {
+        "columns": [
+          {
+            "name": "result",
+            "type": "string"
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "name": "negative array subscripts",
+      "sql": "SELECT SPLIT('a,b', ',')[-1] AS result",
+      "expected": {
+        "error": "INVALID_ARRAY_INDEX"
+      }
+    },
+    {
+      "name": "array subscripts beyond the last position",
+      "sql": "SELECT SPLIT('a,b', ',')[i] AS result FROM (VALUES (0), (2)) t(i)",
+      "expected": {
+        "error": "INVALID_ARRAY_INDEX"
+      }
+    },
+    {
+      "name": "array subscripts require integral types",
+      "sql": "SELECT SPLIT('a,b', ',')[1.0] AS result",
+      "expected": {
+        "error": "DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE"
+      }
+    },
+    {
+      "name": "integer literal widths and boundaries",
+      "sql": "SELECT 2147483648 AS big, -2147483648 AS min_int, 9223372036854775808 AS wide, -9223372036854775808 AS min_long",
+      "expected": {
+        "columns": [
+          {
+            "name": "big",
+            "type": "bigint"
+          },
+          {
+            "name": "min_int",
+            "type": "int"
+          },
+          {
+            "name": "wide",
+            "type": "decimal(19,0)"
+          },
+          {
+            "name": "min_long",
+            "type": "bigint"
+          }
+        ],
+        "rows": [
+          [
+            "2147483648",
+            -2147483648,
+            "9223372036854775808",
+            "-9223372036854775808"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "integer arithmetic overflow",
+      "sql": "SELECT 2147483647 + 1 AS overflow",
+      "expected": {
+        "error": "ARITHMETIC_OVERFLOW"
+      }
+    },
+    {
+      "name": "exponent literals",
+      "sql": "SELECT 1e5 AS approximate_value, .000000000000000001E-2BD AS exact_value, 1.6::DECIMAL AS default_decimal",
+      "expected": {
+        "columns": [
+          {
+            "name": "approximate_value",
+            "type": "double"
+          },
+          {
+            "name": "exact_value",
+            "type": "decimal(20,20)"
+          },
+          {
+            "name": "default_decimal",
+            "type": "decimal(10,0)"
+          }
+        ],
+        "rows": [
+          [
+            100000.0,
+            "0.00000000000000000001",
+            "2"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "decimal division and aggregates",
+      "sql": "SELECT CAST(1 AS DECIMAL(7,2)) / CAST(3 AS DECIMAL(7,2)) AS quotient, SUM(v) AS total, AVG(v) AS mean FROM (VALUES (CAST(1 AS DECIMAL(7,2))), (CAST(2 AS DECIMAL(7,2)))) t(v)",
+      "expected": {
+        "columns": [
+          {
+            "name": "quotient",
+            "type": "decimal(17,10)"
+          },
+          {
+            "name": "total",
+            "type": "decimal(17,2)"
+          },
+          {
+            "name": "mean",
+            "type": "decimal(11,6)"
+          }
+        ],
+        "rows": [
+          [
+            "0.3333333333",
+            "3.00",
+            "1.500000"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "decimal multiplication precision cap",
+      "sql": "SELECT CAST(1.12345678 AS DECIMAL(38,20)) * CAST(1 AS DECIMAL(38,20)) AS product",
+      "expected": {
+        "columns": [
+          {
+            "name": "product",
+            "type": "decimal(38,6)"
+          }
+        ],
+        "rows": [
+          [
+            "1.123457"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "decimal window and empty aggregate",
+      "sql": "SELECT id, AVG(amount) OVER (ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS running FROM (VALUES (1, CAST(NULL AS DECIMAL(5,2))), (2, CAST(1 AS DECIMAL(5,2))), (3, CAST(2 AS DECIMAL(5,2)))) t(id, amount) ORDER BY id",
+      "expected": {
+        "columns": [
+          {
+            "name": "id",
+            "type": "int"
+          },
+          {
+            "name": "running",
+            "type": "decimal(9,6)"
+          }
+        ],
+        "rows": [
+          [
+            1,
+            null
+          ],
+          [
+            2,
+            "1.000000"
+          ],
+          [
+            3,
+            "1.500000"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "ANSI comparisons and membership",
+      "sql": "SELECT 1 = '1' AS c, 1 = '2147483648' AS wide, 1.0 = '1.00' AS d, 'yes' = TRUE AS b, 1 IN ('1', '2') AS member, 1 BETWEEN '0' AND '2' AS bounded",
+      "expected": {
+        "columns": [
+          {
+            "name": "c",
+            "type": "boolean"
+          },
+          {
+            "name": "wide",
+            "type": "boolean"
+          },
+          {
+            "name": "d",
+            "type": "boolean"
+          },
+          {
+            "name": "b",
+            "type": "boolean"
+          },
+          {
+            "name": "member",
+            "type": "boolean"
+          },
+          {
+            "name": "bounded",
+            "type": "boolean"
+          }
+        ],
+        "rows": [
+          [
+            true,
+            false,
+            true,
+            true,
+            true,
+            true
+          ]
+        ]
+      }
+    },
+    {
+      "name": "nullable and lazy scalar choices",
+      "sql": "SELECT IF(NULL, 1/0, 2) AS fallback, NVL(1, 'bad') AS keep, NVL(NULL, 'spark') AS fill, 2 + '1' AS sum, TRUE AND 'true' AS enabled",
+      "expected": {
+        "columns": [
+          {
+            "name": "fallback",
+            "type": "double"
+          },
+          {
+            "name": "keep",
+            "type": "bigint"
+          },
+          {
+            "name": "fill",
+            "type": "string"
+          },
+          {
+            "name": "sum",
+            "type": "bigint"
+          },
+          {
+            "name": "enabled",
+            "type": "boolean"
+          }
+        ],
+        "rows": [
+          [
+            2.0,
+            "1",
+            "spark",
+            "3",
+            true
+          ]
+        ]
+      }
+    },
+    {
+      "name": "numeric scalar functions",
+      "sql": "SELECT FLOOR(1.234, 2) AS lower, CEIL(CAST(1.23 AS DOUBLE), 1) AS higher, CEIL(-2.3) AS negative, POWER(2, 3) AS raised, ROUND(1.255, 2) AS rounded",
+      "expected": {
+        "columns": [
+          {
+            "name": "lower",
+            "type": "decimal(4,2)"
+          },
+          {
+            "name": "higher",
+            "type": "decimal(17,1)"
+          },
+          {
+            "name": "negative",
+            "type": "decimal(2,0)"
+          },
+          {
+            "name": "raised",
+            "type": "double"
+          },
+          {
+            "name": "rounded",
+            "type": "decimal(4,2)"
+          }
+        ],
+        "rows": [
+          [
+            "1.23",
+            "1.3",
+            "-2",
+            8.0,
+            "1.26"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "regex and string functions",
+      "sql": "SELECT REPLACE('one one', 'one', '$') AS replaced, REGEXP_LIKE('a1', r'\\d') AS matches, REGEXP_EXTRACT('a12', r'(\\d+)', 1) AS extracted, REGEXP_REPLACE('x-22', r'(\\d+)', '<$1>') AS parts, SPLIT('a,b,', ',', 0) AS pieces, SPLIT('abc', '') AS letters",
+      "expected": {
+        "columns": [
+          {
+            "name": "replaced",
+            "type": "string"
+          },
+          {
+            "name": "matches",
+            "type": "boolean"
+          },
+          {
+            "name": "extracted",
+            "type": "string"
+          },
+          {
+            "name": "parts",
+            "type": "string"
+          },
+          {
+            "name": "pieces",
+            "type": "array<string>"
+          },
+          {
+            "name": "letters",
+            "type": "array<string>"
+          }
+        ],
+        "rows": [
+          [
+            "$ $",
+            true,
+            "12",
+            "x-<22>",
+            [
+              "a",
+              "b",
+              ""
+            ],
+            [
+              "a",
+              "b",
+              "c"
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "name": "date functions and statement date",
+      "sql": "SELECT DATE_ADD('2020-02-28', 1) AS leap_day, DATEDIFF('2020-03-02', '2020-02-28') AS days, CURRENT_DATE = CURRENT_DATE() AS stable_date",
+      "expected": {
+        "columns": [
+          {
+            "name": "leap_day",
+            "type": "date"
+          },
+          {
+            "name": "days",
+            "type": "int"
+          },
+          {
+            "name": "stable_date",
+            "type": "boolean"
+          }
+        ],
+        "rows": [
+          [
+            "2020-02-29",
+            3,
+            true
+          ]
+        ]
+      }
+    },
+    {
+      "name": "column takes precedence over bare current date",
+      "sql": "SELECT current_date AS resolved FROM (SELECT 7 AS `current_date`) t",
+      "expected": {
+        "columns": [
+          {
+            "name": "resolved",
+            "type": "int"
+          }
+        ],
+        "rows": [
+          [
+            7
+          ]
+        ]
+      }
+    },
+    {
+      "name": "ANSI coercion in join",
+      "sql": "SELECT a.id AS n, b.id AS s FROM (VALUES (1), (2)) a(id) JOIN (VALUES ('01'), ('2')) b(id) ON a.id = b.id ORDER BY a.id",
+      "expected": {
+        "columns": [
+          {
+            "name": "n",
+            "type": "int"
+          },
+          {
+            "name": "s",
+            "type": "string"
+          }
+        ],
+        "rows": [
+          [
+            1,
+            "01"
+          ],
+          [
+            2,
+            "2"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "ANSI coercion in a correlated membership test",
+      "sql": "SELECT a.n AS n, a.n IN (SELECT b.s FROM (VALUES (1, '01'), (2, '3')) b(k, s) WHERE b.k = a.n) AS found FROM (VALUES (1), (2)) a(n) ORDER BY a.n",
+      "expected": {
+        "columns": [
+          {
+            "name": "n",
+            "type": "int"
+          },
+          {
+            "name": "found",
+            "type": "boolean"
+          }
+        ],
+        "rows": [
+          [
+            1,
+            true
+          ],
+          [
+            2,
+            false
+          ]
+        ]
+      }
+    },
+    {
+      "name": "explicit timestamp types and UTC date coercion",
+      "sql": "SELECT TIMESTAMP_LTZ '2020-01-01 01:00:00+01:00' = TIMESTAMP_LTZ '2020-01-01 00:00:00Z' AS same_instant, CAST(TIMESTAMP_NTZ '2020-01-01 01:00:00' AS DATE) = DATE '2020-01-01' AS same_day",
+      "expected": {
+        "columns": [
+          {
+            "name": "same_instant",
+            "type": "boolean"
+          },
+          {
+            "name": "same_day",
+            "type": "boolean"
+          }
+        ],
+        "rows": [
+          [
+            true,
+            true
+          ]
+        ]
+      }
+    },
+    {
+      "name": "malformed implicit cast",
+      "sql": "SELECT 1 = 'bad' AS bad",
+      "expected": {
+        "error": "CAST_INVALID_INPUT"
+      }
+    },
+    {
+      "name": "integer cast overflow",
+      "sql": "SELECT CAST(2147483648 AS INT) AS too_large",
+      "expected": {
+        "error": "CAST_OVERFLOW"
+      }
+    },
+    {
+      "name": "division by zero",
+      "sql": "SELECT 1.0 / 0.0 AS zero",
+      "expected": {
+        "error": "DIVIDE_BY_ZERO"
+      }
+    },
+    {
+      "name": "Unicode string search",
+      "sql": "SELECT startswith('a\ud83d\ude00b', 'a\ud83d\ude00') AS prefix, endswith('a\ud83d\ude00b', '\ud83d\ude00b') AS suffix, contains('a\ud83d\ude00b', '\ud83d\ude00') AS found, instr('a\ud83d\ude00b', 'b') AS position, instr('a', 'z') AS missing, instr('x', '') AS empty, startswith(123, '1') AS coerced",
+      "expected": {
+        "columns": [
+          {
+            "name": "prefix",
+            "type": "boolean"
+          },
+          {
+            "name": "suffix",
+            "type": "boolean"
+          },
+          {
+            "name": "found",
+            "type": "boolean"
+          },
+          {
+            "name": "position",
+            "type": "int"
+          },
+          {
+            "name": "missing",
+            "type": "int"
+          },
+          {
+            "name": "empty",
+            "type": "int"
+          },
+          {
+            "name": "coerced",
+            "type": "boolean"
+          }
+        ],
+        "rows": [
+          [
+            true,
+            true,
+            true,
+            3,
+            0,
+            1,
+            true
+          ]
+        ]
+      }
+    },
+    {
+      "name": "separator concatenation",
+      "sql": "SELECT concat_ws('|', 'a', NULL, split('b,c', ','), 7) AS joined, concat_ws('|') AS empty, concat_ws(NULL, 'a') AS nil",
+      "expected": {
+        "columns": [
+          {
+            "name": "joined",
+            "type": "string"
+          },
+          {
+            "name": "empty",
+            "type": "string"
+          },
+          {
+            "name": "nil",
+            "type": "string"
+          }
+        ],
+        "rows": [
+          [
+            "a|b|c|7",
+            "",
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "name": "Unicode padding",
+      "sql": "SELECT lpad('\ud83d\ude00a', 5, '\u03b2x') AS prefix, rpad('\ud83d\ude00a', 5, '\u03b2x') AS suffix, lpad('\ud83d\ude00a', 1) AS truncated, rpad('\ud83d\ude00a', 4) AS default_pad, lpad('x', 3, '') AS empty_pad, rpad('x', -1, '0') AS negative, lpad(123, '4') AS coerced",
+      "expected": {
+        "columns": [
+          {
+            "name": "prefix",
+            "type": "string"
+          },
+          {
+            "name": "suffix",
+            "type": "string"
+          },
+          {
+            "name": "truncated",
+            "type": "string"
+          },
+          {
+            "name": "default_pad",
+            "type": "string"
+          },
+          {
+            "name": "empty_pad",
+            "type": "string"
+          },
+          {
+            "name": "negative",
+            "type": "string"
+          },
+          {
+            "name": "coerced",
+            "type": "string"
+          }
+        ],
+        "rows": [
+          [
+            "\u03b2x\u03b2\ud83d\ude00a",
+            "\ud83d\ude00a\u03b2x\u03b2",
+            "\ud83d\ude00",
+            "\ud83d\ude00a  ",
+            "x",
+            "",
+            " 123"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "literal string parts",
+      "sql": "SELECT split_part('one.two.', '.', 2) AS part, split_part('one..two', '.', -2) AS backward, split_part('one.two', '.', 4) AS missing, split_part('abc', '', 1) AS no_split",
+      "expected": {
+        "columns": [
+          {
+            "name": "part",
+            "type": "string"
+          },
+          {
+            "name": "backward",
+            "type": "string"
+          },
+          {
+            "name": "missing",
+            "type": "string"
+          },
+          {
+            "name": "no_split",
+            "type": "string"
+          }
+        ],
+        "rows": [
+          [
+            "two",
+            "",
+            "",
+            "abc"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "character translation and repetition",
+      "sql": "SELECT translate('a\ud83d\ude00aa\u03b2z', 'a\ud83d\ude00a\u03b2', '\u4e2d\u00e9!') AS mapped, translate('ab', 'ab', '') AS removed, repeat('\ud83d\ude00', 2) AS repeated, repeat('x', -1) AS empty, repeat('a', '3') AS coerced",
+      "expected": {
+        "columns": [
+          {
+            "name": "mapped",
+            "type": "string"
+          },
+          {
+            "name": "removed",
+            "type": "string"
+          },
+          {
+            "name": "repeated",
+            "type": "string"
+          },
+          {
+            "name": "empty",
+            "type": "string"
+          },
+          {
+            "name": "coerced",
+            "type": "string"
+          }
+        ],
+        "rows": [
+          [
+            "\u4e2d\u00e9\u4e2d\u4e2dz",
+            "",
+            "\ud83d\ude00\ud83d\ude00",
+            "",
+            "aaa"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "reverse strings and arrays",
+      "sql": "SELECT reverse('\ud83d\ude00a\u03b2') AS text, reverse(split('a,b,c', ',')) AS items, reverse(split('a,b,c', ','))[0] AS first",
+      "expected": {
+        "columns": [
+          {
+            "name": "text",
+            "type": "string"
+          },
+          {
+            "name": "items",
+            "type": "array<string>"
+          },
+          {
+            "name": "first",
+            "type": "string"
+          }
+        ],
+        "rows": [
+          [
+            "\u03b2a\ud83d\ude00",
+            [
+              "c",
+              "b",
+              "a"
+            ],
+            "c"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "string functions propagate null",
+      "sql": "SELECT startswith(NULL, '') AS matches, lpad('x', NULL) AS padded, repeat(NULL, 2) AS repeated, split_part('x', NULL, 1) AS part, translate('x', NULL, '') AS mapped, reverse(NULL) AS reversed",
+      "expected": {
+        "columns": [
+          {
+            "name": "matches",
+            "type": "boolean"
+          },
+          {
+            "name": "padded",
+            "type": "string"
+          },
+          {
+            "name": "repeated",
+            "type": "string"
+          },
+          {
+            "name": "part",
+            "type": "string"
+          },
+          {
+            "name": "mapped",
+            "type": "string"
+          },
+          {
+            "name": "reversed",
+            "type": "string"
+          }
+        ],
+        "rows": [
+          [
+            null,
+            null,
+            null,
+            null,
+            null,
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "name": "a string part index cannot be zero",
+      "sql": "SELECT split_part('abc', '.', 0) AS part",
+      "expected": {
+        "error": "INVALID_INDEX_OF_ZERO"
+      }
+    },
+    {
+      "name": "single-precision casts",
+      "sql": "SELECT CAST(16777217 AS FLOAT) AS rounded, CAST(1e39 AS FLOAT) AS overflow, TRY_CAST('16777217' AS FLOAT) AS parsed",
+      "expected": {
+        "columns": [
+          {
+            "name": "rounded",
+            "type": "float"
+          },
+          {
+            "name": "overflow",
+            "type": "float"
+          },
+          {
+            "name": "parsed",
+            "type": "float"
+          }
+        ],
+        "rows": [
+          [
+            16777216.0,
+            "Infinity",
+            16777216.0
+          ]
+        ]
+      }
+    },
+    {
+      "name": "membership short-circuits candidate evaluation",
+      "sql": "SELECT 1 IN (1, CAST('bad' AS INT)) AS present, 1 NOT IN (1, CAST('bad' AS INT)) AS absent, CAST(NULL AS INT) IN (CAST('bad' AS INT)) AS nil",
+      "expected": {
+        "columns": [
+          {
+            "name": "present",
+            "type": "boolean"
+          },
+          {
+            "name": "absent",
+            "type": "boolean"
+          },
+          {
+            "name": "nil",
+            "type": "boolean"
+          }
+        ],
+        "rows": [
+          [
+            true,
+            false,
+            null
+          ]
+        ]
+      }
+    }
+  ]
+}
