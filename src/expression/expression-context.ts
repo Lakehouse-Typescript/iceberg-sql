@@ -1,0 +1,40 @@
+import { SqlError } from '../shared/errors.ts';
+import { requireValue } from '../shared/require-value.ts';
+import type { DecimalType } from '../values/decimal-type.ts';
+import type { Evaluate, ScopeColumn } from './expression-columns.ts';
+import type { IcebergFieldType } from '../table-source/source.ts';
+import type { Expr } from '../parser/ast.ts';
+import type { SqlRow, SqlType, SqlValue } from '../values/values.ts';
+
+export interface ExpressionContext {
+  readonly columns: readonly ScopeColumn[];
+  readonly parameters: SqlRow;
+  readonly computed?: ReadonlyMap<Expr, Evaluate>;
+  readonly subqueries?: ReadonlyMap<Expr, SubqueryExpression>;
+  readonly referenceTypes?: ReadonlyMap<Expr, SqlType>;
+}
+
+export interface SubqueryExpression {
+  readonly type: SqlType;
+  readonly fieldType?: IcebergFieldType | undefined;
+  readonly outerExpressions: readonly Expr[];
+  compile(context: ExpressionContext): Evaluate;
+}
+
+export type Compile<Input> = (expression: Expr) => Evaluate<Input>;
+export type TypeOf = (expression: Expr) => SqlType;
+export type DecimalTypeOf = (expression: Expr) => DecimalType | undefined;
+
+export function parameter(name: string, parameters: SqlRow): SqlValue {
+  const index = Number(name.replace(/^\$/, '')) - 1;
+  if (
+    !Number.isSafeInteger(index) ||
+    index < 0 ||
+    index >= parameters.length
+  ) {
+    throw new SqlError('MISSING_PARAMETER', `Missing SQL parameter ${name}`);
+  }
+  return requireValue(
+    parameters[index], 'Missing SQL parameter ' + name, 'MISSING_PARAMETER',
+  );
+}
