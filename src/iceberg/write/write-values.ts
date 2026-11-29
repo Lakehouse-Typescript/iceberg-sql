@@ -1,0 +1,222 @@
+import { invalidArgument, SqlError } from '../../shared/errors.ts';
+import {
+  convertIcebergField, icebergNestedType,
+} from '../scan/read-values.ts';
+import { requireValue } from '../../shared/require-value.ts';
+import type {
+  IcebergField, IcebergFieldType, IcebergNestedType,
+} from '../../table-source/source.ts';
+import {
+  castInteger,
+  decimalAtScale,
+  exactInteger,
+  formatDecimal,
+  isDate,
+  isDecimal,
+  isList,
+  isMap,
+  isStruct,
+  isTimestamp,
+  keyPart,
+  signedInteger,
+  sqlNumber,
+  sqlString,
+} from '../../values/values.ts';
+import type { SqlValue } from '../../values/values.ts';
+import { asDecimal } from '../../values/values-core.ts';
+
+export type IcebergValue =
+  | null
+  | boolean
+  | string
+  | number
+  | bigint
+  | Uint8Array
+  | IcebergValue[]
+  | Map<IcebergValue, IcebergValue>
+  | IcebergRow;
+export interface IcebergRow {
+  [name: string]: IcebergValue;
+}
+
+function integer(value: SqlValue, bits: number): bigint {
+  return signedInteger(exactInteger(value), bits);
+}
+
+function writeInteger(
+  value: SqlValue,
+  type: 'int' | 'long',
+): number | bigint {
+  if (
+    typeof value !== 'number' &&
+    typeof value !== 'bigint' &&
+    !isDecimal(value)
+  ) {
+    throw invalidArgument('Expected an Iceberg ' + type + ' numeric value');
+  }
+  return type === 'int'
+    ? Number(castInteger(value, 32))
+    : castInteger(value, 64);
+}
+
+function checkMapKey(
+  value: IcebergValue,
+  type: IcebergFieldType,
+  keys: Set<string>,
+): void {
+  const name = typeof type === 'string' ? type : type.type;
+  if (icebergNestedType(type) || name === 'variant') {
+    return;
+  }
+  const key = convertIcebergField('key', type, value);
+  const identity = Object.is(key, -0) ? 'negative-zero' : keyPart(key);
+  if (keys.has(identity)) {
+    throw invalidArgument('Iceberg map keys must be unique');
+  }
+  keys.add(identity);
+}
+
+function writeNested(
+  value: SqlValue,
+  nested: IcebergNestedType | undefined,
+): IcebergValue | undefined {
+  if (nested?.type === 'struct' && isStruct(value)) {
+    return Object.fromEntries(
+      nested.fields
+        .filter(({ name }) => Object.hasOwn(value.fields, name))
+        .map((child) => [
+          child.name,
+          writeValue(
+            requireValue(value.fields[child.name], 'Missing struct field'),
+            child,
+          ),
+        ]),
+    );
+  }
+  if (nested?.type === 'list' && isList(value)) {
+    return value.elements.map((element) =>
+      writeValue(element, {
+        name: 'element',
+        type: nested.element,
+        required: nested['element-required'],
+      }),
+    );
+  }
+  if (nested?.type === 'map' && isMap(value)) {
+    const keys = new Set<string>();
+    return value.entries.map(([key, item]) => {
+      const converted = writeValue(key, {
+        name: 'key', type: nested.key, required: true,
+      });
+      checkMapKey(converted, nested.key, keys);
+      return [
+        converted,
+        writeValue(item, {
+          name: 'value',
+          type: nested.value,
+          required: nested['value-required'],
+        }),
+      ];
+    });
+  }
+}
+
+function writeExtended(
+  value: Exclude<SqlValue, null>,
+  type: string,
+): IcebergValue | undefined {
+  if (type === 'uuid' && typeof value === 'string') {
+    return value.toLowerCase();
+  }
+  if (typeof value !== 'object') {
+    return;
+  }
+  if (type === 'time' && value.kind === 'time') {
+    return value.microseconds;
+  }
+  if (
+    (type === 'binary' || type.startsWith('fixed[')) &&
+    value.kind === 'binary'
+  ) {
+    return value.bytes;
+  }
+  if (type === 'variant' && value.kind === 'variant') {
+    return { metadata: value.metadata, value: value.value };
+  }
+}
+
+function writeScalar(
+  value: Exclude<SqlValue, null>,
+  type: string,
+): IcebergValue {
+  if (type === 'int' || type === 'long') {
+    return writeInteger(value, type);
+  }
+  if (type === 'float') {
+    return Math.fround(sqlNumber(value));
+  }
+  if (type === 'double') {
+    return sqlNumber(value);
+  }
+  if (type === 'date' && isDate(value)) {
+    return value.day;
+  }
+  if (
+    (type === 'timestamp' ||
+      type === 'timestamptz' ||
+      type === 'timestamp_ns' ||
+      type === 'timestamptz_ns') &&
+    isTimestamp(value) &&
+    value.withTimeZone === type.startsWith('timestamptz')
+  ) {
+    const divisor = type.endsWith('_ns') ? 1n : 1_000n;
+    if (value.epochNanoseconds % divisor) {
+      throw new SqlError(
+        'NUMERIC_OUT_OF_RANGE',
+        'Timestamp exceeds target precision. Use an explicit CAST to round it.',
+      );
+    }
+    return integer(value.epochNanoseconds / divisor, 64);
+  }
+  if (type === 'boolean' && typeof value === 'boolean') {
+    return value;
+  }
+  if (
+    type === 'string' &&
+    !isList(value) &&
+    !isMap(value) &&
+    !isStruct(value)
+  ) {
+    return sqlString(value);
+  }
+  const match = /^decimal\((\d+)\s*,\s*(\d+)\)$/.exec(type);
+  if (match) {
+    return formatDecimal(
+      decimalAtScale(
+        asDecimal(value),
+        Number(match[1]),
+        Number(match[2]),
+        true,
+      ),
+    );
+  }
+  const extended = writeExtended(value, type);
+  if (extended === undefined) {
+    throw invalidArgument('Expected an Iceberg ' + type + ' value');
+  }
+  return extended;
+}
+
+export function writeValue(value: SqlValue, field: IcebergField): IcebergValue {
+  if (value === null) {
+    if (field.required) {
+      throw invalidArgument('Required field cannot be NULL');
+    }
+    return null;
+  }
+  const nested = writeNested(value, icebergNestedType(field.type));
+  const type =
+    typeof field.type === 'string' ? field.type : field.type.type;
+  return nested ?? writeScalar(value, type);
+}
+
