@@ -157,7 +157,6 @@ function decimalSumKernel(
       }
       const merged = { ...left, count: left.count + right.count };
       accumulate(merged, right.coefficient, right.scale);
-      checkSumRange(merged);
       return merged;
     },
     finish({ coefficient, scale, count }) {
@@ -212,10 +211,17 @@ function integerSumKernel(mean: boolean): AggregateKernel<IntegerSumState> {
         state.count++;
       }
     },
-    merge: (left, right) => ({
-      value: combine(left.value, right.value),
-      count: left.count + right.count,
-    }),
+    merge(left, right) {
+      let value: IntegerSumState['value'];
+      if (left.value === null) {
+        value = right.value;
+      } else if (right.value === null) {
+        value = left.value;
+      } else {
+        value = BigInt(left.value) + BigInt(right.value);
+      }
+      return { value, count: left.count + right.count };
+    },
     finish: ({ value, count }) => {
       if (value === null) {
         return null;

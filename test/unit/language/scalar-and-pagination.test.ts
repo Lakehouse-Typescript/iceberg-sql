@@ -98,6 +98,33 @@ test('limits repeat and padding output before allocating oversized strings', asy
   );
 });
 
+test('maxStringLength applies in VALUES, UNNEST, and join predicates', async () => {
+  const sql = new SqlSession({ limits: { maxStringLength: 3 } });
+  const oversized = [
+    "VALUES (REPEAT('x', 4))",
+    "SELECT value FROM VALUES (REPEAT('x', 4)) AS t(value)",
+    "SELECT element FROM UNNEST(SPLIT(REPEAT('x,', 2), ',')) AS u(element)",
+    "SELECT a.value FROM (VALUES (1)) a(value) JOIN (VALUES (1)) b(value) " +
+      "ON REPEAT('x', 4) = 'xxxx'",
+  ];
+  for (const query of oversized) {
+    await assert.rejects(sql.query(query), {
+      sqlCode: 'LIMIT_EXCEEDED',
+    });
+  }
+  assert.deepEqual((await sql.query("VALUES (REPEAT('x', 3))")).rows, [
+    ['xxx'],
+  ]);
+
+  const larger = new SqlSession({
+    limits: { maxStringLength: 1_000_001 },
+  });
+  const value = (await larger.query("VALUES (REPEAT('x', 1000001))"))
+    .rows[0]?.[0];
+  assert.equal(typeof value, 'string');
+  assert.equal(typeof value === 'string' ? value.length : undefined, 1_000_001);
+});
+
 test('casts lists, structs and maps to readable SQL strings', async () => {
   const rows: readonly SqlRow[] = [[
     { kind: 'list', elements: [1, null, 'x'] },

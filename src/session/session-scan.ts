@@ -196,10 +196,17 @@ function scanInput(
         filter?.exact &&
         statement.where
       ) {
-        compilePredicate(statement.where, { columns: scoped, parameters });
+        compilePredicate(statement.where, {
+          columns: scoped,
+          parameters,
+          maxStringLength: options.environment.maxStringLength,
+        });
         wholeWherePushed = true;
       } else if (provider.exactColumnPredicates && filter) {
-        enforceScanTerms(topTerms, scoped, parameters, enforcedPredicates);
+        enforceScanTerms(
+          topTerms, scoped, parameters, enforcedPredicates,
+          options.environment.maxStringLength,
+        );
       }
     }
     const terms = index === undefined ? undefined : scanFilters?.[index];
@@ -269,11 +276,15 @@ function enforceScanTerms(
   columns: readonly ScopeColumn[],
   parameters: SqlRow,
   enforced: Map<number, ScanPredicate>,
+  maxStringLength: number,
 ): void {
   for (const [index, term] of terms.entries()) {
     const translated = translatePredicate(term, columns, parameters);
     if (translated?.exact) {
-      compilePredicate(term, { columns, parameters });
+      compilePredicate(term, {
+        columns, parameters,
+        maxStringLength,
+      });
       enforced.set(index, translated.predicate);
     }
   }
@@ -300,7 +311,10 @@ function joinScanPredicates(
         translated?.exact &&
         whereIndex !== undefined
       ) {
-        compilePredicate(expression, { columns, parameters });
+        compilePredicate(expression, {
+          columns, parameters,
+          maxStringLength: options.environment.maxStringLength,
+        });
         enforced.set(whereIndex, translated.predicate);
       }
       return translated ? [translated.predicate] : [];

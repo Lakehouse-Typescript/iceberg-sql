@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import {
-  formatDate, formatDecimal, memoryTable, SqlSession,
+  decimal, formatDate, formatDecimal, memoryTable, SqlSession,
 } from '../../../src/index.ts';
 import type { Column, SqlValue } from '../../../src/index.ts';
 import { isList, isRecord } from '../../helpers/fixture-values.ts';
@@ -345,6 +345,20 @@ test('NULLIF skips its second argument when the first is NULL', async () => {
   await assert.rejects(sql.query('SELECT NULLIF(2, 1 / 0)'), {
     sqlCode: 'DIVISION_BY_ZERO',
   });
+});
+
+test('NULLIF preserves decimal precision and scale in division', async () => {
+  const sql = new SqlSession().register('ratios', memoryTable([
+    { name: 'numerator', type: 'decimal', icebergType: 'decimal(10,0)' },
+    { name: 'denominator', type: 'decimal', icebergType: 'decimal(18,0)' },
+  ], [[decimal('1'), decimal('3')], [decimal('1'), decimal('3000000')]]));
+  const plain = await sql.query('SELECT numerator / denominator FROM ratios');
+  const guarded = await sql.query(
+    'SELECT numerator / NULLIF(denominator, CAST(0 AS DECIMAL(18, 0))) ' +
+      'FROM ratios',
+  );
+  assert.equal(guarded.columns[0]?.icebergType, plain.columns[0]?.icebergType);
+  assert.deepEqual(guarded.rows, plain.rows);
 });
 
 test('SUM of untyped NULL returns a double in groups and windows', async () => {

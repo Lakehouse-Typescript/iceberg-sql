@@ -120,8 +120,17 @@ interface WindowSpec {
   readonly order: readonly OrderKey[];
   readonly frame: Frame;
   readonly operation: WindowOperation;
+  readonly slot: number;
+  readonly peerSensitive: boolean;
   readonly rowNumber: boolean;
 }
+
+const peerSensitiveFunctions = new Set([
+  'rank',
+  'dense_rank',
+  'percent_rank',
+  'cume_dist',
+]);
 
 function boundedRanking({ partition, order }: WindowSpec) {
   return async function* (
@@ -223,19 +232,28 @@ function peerEnd(
 
 function evaluatePartition(
   group: PartitionRow[],
-  { order, frame, operation, rowNumber }: WindowSpec,
+  rows: readonly SqlRow[],
+  {
+    order,
+    frame,
+    operation,
+    peerSensitive,
+    rowNumber,
+    slot,
+  }: WindowSpec,
   signal?: AbortSignal,
   outputMemory?: MemoryReservation,
   partitionMemory?: MemoryReservation,
+  sorted = false,
 ): void {
-  if (order.length) {
+  if (order.length && !sorted) {
     group.sort((a, b) => compareOrder(a.order, b.order, order));
   }
   if (rowNumber) {
     for (const [index, { output }] of group.entries()) {
       signal?.throwIfAborted();
       outputMemory?.adjust(memoryEstimateBytes.windowOutputValue);
-      output.values.push(index + 1);
+      output.values[slot] = index + 1;
     }
     return;
   }
@@ -248,7 +266,7 @@ function evaluatePartition(
       memoryEstimateBytes.container,
   );
   const evaluate = operation(
-    group.map(({ output }) => output.row),
+    rows,
     edge,
     signal,
     partitionMemory,
@@ -256,34 +274,51 @@ function evaluatePartition(
   let denseRank = 1;
   let start = 0;
   for (let first = group[start]; first; first = group[start]) {
-    const end = peerEnd(start, group, first, order);
+    const end = peerSensitive
+      ? peerEnd(start, group, first, order)
+      : start + 1;
     for (let index = start; index < end; index++) {
       signal?.throwIfAborted();
       const row = requireValue(group[index], 'Missing window partition row');
       const result = evaluate(index, [start, end], denseRank);
       outputMemory?.value(result, memoryEstimateBytes.valueSlot);
-      row.output.values.push(result);
+      row.output.values[slot] = result;
     }
     denseRank++;
     start = end;
   }
 }
 
-function evaluateWindow(
+function evaluateWindows(
   rows: readonly WindowRow[],
-  spec: WindowSpec,
+  specs: readonly WindowSpec[],
   signal: AbortSignal | undefined,
   outputMemory: MemoryReservation | undefined,
 ): void {
+  const first = specs[0];
+  if (!first) {
+    return;
+  }
   const budget = workingMemory(signal);
   const index = budget?.reserve('Window');
   try {
-    for (const group of collectPartitions(rows, spec, signal, index).values()) {
-      const partition = budget?.reserve('Window');
-      try {
-        evaluatePartition(group, spec, signal, outputMemory, partition);
-      } finally {
-        partition?.release();
+    const partitions = collectPartitions(rows, first, signal, index);
+    for (const group of partitions.values()) {
+      if (first.order.length) {
+        group.sort((a, b) =>
+          compareOrder(a.order, b.order, first.order),
+        );
+      }
+      const partitionRows = group.map(({ output }) => output.row);
+      for (const spec of specs) {
+        const partition = budget?.reserve('Window');
+        try {
+          evaluatePartition(
+            group, partitionRows, spec, signal, outputMemory, partition, true,
+          );
+        } finally {
+          partition?.release();
+        }
       }
     }
   } finally {
@@ -297,6 +332,7 @@ export function prepareWindows(
   context: ExpressionContext,
 ) {
   const computed = new Map(context.computed);
+  const grouped = new Map<string, WindowSpec[]>();
   const specs = calls.map((call, index): WindowSpec => {
     computed.set(call, (row) =>
       requireValue(
@@ -304,20 +340,44 @@ export function prepareWindows(
         'Missing window result',
       ),
     );
-    const spec = resolve(call.over);
-    const partition = (spec.partitionBy ?? []).map((expr) =>
+    const specification = resolve(call.over);
+    const partitionExpressions = specification.partitionBy ?? [];
+    const orderExpressions = specification.orderBy ?? [];
+    const partition = partitionExpressions.map((expr) =>
       compileExpression(expr, context),
     );
-    const order = orderKeys(spec.orderBy ?? [], context);
-    const evaluate = operation(call, context, order.length > 0, spec.frame);
-    return {
+    const order = orderKeys(orderExpressions, context);
+    const frame = compileFrame(specification, order, context);
+    const evaluate = operation(
+      call, context, order.length > 0, specification.frame,
+    );
+    const firstValuePrefix =
+      call.function.name === 'first_value' &&
+      frame.start.type === 'unbounded-preceding' &&
+      ['current', 'unbounded-following'].includes(frame.end.type);
+    const prepared: WindowSpec = {
       partition,
       order,
-      frame: compileFrame(spec, order, context),
+      frame,
       operation: evaluate,
+      slot: index,
+      peerSensitive:
+        !firstValuePrefix &&
+        (frame.unit === 'range' ||
+          peerSensitiveFunctions.has(call.function.name)),
       rowNumber: call.function.name === 'row_number',
     };
+    const key =
+      JSON.stringify([partitionExpressions, orderExpressions]) ?? '[]';
+    const group = grouped.get(key);
+    if (group) {
+      group.push(prepared);
+    } else {
+      grouped.set(key, [prepared]);
+    }
+    return prepared;
   });
+  const windowGroups = [...grouped.values()];
   const [first] = specs;
   const bounded =
     specs.length === 1 && first?.rowNumber
@@ -340,8 +400,8 @@ export function prepareWindows(
       };
       try {
         await forEachRow(() => input, batches, add, signal);
-        for (const spec of specs) {
-          evaluateWindow(rows, spec, signal, memory);
+        for (const group of windowGroups) {
+          evaluateWindows(rows, group, signal, memory);
         }
         const output: (WindowRow | undefined)[] = rows;
         for (let index = 0; index < output.length; index++) {

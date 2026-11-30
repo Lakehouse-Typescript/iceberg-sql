@@ -90,7 +90,9 @@ export class SessionPlanner {
       case 'with':
         return this.#with(statement, parameters, tables);
       case 'values':
-        return valuesRelation(statement, parameters);
+        return valuesRelation(
+          statement, parameters, this.#limits.maxStringLength,
+        );
       case 'set': {
         const left = this.plan(statement.left, parameters, tables, {
           drainsInput: options?.drainsInput,
@@ -114,7 +116,9 @@ export class SessionPlanner {
         );
       }
       case 'select': {
-        const drainsInput = options?.drainsInput ?? streamInput;
+        const drainsInput = statement.orderBy?.length
+          ? drainInput
+          : options?.drainsInput ?? streamInput;
         const input = this.from(
           statement,
           parameters,
@@ -274,7 +278,12 @@ export class SessionPlanner {
       }
       if (from.type === 'unnest') {
         const input = [...previous, ...group];
-        group = [...input, ...unnestColumns(from, input, parameters)];
+        group = [
+          ...input,
+          ...unnestColumns(
+            from, input, parameters, this.#limits.maxStringLength,
+          ),
+        ];
         previous.length = 0;
         continue;
       }
@@ -389,6 +398,7 @@ export class SessionPlanner {
       boundDerived,
       {
         scanRowsLimited: this.#limits.maxScannedRows !== undefined,
+        maxStringLength: this.#limits.maxStringLength,
         derivedPlanner: (parameters, tables, drains) =>
           this.#derivedPlanner(parameters, tables, drains),
         sourceSchema: (statement, parameters, tables, derived, joinKeys) =>

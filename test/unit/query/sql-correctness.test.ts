@@ -243,6 +243,26 @@ test('correlated IN and NOT IN respect equality keys, residual filters, NULLs, a
   ]);
 });
 
+test('rejects window functions in correlated subqueries', async () => {
+  const sql = new SqlSession();
+  const source = `WITH a(k) AS (VALUES (1), (2)),
+    b(k, v) AS (VALUES (1, 10), (2, 20))
+    SELECT a.k, (SELECT SUM(b.v) OVER () FROM b WHERE b.k = a.k)
+    FROM a ORDER BY a.k`;
+  await assert.rejects(sql.query(source), {
+    sqlCode: 'UNSUPPORTED_FEATURE',
+    message: /window functions in correlated subqueries are unsupported/i,
+  });
+  await assert.rejects(sql.query(`WITH a(k) AS (VALUES (1), (2)),
+    b(k) AS (VALUES (1), (2))
+    SELECT a.k FROM a WHERE 1 IN (
+      SELECT ROW_NUMBER() OVER (ORDER BY b.k) FROM b WHERE b.k = a.k
+    )`), {
+    sqlCode: 'UNSUPPORTED_FEATURE',
+    message: /window functions in correlated subqueries are unsupported/i,
+  });
+});
+
 test('evaluates correlated scalar and IN projections after filtering non-equality matches', async () => {
   const sql = new SqlSession();
   const query =

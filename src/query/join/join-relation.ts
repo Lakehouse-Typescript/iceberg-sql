@@ -26,6 +26,7 @@ export function explicitJoin(
   join: Join,
   parameters: SqlRow,
   required?: ReadonlySet<ScopeColumn>,
+  maxStringLength?: number,
 ): Relation {
   return joinRelations(
     left,
@@ -35,6 +36,7 @@ export function explicitJoin(
     parameters,
     namedJoinColumns(left.columns, right.columns, join),
     required,
+    maxStringLength,
   );
 }
 
@@ -45,6 +47,7 @@ function joinConditions(
   input: readonly ScopeColumn[],
   conditions: readonly Expr[],
   parameters: SqlRow,
+  maxStringLength?: number,
 ) {
   const keys = named
     ? named.pairs.filter(
@@ -58,6 +61,7 @@ function joinConditions(
     const evaluate = compilePredicate(condition, {
       columns: input,
       parameters,
+      maxStringLength,
     });
     const [pair] = named ? [] : keysFor(left, right, [condition]);
     if (pair) {
@@ -138,6 +142,7 @@ export function joinRelations(
   parameters: SqlRow,
   named?: NamedJoinColumns,
   required?: ReadonlySet<ScopeColumn>,
+  maxStringLength?: number,
 ): Relation {
   const input = [...left.columns, ...right.columns];
   const { keys, residual, predicates, coercions } = joinConditions(
@@ -147,6 +152,7 @@ export function joinRelations(
     input,
     conditions,
     parameters,
+    maxStringLength,
   );
   const { kept, leftSlots, rightSlots, visible, project } = projection(
     left.columns.length,
@@ -171,7 +177,9 @@ export function joinRelations(
   const [key] = keys;
   const leftJoinCounts =
     type === 'LEFT JOIN' && !named && key && keys.length === 1
-      ? countLeftJoin(left, right, key, residual, parameters)
+      ? countLeftJoin(
+          left, right, key, residual, parameters, maxStringLength,
+        )
       : undefined;
   const execution = executeJoin({
     left,

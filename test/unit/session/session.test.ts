@@ -110,6 +110,30 @@ test('reads Iceberg UUID, binary, fixed, time, and variant through a catalog', a
   );
 });
 
+test('reads nullable top-level Iceberg FILE values as NULL', async () => {
+  const table = {
+    schema: { fields: [{ name: 'attachment', type: 'file' }] },
+    async *scanColumns({ columns }: IcebergScanOptions) {
+      yield {
+        rowCount: 1,
+        columns: Object.fromEntries(columns.map((name) => [name, [null]])),
+      };
+    },
+  } satisfies IcebergScanTable;
+  const sql = new SqlSession().register('documents', icebergSource(table));
+
+  assert.deepEqual((await sql.query('SELECT attachment FROM documents')).rows,
+    [[null]]);
+  assert.deepEqual(
+    (await sql.query('SELECT attachment IS NULL FROM documents')).rows,
+    [[true]],
+  );
+  assert.deepEqual(
+    (await sql.query('SELECT COUNT(attachment) FROM documents')).rows,
+    [[0n]],
+  );
+});
+
 function session(): SqlSession {
   return new SqlSession()
     .register(
@@ -251,6 +275,44 @@ test('projects, filters, and stops a parameterized streaming scan', async () => 
   assert.equal(
     (await db.explain(sql, { parameters: [1] })).operator,
     'Limit',
+  );
+});
+
+test('yields while testing join candidates so aborts stay responsive', async () => {
+  const rows = Array.from({ length: 4_000 }, (_, id) => [id]);
+  const db = new SqlSession()
+    .register(
+      'left_rows',
+      memoryTable([{ name: 'id', type: 'integer' }], rows),
+    )
+    .register(
+      'right_rows',
+      memoryTable([{ name: 'id', type: 'integer' }], rows),
+    );
+  const controller = new AbortController();
+  const reason = new Error('join cancelled');
+  const stream = await db.stream(
+    'SELECT l.id FROM left_rows l JOIN right_rows r ' +
+      'ON l.id + r.id = -1',
+    { signal: controller.signal },
+  );
+  const start = performance.now();
+  const timer = setTimeout(() => controller.abort(reason), 0);
+  try {
+    await assert.rejects(
+      async () => {
+        for await (const _row of stream.rows) {
+          // No row can satisfy the join predicate.
+        }
+      },
+      (error: unknown) => error === reason,
+    );
+  } finally {
+    clearTimeout(timer);
+  }
+  assert.ok(
+    performance.now() - start < 750,
+    'join candidates should yield to the abort timer',
   );
 });
 

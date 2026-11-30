@@ -208,6 +208,9 @@ function decimalCallType(
   if (choices) {
     return decimalChoices(choices, context, evaluateConstant);
   }
+  if (argument && label === 'nullif') {
+    return inferDecimalType(argument, context, evaluateConstant);
+  }
   if (argument && label === 'abs') {
     return inferDecimalType(argument, context, evaluateConstant);
   }

@@ -51,6 +51,7 @@ const maxJoinColumnsForRequiredProjection = 8;
 
 export interface FromEnvironment {
   readonly scanRowsLimited: boolean;
+  readonly maxStringLength: number;
   derivedPlanner(
     parameters: SqlRow,
     tables: CommonTables,
@@ -135,7 +136,11 @@ export function planFrom(
     );
   }
   if (lateral) {
-    return finish({ relation: lateralSource(sources, bind, parameters) });
+    return finish({
+      relation: lateralSource(
+        sources, bind, parameters, environment.maxStringLength,
+      ),
+    });
   }
   const inputs = sources.flatMap((from, index) =>
     from.type === 'unnest' ? [] : [bind(from, index)],
@@ -152,6 +157,7 @@ export function planFrom(
         statement,
         topTerms,
         scope: schema(),
+        maxStringLength: environment.maxStringLength,
       }),
     );
   }
@@ -172,6 +178,7 @@ export function planFrom(
       inputs.map(({ relation }) => relation),
       parameters,
       { ...statement, where: residualWhere },
+      environment.maxStringLength,
     ),
     ...(enforced.size && { enforced }),
     wholeWherePushed,
@@ -198,11 +205,17 @@ function lateralSource(
   sources: readonly From[],
   bind: BindSource,
   parameters: SqlRow,
+  maxStringLength: number,
 ): Relation {
   let previous: Relation | undefined;
   let group: Relation | undefined;
   const cross = (left: Relation | undefined, right: Relation): Relation =>
-    left ? joinRelations(left, right, 'CROSS JOIN', [], parameters) : right;
+    left
+      ? joinRelations(
+          left, right, 'CROSS JOIN', [], parameters, undefined, undefined,
+          maxStringLength,
+        )
+      : right;
   for (const from of sources) {
     if (group && !from.join) {
       previous = cross(previous, group);
@@ -213,13 +226,16 @@ function lateralSource(
         from,
         group ? cross(previous, group) : (previous ?? singleRow()),
         parameters,
+        maxStringLength,
       );
       previous = undefined;
     } else {
       const { relation: next } = bind(from);
       group =
         group && from.join
-          ? explicitJoin(group, next, from.join, parameters)
+          ? explicitJoin(
+              group, next, from.join, parameters, undefined, maxStringLength,
+            )
           : next;
     }
   }
@@ -233,6 +249,7 @@ interface ReorderInputs {
   readonly statement: SelectFromStatement;
   readonly topTerms: readonly Expr[];
   readonly scope: readonly ScopeColumn[] | undefined;
+  readonly maxStringLength: number;
 }
 
 function reorderedSource({
@@ -242,6 +259,7 @@ function reorderedSource({
   statement,
   topTerms,
   scope,
+  maxStringLength,
 }: ReorderInputs): FromInput {
   const filtered = inputs.map(({ relation, enforced }) =>
     localFilters(
@@ -251,6 +269,7 @@ function reorderedSource({
           whereIndex === undefined || !enforced?.has(whereIndex),
       ),
       parameters,
+      maxStringLength,
     ),
   );
   const wildcard = statement.columns.some(
@@ -269,6 +288,7 @@ function reorderedSource({
       compilePredicate(expression, {
         columns: scope ?? columns,
         parameters,
+        maxStringLength,
       });
       if (whereIndex !== undefined) {
         applied.add(whereIndex);
@@ -296,6 +316,7 @@ function reorderedSource({
       parameters,
       wildcard,
       required,
+      maxStringLength,
     ),
     enforced: applied,
   };
@@ -306,6 +327,7 @@ function joinInOrder(
   inputs: readonly Relation[],
   parameters: SqlRow,
   statement: SelectFromStatement,
+  maxStringLength: number,
 ): Relation {
   const groups: Relation[] = [];
   let group = requireValue(inputs[0], 'Expected a join input');
@@ -325,7 +347,9 @@ function joinInOrder(
               index,
             )
           : undefined;
-      group = explicitJoin(group, next, join, parameters, required);
+      group = explicitJoin(
+        group, next, join, parameters, required, maxStringLength,
+      );
     } else {
       groups.push(group);
       group = next;
@@ -348,10 +372,15 @@ function joinInOrder(
         !groups.some((relation) => usesOnly(expression, relation.columns)),
     );
   if (conditions.length) {
-    return joinInnerInputs(groups, conditions, parameters);
+    return joinInnerInputs(
+      groups, conditions, parameters, true, undefined, maxStringLength,
+    );
   }
   return groups.reduce((left, right) =>
-    joinRelations(left, right, 'CROSS JOIN', [], parameters),
+    joinRelations(
+      left, right, 'CROSS JOIN', [], parameters, undefined, undefined,
+      maxStringLength,
+    ),
   );
 }
 

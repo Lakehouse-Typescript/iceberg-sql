@@ -1,7 +1,6 @@
 import type { Evaluate } from '../../expression/expression.ts';
-import type { ColumnBatch } from '../../table-source/source.ts';
 import {
-  batchesFor, flattenBatches, forEachRow, isAsyncIterable, transformBatches,
+  batchesFor, flattenBatches, forEachRow, transformBatches,
 } from '../../query-plan/plan.ts';
 import type {
   Relation,
@@ -11,6 +10,7 @@ import type {
 } from '../../query-plan/plan.ts';
 import type { NamedJoinColumns } from './join-output.ts';
 import { joinKey, joinValue } from './join-keys.ts';
+import { matchColumns, matchesRows } from './join-matching.ts';
 import {
   factorizedAggregateGroups, factorizedAggregateRows,
 } from './join-factorized-aggregate.ts';
@@ -25,7 +25,6 @@ import { requireValue } from '../../shared/require-value.ts';
 import { memoryEstimateBytes } from '../../runtime/memory-estimates.ts';
 import {
   equal,
-  hashKey,
   truth,
   type ComparisonCoercion,
   type HashKey,
@@ -110,7 +109,7 @@ function chooseInputs(
   };
 }
 
-interface JoinEntry {
+export interface JoinEntry {
   row: SqlRow;
   matched?: boolean;
 }
@@ -156,12 +155,12 @@ async function buildIndex(
   return { all, index };
 }
 
-type Match = (row: SqlRow, entry: JoinEntry) => SqlRow | undefined;
+export type JoinMatch = (row: SqlRow, entry: JoinEntry) => SqlRow | undefined;
 
 function exactMatch(
   { kept, left, leftSlots, rightSlots }: JoinExecutionPlan,
   { buildRight, probe, combine }: JoinInputPlan,
-): Match {
+): JoinMatch {
   if (!kept) {
     return (row, { row: buildRow }) => combine(row, buildRow);
   }
@@ -187,7 +186,7 @@ function exactMatch(
   };
 }
 
-function matcher(plan: JoinExecutionPlan, inputs: JoinInputPlan): Match {
+function matcher(plan: JoinExecutionPlan, inputs: JoinInputPlan): JoinMatch {
   const { left, named, predicates, project } = plan;
   const { keepBuild, combine } = inputs;
   if (!predicates.length && !named && !keepBuild) {
@@ -215,99 +214,6 @@ function matcher(plan: JoinExecutionPlan, inputs: JoinInputPlan): Match {
     }
     return project(output);
   };
-}
-
-function matchesRows(
-  plan: JoinExecutionPlan,
-  inputs: JoinInputPlan,
-  all: JoinEntry[],
-  index: BuildIndex,
-  match: Match,
-) {
-  const { probeKeys, keepProbe, combine, build } = inputs;
-  const { project, keys, coercions } = plan;
-  const nullBuild = build.columns.map(() => null);
-  const lookup = keys.length
-    ? (row: SqlRow) => {
-        const key = joinKey(row, probeKeys, coercions);
-        return key === null ? undefined : index.get(key);
-      }
-    : () => all;
-  function* matchedRow(row: SqlRow): Generator<SqlRow, void, unknown> {
-    const candidates = lookup(row);
-    let matched = false;
-    if (Array.isArray(candidates)) {
-      for (const entry of candidates) {
-        const output = match(row, entry);
-        if (output) {
-          matched = true;
-          yield output;
-        }
-      }
-    } else if (candidates) {
-      const output = match(row, candidates);
-      if (output) {
-        matched = true;
-        yield output;
-      }
-    }
-    if (!matched && keepProbe) {
-      yield project(combine(row, nullBuild));
-    }
-  }
-  function* syncRows(
-    rows: Iterable<SqlRow, unknown, unknown>,
-  ): Generator<SqlRow, void, unknown> {
-    for (const row of rows) {
-      yield* matchedRow(row);
-    }
-  }
-  async function* asyncRows(
-    rows: AsyncIterable<SqlRow, unknown, unknown>,
-  ): AsyncGenerator<SqlRow, void, unknown> {
-    for await (const row of rows) {
-      yield* matchedRow(row);
-    }
-  }
-  return (rows: RowBatch): RowBatch =>
-    isAsyncIterable(rows) ? asyncRows(rows) : syncRows(rows);
-}
-
-function* matchColumns(
-  slot: number,
-  { rowCount, vectors }: ColumnBatch,
-  index: BuildIndex,
-  match: Match,
-  signal?: AbortSignal,
-): Generator<SqlRow, void, unknown> {
-  const key = requireValue(vectors[slot], 'Missing join probe key vector');
-  for (let row = 0; row < rowCount; row++) {
-    signal?.throwIfAborted();
-    const value = key.get(row);
-    if (value === null) {
-      continue;
-    }
-    const candidates = index.get(hashKey(value));
-    if (!candidates) {
-      continue;
-    }
-    const probeRow = vectors.map((vector, position) =>
-      position === slot ? value : vector.get(row),
-    );
-    if (Array.isArray(candidates)) {
-      for (const entry of candidates) {
-        const output = match(probeRow, entry);
-        if (output) {
-          yield output;
-        }
-      }
-    } else {
-      const output = match(probeRow, candidates);
-      if (output) {
-        yield output;
-      }
-    }
-  }
 }
 
 function* unmatchedBuildRows(
@@ -356,7 +262,7 @@ async function prepare(
     column,
     index,
     match,
-    matches: matchesRows(plan, inputs, all, index, match),
+    matches: matchesRows(plan, inputs, all, index, match, signal),
     unmatched: () => unmatchedBuildRows(plan, inputs, all),
     skipProbe: plan.keys.length > 0 && !keepProbe && index.size === 0,
   };

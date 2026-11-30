@@ -22,6 +22,7 @@ export interface GroupedCountInput {
   readonly value: number;
   readonly conditions: readonly Expr[];
   readonly parameters: SqlRow;
+  readonly maxStringLength?: number | undefined;
 }
 
 export interface GroupedCounts {

@@ -257,8 +257,9 @@ export async function* abortableRows(
 export function valuesRelation(
   statement: ValuesStatement,
   parameters: SqlRow,
+  maxStringLength?: number,
 ): Relation {
-  const context = { columns: [], parameters };
+  const context = { columns: [], parameters, maxStringLength };
   const width = statement.values[0]?.length ?? 0;
   if (statement.values.some((row) => row.length !== width)) {
     throw invalidArgument('VALUES rows must have equal width');

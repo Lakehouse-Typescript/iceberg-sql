@@ -96,6 +96,19 @@ test('ILIKE retains Unicode case-insensitive matching', async () => {
   assert.deepEqual(rows, [[true]]);
 });
 
+test('ILIKE follows lowercase comparison for Unicode and dynamic patterns', async () => {
+  const { rows } = await new SqlSession().query(
+    "SELECT 'ẞ' ILIKE 'ß', 'ß' ILIKE 'ẞ', " +
+      "'K' ILIKE 'k', 'k' ILIKE 'K', " +
+      "'Σ' ILIKE 'ς', 'ẞa' ILIKE 'ß_', " +
+      "'ẞa' ILIKE $1, 'a_' ILIKE 'A!_' ESCAPE '!'",
+    { parameters: ['ß_'] },
+  );
+  assert.deepEqual(rows, [[
+    true, true, true, true, false, true, true, true,
+  ]]);
+});
+
 test('regex supports Spark-compatible whitespace and line-ending escapes',
   async () => {
     const { rows } = await new SqlSession().query(

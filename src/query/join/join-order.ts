@@ -242,6 +242,7 @@ function lowerInnerJoin(
   conditions: readonly JoinCondition[],
   parameters: SqlRow,
   required?: ReadonlySet<ScopeColumn>,
+  maxStringLength?: number,
 ): Relation {
   if (plan.kind === 'input') {
     return plan.relation;
@@ -265,13 +266,14 @@ function lowerInnerJoin(
     }
   }
   return joinRelations(
-    lowerInnerJoin(left, conditions, parameters, needed),
-    lowerInnerJoin(right, conditions, parameters, needed),
+    lowerInnerJoin(left, conditions, parameters, needed, maxStringLength),
+    lowerInnerJoin(right, conditions, parameters, needed, maxStringLength),
     'INNER JOIN',
     tests,
     parameters,
     undefined,
     required,
+    maxStringLength,
   );
 }
 
@@ -281,6 +283,7 @@ export function joinInnerInputs(
   parameters: SqlRow,
   preserveColumnOrder = true,
   required?: ReadonlySet<ScopeColumn>,
+  maxStringLength?: number,
 ): Relation {
   const leaves = inputs.map(
     (relation, index): InnerJoinInput => ({
@@ -299,8 +302,12 @@ export function joinInnerInputs(
           bound,
           parameters,
           required,
+          maxStringLength,
         )
-      : lowerInnerJoin(greedyJoin(leaves, keys), bound, parameters);
+      : lowerInnerJoin(
+          greedyJoin(leaves, keys), bound, parameters, undefined,
+          maxStringLength,
+        );
   if (!preserveColumnOrder) {
     return result;
   }

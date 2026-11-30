@@ -1,5 +1,8 @@
 import { invalidArgument, SqlError } from '../../shared/errors.ts';
-import { prepareFrameAggregate } from '../aggregate/aggregate.ts';
+import {
+  prepareFrameAggregate,
+} from '../aggregate/aggregate.ts';
+import { specification } from '../aggregate/aggregate-specification.ts';
 import {
   compileExpression,
   expressionType,
@@ -101,6 +104,30 @@ function navigation(
   const fallback = missing ? compileExpression(missing, context) : () => null;
   const type = expressionType(call, context);
   return (rows, _frame, signal, memory) => {
+    const operandExpression = requireValue(
+      operand,
+      'Missing window navigation operand',
+    );
+    if (
+      !call.ignoreNulls &&
+      operandExpression.type === 'ref' &&
+      !context.computed?.has(operandExpression)
+    ) {
+      return (position) => {
+        const row = requireValue(rows[position], 'Missing window row');
+        const steps =
+          integer(offset(row), name, -Number.MAX_SAFE_INTEGER) *
+          (name === 'lag' ? -1 : 1);
+        if (!steps) {
+          return promoteValue(input(row), type);
+        }
+        const index = position + steps;
+        const target = rows[index];
+        return target
+          ? promoteValue(input(target), type)
+          : promoteValue(fallback(row), type);
+      };
+    }
     const values = readValues(rows, input, type, signal, memory);
     const valid = call.ignoreNulls
       ? nonNullPositions(values, memory)
@@ -210,13 +237,11 @@ function requireOrdinaryNulls(call: WindowCall): void {
   }
 }
 
-export function operation(
-  call: WindowCall,
-  context: ExpressionContext,
+function validateWindowFrame(
+  name: string,
   ordered: boolean,
   frame: WindowSpecification['frame'],
-): WindowOperation {
-  const name = call.function.name;
+): void {
   if (!ordered && (rankingNames.has(name) || name === 'ntile')) {
     throw invalidArgument(`${name.toUpperCase()} requires window ORDER BY`);
   }
@@ -240,8 +265,53 @@ export function operation(
       }
     }
   }
+}
+
+export function operation(
+  call: WindowCall,
+  context: ExpressionContext,
+  ordered: boolean,
+  frame: WindowSpecification['frame'],
+): WindowOperation {
+  const name = call.function.name;
+  validateWindowFrame(name, ordered, frame);
+  const firstValuePrefix =
+    name === 'first_value' &&
+    (!frame ||
+      (frame.start.type === 'unbounded-preceding' &&
+        (frame.end.type === 'current' ||
+          frame.end.type === 'unbounded-following')));
+  if (firstValuePrefix) {
+    const aggregate = specification(call, context);
+    return (rows, _frame, signal, memory) => {
+      const state = aggregate.create();
+      for (const row of rows) {
+        signal?.throwIfAborted();
+        aggregate.add(state, row, memory);
+      }
+      const value = aggregate.finish(state);
+      return () => value;
+    };
+  }
   if (aggregateName(name)) {
-    const aggregate = prepareFrameAggregate(call, context);
+    const prefixFrame = frame
+      ? frame.start.type === 'unbounded-preceding' &&
+        frame.end.type === 'current'
+      : ordered;
+    const trailingCountFrame =
+      name === 'count' &&
+      frame?.unit === 'rows' &&
+      frame.start.type === 'preceding' &&
+      frame.end.type === 'current';
+    const prefixAggregate = prefixFrame && [
+      'count', 'sum', 'avg', 'min', 'max', 'first_value', 'last_value',
+    ].includes(name);
+    const aggregate = prepareFrameAggregate(
+      call,
+      context,
+      prefixAggregate || trailingCountFrame,
+      trailingCountFrame,
+    );
     return (rows, frame, signal, memory) => {
       const evaluate = aggregate(rows, signal, memory);
       return (position, peers) => evaluate(...frame(position, peers));

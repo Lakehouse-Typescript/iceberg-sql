@@ -221,6 +221,7 @@ export function localFilters(
   relation: Relation,
   conditions: readonly PredicateCandidate[],
   parameters: SqlRow,
+  maxStringLength?: number,
 ): Relation {
   const local = localConditions(conditions, relation.columns).map(
     ({ expression }) => expression,
@@ -229,7 +230,9 @@ export function localFilters(
     return relation;
   }
   const tests = local.map((condition) =>
-    compilePredicate(condition, { columns: relation.columns, parameters }),
+    compilePredicate(condition, {
+      columns: relation.columns, parameters, maxStringLength,
+    }),
   );
   const passes = (row: SqlRow) =>
     tests.every((predicate) => truth(predicate(row)) === true);

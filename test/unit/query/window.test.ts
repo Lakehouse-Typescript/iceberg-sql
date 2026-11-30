@@ -176,3 +176,32 @@ test('validates explicit and inherited window frames by function', async () => {
     ${input} ORDER BY x`);
   assert.deepEqual(rows, [[1, 0.5], [2, 1]]);
 });
+
+test('window SUM only overflows when the requested frame overflows', async () => {
+  const sql = new SqlSession();
+  const maxLong = '9223372036854775807';
+  const integerFrames = `FROM VALUES (1, ${maxLong}L), (2, 1L) AS t(id, value)`;
+  assert.deepEqual(
+    (await sql.query(`SELECT SUM(value) OVER (ORDER BY id ROWS BETWEEN
+      CURRENT ROW AND CURRENT ROW) ${integerFrames} ORDER BY id`)).rows,
+    [[9223372036854775807n], [1n]],
+  );
+  await assert.rejects(sql.query(`SELECT SUM(value) OVER (ORDER BY id ROWS
+    BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) ${integerFrames}`), {
+    sqlCode: 'NUMERIC_OUT_OF_RANGE',
+  });
+
+  const maxDecimal = '99999999999999999999999999999999999999';
+  const decimalFrames =
+    `FROM VALUES (1, CAST('${maxDecimal}' AS DECIMAL(38, 0))), ` +
+    '(2, CAST(1 AS DECIMAL(38, 0))) AS t(id, value)';
+  assert.deepEqual(
+    (await sql.query(`SELECT SUM(value) OVER (ORDER BY id ROWS BETWEEN
+      CURRENT ROW AND CURRENT ROW) ${decimalFrames} ORDER BY id`)).rows,
+    [[decimal(maxDecimal)], [decimal('1')]],
+  );
+  await assert.rejects(sql.query(`SELECT SUM(value) OVER (ORDER BY id ROWS
+    BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) ${decimalFrames}`), {
+    sqlCode: 'NUMERIC_OUT_OF_RANGE',
+  });
+});

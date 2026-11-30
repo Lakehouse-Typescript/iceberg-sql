@@ -166,12 +166,11 @@ function prepareEntry(
   };
 }
 
-function boundSource(
-  source: Relation,
+function subqueryBinding(
   entries: readonly SubqueryEntry[],
   consumesInput: boolean,
   drainsInput: () => boolean,
-): Relation {
+) {
   let ready: Promise<void> | undefined;
   let runtimeFilter: RuntimeFilter | undefined;
   const filterEntries = entries.filter(
@@ -195,8 +194,8 @@ function boundSource(
         }
       }
     })());
-  const bind = (signal?: AbortSignal, outerRows?: readonly SqlRow[]) =>
-    (ready ??= (async () => {
+  const bind = (signal?: AbortSignal, outerRows?: readonly SqlRow[]) => {
+    return (ready ??= (async () => {
       await bindFilters(signal);
       for (const entry of entries) {
         if (entry.filterColumn === undefined) {
@@ -204,40 +203,47 @@ function boundSource(
         }
       }
     })());
+  };
   const hasRestrictableSubquery = entries.some(
     ({ resolver }) => resolver.usesOuterKeySet,
   );
+  return {
+    bind,
+    bindFilters,
+    started: () => ready !== undefined,
+    filters: () => runtimeFilter && [runtimeFilter],
+    shouldBuffer: () =>
+      !ready && hasRestrictableSubquery && (consumesInput || drainsInput()),
+  };
+}
+
+function boundSource(
+  source: Relation,
+  entries: readonly SubqueryEntry[],
+  consumesInput: boolean,
+  drainsInput: () => boolean,
+): Relation {
+  const binding = subqueryBinding(entries, consumesInput, drainsInput);
   async function* boundBatches(
     signal?: AbortSignal,
   ): AsyncGenerator<RowBatch, void, unknown> {
-    const readBatches = requireValue(
-      source.batches,
-      'Missing input batches',
-    );
-    if (
-      ready ||
-      !hasRestrictableSubquery ||
-      !(consumesInput || drainsInput())
-    ) {
-      await bind(signal);
-      yield* readBatches.call(
-        source,
-        signal,
-        runtimeFilter && [runtimeFilter],
-      );
+    const readBatches = requireValue(source.batches, 'Missing input batches');
+    if (!binding.shouldBuffer()) {
+      await binding.bind(signal);
+      yield* readBatches.call(source, signal, binding.filters());
       return;
     }
     let buffered: SqlRow[] = [];
     let processed = 0;
     const memory = workingMemory(signal)?.reserve('Correlated outer rows');
     try {
-      await bindFilters(signal);
+      await binding.bindFilters(signal);
       for await (const batch of readBatches.call(
         source,
         signal,
-        runtimeFilter && [runtimeFilter],
+        binding.filters(),
       )) {
-        if (ready) {
+        if (binding.started()) {
           yield batch;
           continue;
         }
@@ -250,19 +256,19 @@ function boundSource(
           memory?.row(row, memoryEstimateBytes.rowReference);
           buffered.push(row);
           if (buffered.length === maxBufferedSubqueryRows) {
-            await bind(signal);
+            await binding.bind(signal);
             yield buffered;
             buffered = [];
             memory?.release();
           }
         }
-        if (ready && buffered.length) {
+        if (binding.started() && buffered.length) {
           yield buffered;
           buffered = [];
           memory?.release();
         }
       }
-      await bind(signal, buffered);
+      await binding.bind(signal, buffered);
       if (buffered.length) {
         yield buffered;
       }
@@ -279,8 +285,52 @@ function boundSource(
     },
     ...(source.batches && { batches: boundBatches }),
     async *rows(signal) {
-      await bind(signal);
-      yield* source.rows(signal, runtimeFilter && [runtimeFilter]);
+      if (!binding.shouldBuffer()) {
+        await binding.bind(signal);
+        yield* source.rows(signal, binding.filters());
+        return;
+      }
+      let buffered: SqlRow[] = [];
+      let processed = 0;
+      let released = false;
+      const memory = workingMemory(signal)?.reserve(
+        'Correlated outer rows',
+      );
+      const release = () => {
+        if (!released) {
+          memory?.release();
+          released = true;
+        }
+      };
+      try {
+        await binding.bindFilters(signal);
+        for await (const row of source.rows(
+          signal,
+          binding.filters(),
+        )) {
+          if (binding.started()) {
+            yield row;
+            continue;
+          }
+          if (signal && ++processed % cooperativeYieldInterval === 0) {
+            await cooperativeYield(signal);
+          } else {
+            signal?.throwIfAborted();
+          }
+          memory?.row(row, memoryEstimateBytes.rowReference);
+          buffered.push(row);
+          if (buffered.length > maxBufferedSubqueryRows) {
+            await binding.bind(signal);
+            yield* buffered;
+            buffered = [];
+            release();
+          }
+        }
+        await binding.bind(signal, buffered);
+        yield* buffered;
+      } finally {
+        release();
+      }
     },
   });
 }

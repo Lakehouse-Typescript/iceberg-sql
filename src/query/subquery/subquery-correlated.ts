@@ -153,7 +153,17 @@ function chooseRestrictedKey(
   inner: readonly ScopeColumn[],
   outerContext: ExpressionContext,
 ): RestrictedKey | undefined {
-  if (statement.from?.length !== 1 || statement.from[0]?.type !== 'table') {
+  const sources = statement.from;
+  if (
+    !sources?.length ||
+    sources.some((from) =>
+      from.type !== 'table' ||
+      (from.join && (
+        from.join.on || from.join.using || from.join.natural ||
+        !['INNER JOIN', 'CROSS JOIN'].includes(from.join.type)
+      )),
+    )
+  ) {
     return;
   }
   let selected: RestrictedKey | undefined;
@@ -201,13 +211,13 @@ function checkClauses(
       'Correlated HAVING requires equality predicates',
     );
   }
-  if (
-    statement.having &&
-    windowCalls(statement.columns.map(({ expr }) => expr)).length
-  ) {
+  if (windowCalls([
+    ...statement.columns.map(({ expr }) => expr),
+    ...(statement.orderBy?.map(({ by }) => by) ?? []),
+  ]).length) {
     throw new SqlError(
       'UNSUPPORTED_FEATURE',
-      'Correlated HAVING with window functions is unsupported',
+      'Window functions in correlated subqueries are unsupported',
     );
   }
   if (subquery.kind !== 'exists' && statement.columns.length !== 1) {

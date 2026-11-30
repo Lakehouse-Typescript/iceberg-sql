@@ -44,8 +44,9 @@ export function unnestColumns(
   from: Unnest,
   input: readonly ScopeColumn[],
   parameters: SqlRow,
+  maxStringLength?: number,
 ): ScopeColumn[] {
-  const context = { columns: input, parameters };
+  const context = { columns: input, parameters, maxStringLength };
   const type = expressionType(from.value, context);
   if (type !== 'list' && type !== 'map' && type !== 'unknown') {
     throw invalidArgument('UNNEST requires a list or map');
@@ -69,6 +70,7 @@ export function unnestRelation(
   from: Unnest,
   input: Relation,
   parameters: SqlRow,
+  maxStringLength?: number,
 ): Relation {
   const join = from.join?.type;
   if (
@@ -82,14 +84,19 @@ export function unnestRelation(
       'UNNEST supports CROSS JOIN, INNER JOIN and LEFT JOIN ON',
     );
   }
-  const appended = unnestColumns(from, input.columns, parameters);
+  const appended = unnestColumns(
+    from, input.columns, parameters, maxStringLength,
+  );
   const columns = [...input.columns, ...appended];
   const evaluate = compileExpression(from.value, {
     columns: input.columns,
     parameters,
+    maxStringLength,
   });
   const test =
-    from.join?.on && compileExpression(from.join.on, { columns, parameters });
+    from.join?.on && compileExpression(from.join.on, {
+      columns, parameters, maxStringLength,
+    });
   const nulls = appended.map(() => null);
   const mapWidth = from.ordinality ? 3 : 2;
   return profiled({

@@ -324,9 +324,13 @@ function likeEvaluator<Input>(
   const ignoreCase = op.endsWith('ILIKE');
   const negate = op.startsWith('NOT');
   const escape = expression.escape ?? '\\';
+  const normalizedPattern = (pattern: string) =>
+    ignoreCase ? pattern.toLowerCase() : pattern;
+  const normalizedValue = (value: string) =>
+    ignoreCase ? value.toLowerCase() : value;
   const constant =
     expression.right.type === 'string'
-      ? constantLike(expression.right.value, escape, ignoreCase)
+      ? constantLike(normalizedPattern(expression.right.value), escape, false)
       : undefined;
   if (constant) {
     return (row) => {
@@ -337,7 +341,7 @@ function likeEvaluator<Input>(
       if (typeof value !== 'string') {
         throw invalidArgument('LIKE expects string operands');
       }
-      return constant(value) !== negate;
+      return constant(normalizedValue(value)) !== negate;
     };
   }
   return (row) => {
@@ -349,7 +353,8 @@ function likeEvaluator<Input>(
     if (typeof value !== 'string' || typeof pattern !== 'string') {
       throw invalidArgument('LIKE expects string operands');
     }
-    return likePattern(pattern, escape, ignoreCase).test(value) !== negate;
+    return likePattern(normalizedPattern(pattern), escape, false)
+      .test(normalizedValue(value)) !== negate;
   };
 }
 

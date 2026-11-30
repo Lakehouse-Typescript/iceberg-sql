@@ -17,6 +17,7 @@ export function countLeftJoin(
   [leftKey, rightKey]: [number, number],
   conditions: readonly Expr[],
   parameters: SqlRow,
+  maxStringLength?: number,
 ): Relation['leftJoinCounts'] {
   const worker = groupedCountWorker;
   const run = right.runColumnPartitions?.bind(right);
@@ -55,6 +56,7 @@ export function countLeftJoin(
         value: column - left.columns.length,
         conditions,
         parameters,
+        maxStringLength,
       };
       const parts = await run<GroupedCounts | undefined>(
         worker,

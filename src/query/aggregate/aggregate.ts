@@ -120,6 +120,8 @@ function shareArithmetic(
 export function prepareFrameAggregate(
   call: ExprCall,
   context: ExpressionContext,
+  prefix = false,
+  prefixRange = false,
 ) {
   if (call.distinct) {
     throw new SqlError(
@@ -134,6 +136,54 @@ export function prepareFrameAggregate(
     signal?: AbortSignal,
     memory?: MemoryReservation,
   ) => {
+    if (prefix) {
+      if (!prefixRange) {
+        const state = spec.create();
+        let cursor = 0;
+        let value = spec.finish(state);
+        return (_start: number, end: number) => {
+          while (cursor < end) {
+            signal?.throwIfAborted();
+            spec.add(
+              state,
+              requireValue(rows[cursor], 'Missing window input row'),
+              memory,
+            );
+            cursor++;
+            value = spec.finish(state);
+          }
+          return value;
+        };
+      }
+      const values: SqlValue[] = new Array(rows.length);
+      const state = spec.create();
+      memory?.adjust(rows.length * memoryEstimateBytes.valueSlot);
+      for (let index = 0; index < rows.length; index++) {
+        signal?.throwIfAborted();
+        spec.add(
+          state,
+          requireValue(rows[index], 'Missing window input row'),
+          memory,
+        );
+        values[index] = spec.finish(state);
+      }
+      const emptyValue = spec.finish(spec.create());
+      return (start: number, end: number) => {
+        const right = end === 0
+          ? emptyValue
+          : requireValue(values[end - 1], 'Missing prefix aggregate value');
+        const left = start === 0
+          ? emptyValue
+          : requireValue(values[start - 1], 'Missing prefix aggregate value');
+        if (typeof right !== 'bigint' || typeof left !== 'bigint') {
+          throw new SqlError(
+            'INTERNAL_ERROR',
+            'COUNT window prefix must return an integer',
+          );
+        }
+        return right - left;
+      };
+    }
     let width = 1;
     while (width < rows.length) {
       width *= 2;
