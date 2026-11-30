@@ -76,12 +76,23 @@ export function allRowsPredicate(
 
 interface PredicateBinding {
   readonly parameters: SqlRow;
+  readonly checkConstraint: boolean;
   resolve(reference: ExprRef): ScopeColumn | undefined;
   known(value: boolean): Translation | undefined;
 }
 
 function exact(predicate: ScanPredicate): Translation {
   return { predicate, exact: true };
+}
+
+function passNull(
+  predicate: ScanPredicate,
+  column: readonly string[],
+): ScanPredicate {
+  return {
+    op: 'or',
+    predicates: [predicate, { op: 'is-null', column }],
+  };
 }
 
 function translateTest(
@@ -166,6 +177,21 @@ function translateList(
     }
     values.push(bound);
   }
+  if (binding.checkConstraint && hasNull) {
+    if (!excluded || !values.length) {
+      return binding.known(true);
+    }
+    const inequalities = values.map(
+      (value): ScanPredicate => ({ op: 'neq', column, value }),
+    );
+    return exact({
+      op: 'or',
+      predicates: [
+        { op: 'is-null', column },
+        { op: 'and', predicates: inequalities },
+      ],
+    });
+  }
   if (excluded && hasNull) {
     return binding.known(false);
   }
@@ -173,15 +199,21 @@ function translateList(
     return binding.known(excluded);
   }
   if (!excluded) {
-    return exact({ op: 'in', column, values });
+    const predicate: ScanPredicate = { op: 'in', column, values };
+    return exact(
+      binding.checkConstraint ? passNull(predicate, column) : predicate,
+    );
   }
   const inequalities = values.map(
     (value): ScanPredicate => ({ op: 'neq', column, value }),
   );
-  return exact({
-    op: 'and',
-    predicates: [{ op: 'not-null', column }, ...inequalities],
-  });
+  const predicate: ScanPredicate = binding.checkConstraint
+    ? passNull({ op: 'and', predicates: inequalities }, column)
+    : {
+        op: 'and',
+        predicates: [{ op: 'not-null', column }, ...inequalities],
+      };
+  return exact(predicate);
 }
 
 function losesPrecision(
@@ -233,7 +265,7 @@ function translateComparison(
   if (value === null) {
     return nullSafe
       ? exact({ op: op === 'eq' ? 'is-null' : 'not-null', column })
-      : binding.known(false);
+      : binding.known(binding.checkConstraint);
   }
   const bound = comparable(scope, value, op);
   if (bound === undefined) {
@@ -241,7 +273,14 @@ function translateComparison(
   }
   const comparison: ScanPredicate = { op, column, value: bound };
   if (op !== 'neq') {
-    return exact(comparison);
+    return exact(
+      binding.checkConstraint && !nullSafe
+        ? passNull(comparison, column)
+        : comparison,
+    );
+  }
+  if (binding.checkConstraint && !nullSafe) {
+    return exact(passNull(comparison, column));
   }
   return exact({
     op: nullSafe ? 'or' : 'and',
@@ -258,12 +297,21 @@ function translateNode(
     case 'boolean':
       return binding.known(node.value !== negate);
     case 'null':
-      return binding.known(false);
+      return binding.known(binding.checkConstraint);
     case 'ref': {
       const column = binding.resolve(node);
-      return column?.type === 'boolean'
-        ? exact({ op: 'eq', column: [column.name], value: !negate })
-        : undefined;
+      if (column?.type !== 'boolean') {
+        return;
+      }
+      const reference = [column.name];
+      const comparison: ScanPredicate = {
+        op: 'eq', column: reference, value: !negate,
+      };
+      return exact(
+        binding.checkConstraint
+          ? passNull(comparison, reference)
+          : comparison,
+      );
     }
     case 'unary':
       if (node.op === 'NOT') {
@@ -322,6 +370,7 @@ export function translatePredicate(
   expression: Expr | undefined,
   columns: readonly ScopeColumn[],
   parameters: SqlRow,
+  context: 'where' | 'check' = 'where',
 ): Translation | undefined {
   if (!expression) {
     return;
@@ -331,6 +380,7 @@ export function translatePredicate(
       expression,
       {
         parameters,
+        checkConstraint: context === 'check',
         resolve: (reference) => columns[findColumnIndex(columns, reference)],
         known(value) {
           const predicate = constant(columns, value);

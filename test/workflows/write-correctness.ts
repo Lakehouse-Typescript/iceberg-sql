@@ -689,9 +689,14 @@ export const writeCorrectness: Workflow[] = [
           'ALTER TABLE guarded ADD CONSTRAINT allowed_labels ' +
             "CHECK (label IN ('ok', 'ready'))",
         );
-        await sql.execute("INSERT INTO guarded VALUES (2, 'ready')");
+        await sql.execute(
+          'ALTER TABLE guarded ADD CONSTRAINT nonbad_label ' +
+            "CHECK (label <> 'bad')",
+        );
+        await sql.execute('INSERT INTO guarded VALUES (2, NULL)');
+        await sql.execute("INSERT INTO guarded VALUES (3, 'ready')");
         await assert.rejects(
-          sql.execute("INSERT INTO guarded VALUES (3, 'unknown')"),
+          sql.execute("INSERT INTO guarded VALUES (4, 'unknown')"),
           /Constraint allowed_labels would be violated/,
         );
         await sql.execute(
@@ -700,9 +705,13 @@ export const writeCorrectness: Workflow[] = [
         await sql.execute(
           'ALTER TABLE guarded DROP CONSTRAINT allowed_labels',
         );
-        await sql.execute("INSERT INTO guarded VALUES (3, 'unknown')");
+        await sql.execute(
+          'ALTER TABLE guarded ADD CONSTRAINT null_comparison ' +
+            'CHECK (label = NULL)',
+        );
+        await sql.execute("INSERT INTO guarded VALUES (4, 'unknown')");
         await rows(sql, 'SELECT id FROM guarded ORDER BY id', [
-          [1n], [2n], [3n],
+          [1n], [2n], [3n], [4n],
         ]);
       });
     },

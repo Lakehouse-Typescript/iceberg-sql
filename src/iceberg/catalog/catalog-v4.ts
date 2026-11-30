@@ -137,6 +137,7 @@ function constraint(
       definition.expression,
       fields.map((field) => icebergColumn(field)),
       [],
+      'check',
     );
     if (!translated?.exact) {
       throw new SqlError(
