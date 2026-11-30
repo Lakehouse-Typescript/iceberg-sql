@@ -1,6 +1,7 @@
 # API
 
-Use the [quickstart](../README.md#quickstart) to run your first query.
+Use the [quickstart](../README.md#quickstart) to run your first query. This
+guide explains queries, session settings, and Iceberg tables.
 
 On this page
 
@@ -13,48 +14,53 @@ On this page
 
 ## Run and inspect queries
 
-Use these methods with registered tables or attached catalogs.
+Use these methods with registered tables or tables found through an attached
+catalog.
 
 | To | Call |
 | --- | --- |
-| Get all rows and the output columns | `await session.query(sql, options)` |
-| Stream rows and read output columns | `await session.stream(sql, options)` |
-| Inspect the physical plan | `await session.explain(sql, options)` |
+| Return all rows and column names | `await session.query(sql, options)` |
+| Stream rows and get column names | `await session.stream(sql, options)` |
+| See the plan for running the query | `await session.explain(sql, options)` |
 
-Each row is an array. The values appear in the order of the output columns.
-`COUNT(*)` returns a JavaScript `bigint`.
+Each row is an array. Its values follow the order of the output columns.
+`COUNT(*)` returns a JavaScript `bigint` value.
 
-Give the query a `parameters` array. The first value fills `$1`, the second
-fills `$2`, and so on. Use
-`decimal('19.95')`, `date('2026-01-01')`,
+Read methods accept `ReadOptions`, which contains `parameters` and `signal`.
+`execute()` accepts `ExecuteOptions` with the same fields and an `update`
+setting for write behavior.
+
+Pass a `parameters` array with the query. The first value fills `$1`, the
+second fills `$2`, and so on. Use `decimal('19.95')`, `date('2026-01-01')`,
 `timestamp('2026-01-01T00:00:00.123456789Z')`, and
-`interval('7', 'interval day')` for typed values.
+`interval('7', 'interval day')` to create values with these SQL types.
 
-Pass an `AbortSignal` to cancel catalog reads, scans, or work before
-publication. Once a write begins publishing, the session waits for the
-adapter’s commit outcome, including an unknown commit state when the adapter
-reports one.
+Pass an `AbortSignal` to stop catalog reads, table scans, or other work before
+a write is published. If publishing has started, the session waits for the
+adapter to report the commit result. The adapter may report that the result is
+unknown.
 
 ## Register a custom table provider
 
-Implement `TableProvider` to query data from your own source.
+Implement `TableProvider` to let SQL read data from your own source.
 
 1. Put the column names and types in `columns`.
-2. Add a `scan(request)` method. For each batch, yield a `rowCount` and one
-   vector for each column in `request.columns`, in the same order. Use
-   `columnVector(values)` to turn an array of values into a vector.
-3. Include the row count even when the request asks for zero columns. Check
-   `request.signal` during the scan so it can stop when canceled.
-4. Call `session.register(name, provider)` to give the table a SQL name.
+2. Add a `scan(request)` method. Return one batch at a time. For each batch,
+   set `rowCount` to its number of rows and return one vector (a column of
+   values) for every name in `request.columns`. Keep vectors in the same order
+   as those names. Use `columnVector(values)` to make a vector from an array.
+3. Include `rowCount` even when the request asks for zero columns. Check
+   `request.signal` during the scan so it can stop if the signal is aborted.
+4. Call `session.register(name, provider)` to give the table a name for SQL.
 
-If you provide `countRows(request)`, return an exact count of visible rows
-matching the requested predicate. This method is optional. The session can
-count rows from scan batches.
+You can also provide `countRows(request)`. Return the exact number of visible
+rows that match the requested filter. This method is optional because the
+session can count rows in scan batches.
 
 ## Set session limits
 
-Pass `limits` when you create a session. Limits are inclusive and accept
-nonnegative safe integers.
+Set limits when you create a session. A limit is the maximum allowed value.
+Set it to a nonnegative safe integer.
 
 ```ts
 const session = new SqlSession({
@@ -67,62 +73,77 @@ const session = new SqlSession({
 });
 ```
 
-`maxResultRows` caps the rows collected by `query()`. Restricted sessions
-also apply this limit to streams and analyzed queries. Use `stream()` to
-consume results incrementally or SQL `LIMIT` to choose the result size.
-Full-access sessions collect the full result by default.
-The recursion limits apply per recursive CTE, including the anchor. See
+`maxResultRows` sets the largest result that `query()` collects. Restricted
+sessions apply it to streams and analyzed queries too. Use `stream()` to read
+rows gradually, or add SQL `LIMIT` to choose the number of rows. A full-access
+session collects every result row by default.
+
+Each recursive CTE's limits include its first query, called the anchor. See
 [recursive CTE compatibility](compatibility.md#sql-behavior).
 
-`maxSqlLength` limits statement length in UTF-16 code units. `maxSqlTokens`
-counts SQL tokens after comments and whitespace are skipped.
+`maxSqlLength` limits the statement length in UTF-16 code units.
+`maxSqlTokens` counts SQL tokens after comments and spaces are removed.
 
-`maxScannedRows` counts rows delivered by table providers across the entire
-statement, including repeated scans and the full size of each received batch.
-With this limit set, scans use batches so the session can account for rows
-before operators consume them. This includes queries such as `COUNT(*)`.
+`maxScannedRows` counts every row that table providers deliver for a statement.
+It counts repeated scans and every row in each batch, even if a query later
+filters those rows out. With this limit set, providers send rows in batches so
+the session can count them before the query uses them. This also applies to
+queries such as `COUNT(*)`.
 
-`maxWorkingMemoryBytes` sets an optional estimate-based budget per statement.
-Joins, sorts, windows, aggregate groups and their retained values, distinct
-and set-operation keys, subquery lookup state, recursive CTE rounds, reused
-CTE rows, and results collected by `query()` share this budget. It applies to
-`stream()`,
-`explainAnalyze()`, and the tracked read operators in SQL writes. A statement
-that needs more working memory raises `SqlLimitError` with the responsible
-`operator`. Use `EXPLAIN ANALYZE` to see `peak_working_memory_bytes` on the root
-operator when this limit is set.
+`maxWorkingMemoryBytes` sets an estimated memory budget for each statement.
+These parts of a query share that budget:
 
-With a budget set, aggregates use local row execution and operators iterate
-locally for paths that would collect worker results. Hash-based set operations
-track distinct keys and multiplicities. `UNION ALL` streams both inputs.
-Recursive CTEs share the budget across the previous and current rounds.
-Source I/O, caches, expression temporaries, and state outside the tracked
-operators have their own allocations. Concurrent statements each get a
-budget. Use `stream()` to consume output without retaining it in the session.
+- Joins and sorts.
+- Window functions, aggregate groups, and saved aggregate values.
+- Keys used by `DISTINCT` and set operations.
+- Subquery lookups.
+- Recursive CTE rounds and reused CTE rows.
+- Rows collected by `query()`.
+
+The budget also applies to `stream()`, `explainAnalyze()`, and tracked reads
+inside SQL writes.
+
+If a statement needs more memory than the budget, it raises `SqlLimitError`
+with the name of the responsible `operator` (a step in the query plan). When
+the limit is set, `EXPLAIN ANALYZE` shows `peak_working_memory_bytes` on the
+root operator.
+
+With a budget set, aggregates process rows locally. Operators that would
+collect results from workers also run locally. A set operation that uses a
+hash table counts each key in its memory use. `UNION ALL` reads both inputs as
+streams. Recursive CTE rounds share the budget for the previous and current
+round.
+
+The budget covers memory held by tracked query operators. Source reads,
+caches, temporary expression values, and other state use separate memory.
+Each concurrent statement gets its own budget. Use `stream()` to read output
+without keeping all rows in the session.
 
 ## Handle errors
 
-Use `getSqlErrorCode(error)` to handle SQL failures by their stable category.
-For example, `TABLE_NOT_FOUND`, `MISSING_PARAMETER`, and `DIVISION_BY_ZERO`
-identify lookup, binding, and evaluation failures. `SqlSyntaxError` includes
-the start (`offset`, `line`, `column`) and exclusive end (`endOffset`,
-`endLine`, `endColumn`) of the SQL error. Use `sql.slice(offset, endOffset)`
-to highlight the original text. Offsets start at zero and count UTF-16 code
-units. Lines and columns start at one. Errors at the end of the statement
-use an empty range. `SqlLimitError` has code `LIMIT_EXCEEDED` and provides
-`limitName`, `limit`, and `actual`. Streaming evaluation errors surface while
-you iterate the rows.
+Use `getSqlErrorCode(error)` to handle SQL errors by category. For example,
+`TABLE_NOT_FOUND`, `MISSING_PARAMETER`, and `DIVISION_BY_ZERO` identify errors
+in lookup, parameter binding, and query evaluation.
 
-Catalog and storage errors keep their original provider fields and causes.
-Use `getIcebergErrorCode(error)` from `iceberg-typescript` for Iceberg
-failures. Cancellation propagates the signal’s original reason.
+`SqlSyntaxError` gives the start (`offset`, `line`, `column`) and end
+(`endOffset`, `endLine`, `endColumn`) of the error. The end position points to
+the first character after the error. Use `sql.slice(offset, endOffset)` to
+highlight the text. Offsets start at zero and count UTF-16 code units. Lines
+and columns start at one. An error at the end of a statement has an empty
+range. `SqlLimitError` uses the code `LIMIT_EXCEEDED` and includes `limitName`,
+`limit`, and `actual`. A streaming query reports evaluation errors as you read
+its rows.
+
+Catalog and storage errors keep the fields and causes from the provider.
+Use `getIcebergErrorCode(error)` from `iceberg-typescript` to get the category
+of an Iceberg error. Cancellation keeps the original reason from the signal.
 
 ## Expose a restricted SQL session
 
-Set `access: 'restricted'` to let callers read the tables your app registers.
-Create a separate session for each set of access permissions. In each session,
-register providers that return only the rows and columns those callers may
-read.
+Set `access: 'restricted'` to let callers read registered tables through a
+limited SQL session. Create one session for each set of access permissions.
+In each session, register providers that return only the rows and columns
+those callers may read.
 
 ```ts
 const reports = new SqlSession({
@@ -139,14 +160,19 @@ await reports.query('SELECT id FROM orders WHERE region = $1', {
 });
 ```
 
-Restricted sessions support queries, streams, and explain plans over the
-registered view. They return `ACCESS_DENIED` for unregistered tables, writes,
-catalog attachment and discovery, automatic Iceberg metadata tables, and SQL
-snapshot or change selection. The application can register a specific snapshot
-or metadata view when that data belongs in the authorized scope.
+Restricted sessions can query, stream, and explain plans for registered
+tables. They return `ACCESS_DENIED` when a query tries to:
 
-Restricted sessions set these defaults per statement. Pass `limits` to tune
-them for the data and queries your application serves.
+- Read a table that the session has not registered.
+- Write to a table, attach a catalog, or search a catalog.
+- Read an automatic Iceberg metadata table.
+- Select a snapshot or change range in SQL.
+
+Your application can register a specific snapshot or metadata view when
+callers have permission to read it.
+
+Restricted sessions use these limits for each statement. Pass `limits` to set
+values that fit the data and queries your application serves.
 
 | Limit | Default |
 | --- | ---: |
@@ -158,24 +184,25 @@ them for the data and queries your application serves.
 | `maxRecursionLevel` | 100 levels per recursive binding |
 | `maxRecursionRows` | 1,000,000 rows per recursive binding |
 
-Use restricted mode with trusted providers and credentials scoped to the
-authorized data. Pass an abort signal to set a cooperative deadline. When
-callers require a process boundary, run the session in an OS-isolated process
-with its own credentials and CPU and physical memory limits.
+Use restricted mode with trusted providers and credentials that allow access
+to the intended data. Pass an abort signal to set a deadline that the query
+can observe. If callers need process isolation, run the session in a separate
+OS-isolated process with its own credentials, CPU limit, and physical memory
+limit.
 
 ## Work with Iceberg
 
 Register an open table with
-`session.register('orders', icebergSource(table))`. The provider uses the
-table schema and storage adapter. Pass `{ fields }` to select specific Iceberg
-fields or supply the schema for a custom scan provider. Use `explain()` to
-see which filters can help Iceberg skip files. A `COUNT(*)` query on one table
-can use Iceberg's count API, which accounts for deleted rows.
+`session.register('orders', icebergSource(table))`. This lets SQL use the
+table's schema and storage adapter. Pass `{ fields }` to select Iceberg fields
+or give a custom scan provider the schema it needs. Use `explain()` to see
+which filters can help Iceberg skip files. For a query on one table,
+`COUNT(*)` can use Iceberg's count API, which accounts for deleted rows.
 
-Use `VERSION AS OF` to choose a snapshot by ID, branch, or tag. Use
-`TIMESTAMP AS OF` to read the table at a specific time. A string that
-contains a signed 64-bit integer selects a snapshot by ID. Use a prefix such
-as `release-` in branch and tag names so SQL reads them as names.
+Use `VERSION AS OF` to select a snapshot by its ID, branch, or tag. Use
+`TIMESTAMP AS OF` to read the table as it was at a specific time. A string
+with a signed 64-bit integer selects a snapshot ID. Start branch and tag names
+with a prefix such as `release-` so SQL reads them as names.
 
 Query `orders.snapshots` to see the table's history. Query `orders.files` to
 inspect its files.
@@ -186,10 +213,10 @@ SELECT * FROM orders VERSION AS OF 'period_close';
 SELECT * FROM orders TIMESTAMP AS OF '2026-01-31T23:59:59Z';
 ```
 
-Attach a connected catalog for discovery and table creation. Use
-`icebergLocalCatalog()` for SQLite and PostgreSQL or `icebergRestCatalog()`
-for REST. `query()`, `stream()`, and `explain()` resolve catalog tables on
-demand.
+Attach a catalog to find tables by name and create tables. Use
+`icebergLocalCatalog()` with SQLite or PostgreSQL, and `icebergRestCatalog()`
+with a REST catalog. `query()`, `stream()`, and `explain()` find catalog tables
+when the query needs them.
 
 ```ts
 import { SqlSession, icebergRestCatalog } from "iceberg-sql";
@@ -205,31 +232,91 @@ await db.execute(`CREATE TABLE lake.reporting.events (
 ) USING ICEBERG PARTITIONED BY (region)`);
 ```
 
-Use `writableIcebergSource(table)` for an open writable table, or write
-through an attached catalog. `execute()` supports `INSERT`, `DELETE`,
-`UPDATE`, and `MERGE INTO`. `DELETE` and `UPDATE` accept predicates that
-translate exactly to Iceberg filters, including null-safe comparisons between
-a column and a compatible literal or parameter. Use equality keys in
-`MERGE ON` and put action conditions in `WHEN` clauses. Each merge source key
-must be unique and non-null.
+Use `writableIcebergSource(table)` to write to an open table. You can also
+write through an attached catalog. `execute()` supports `INSERT`, `DELETE`,
+`UPDATE`, and `MERGE INTO`. For `DELETE` and `UPDATE`, supported predicates
+can become Iceberg filters. These include null-safe comparisons between a
+column and a compatible literal or parameter.
 
-When a queued write was bound against an earlier schema, the session reports
-`INVALID_OPERATION`. Submit the statement again to bind against the current
-schema, after checking that its target columns still match the intended write.
+In `MERGE`, put equality keys in `ON` and action filters in `WHEN` clauses.
+Each non-null key in the source must be unique. With a compatible Iceberg
+provider, a source key with `NULL` can match `WHEN NOT MATCHED`. A target key
+with `NULL` can match `WHEN NOT MATCHED BY SOURCE`.
 
-Narrow `ExecuteResult` by its `kind`. A `write` result includes `rowsAffected`
-for an append or when the provider reports an exact count. A partition
-overwrite reports `rowsWritten`. A `ddl` result reports its command and
-whether it was applied or skipped. Applied `CREATE TABLE AS SELECT` results
-also include `rowsWritten`. A `maintenance` result reports a completed
-procedure call. The result includes `metadataLocation` when the provider
-supplies it.
+For draft v4 tables, pass `{ update: { columnFiles: true } }` in
+`ExecuteOptions` to store an `UPDATE` in a column file. Upgrade a writable
+table with this procedure call:
 
-Timestamp values preserve microsecond and nanosecond precision. Use timestamp
-literals, casts, and `EXTRACT` in SQL, and use `timestamp()` and
-`formatTimestamp()` in TypeScript. Window functions support partitioning,
-ordering, named windows, `ROWS` and `RANGE` frames, ranking, lead and lag, and
-aggregate windows.
+```sql
+CALL lake.system.upgrade_table(
+  table => 'reporting.orders', format_version => 4
+);
+```
+
+Use `FILE` columns and table `CHECK`, `UNIQUE`, and `PRIMARY KEY` constraints
+with `format-version = 4`. A write default is the value used when an insert
+omits a column. Format v3 supports literal defaults with `DEFAULT`. Format v4
+also supports `DEFAULT CURRENT_TIMESTAMP`. Use
+`ALTER TABLE ... ALTER COLUMN ... SET DEFAULT` to change a default, and
+`DROP DEFAULT` to remove it.
+
+```sql
+CREATE TABLE lake.reporting.assets (
+  id BIGINT,
+  payload FILE,
+  content_type STRING,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT positive_id CHECK (id > 0),
+  CONSTRAINT primary_id PRIMARY KEY (id)
+) TBLPROPERTIES ('format-version' = '4');
+```
+
+Add, validate, or remove a constraint after table creation with `ALTER TABLE`:
+
+```sql
+ALTER TABLE lake.reporting.assets ADD CONSTRAINT allowed_types
+  CHECK (content_type IN ('text/plain', 'application/json'));
+ALTER TABLE lake.reporting.assets VALIDATE CONSTRAINT allowed_types;
+ALTER TABLE lake.reporting.assets DROP CONSTRAINT allowed_types;
+```
+
+Pass a `FILE` value from TypeScript with `file()`. Its `inline` field uses a
+`SqlBinary` value created with `binary()`.
+
+```ts
+import { binary, file } from "iceberg-sql";
+
+const payload = file({
+  uri: null,
+  offset: null,
+  size: null,
+  content_type: "text/plain",
+  checksum: null,
+  inline: binary(new TextEncoder().encode("hello")),
+});
+await db.execute(
+  "INSERT INTO lake.reporting.assets (id, payload) VALUES (1, $1)",
+  { parameters: [payload] },
+);
+```
+
+If a queued write uses an older table schema, the session reports
+`INVALID_OPERATION`. Run the statement again so it uses the current schema.
+First check that the target columns still match the intended write.
+
+Check the `kind` field in `ExecuteResult` to see the result type. A `write`
+result includes `rowsAffected` for an append or when the provider gives an
+exact count. A partition overwrite reports `rowsWritten`. A `ddl` result
+includes the command and says whether it was applied or skipped. An applied
+`CREATE TABLE AS SELECT` result also includes `rowsWritten`. A `maintenance`
+result means the procedure call completed. The result includes
+`metadataLocation` when the provider supplies it.
+
+Timestamp values keep microsecond and nanosecond precision. In SQL, use
+timestamp literals, casts, and `EXTRACT`. In TypeScript, use `timestamp()` and
+`formatTimestamp()`. Window functions support groups (`PARTITION BY`), sorting
+(`ORDER BY`), named windows, `ROWS` and `RANGE` frames, ranking, `LEAD`,
+`LAG`, and aggregate functions over a window.
 
 ### Read changes and publish results
 
@@ -246,17 +333,17 @@ SELECT day, SUM(amount) AS gross
 FROM lake.reporting.orders WHERE day = $1 GROUP BY day;
 ```
 
-`TABLE_CHANGES` reads changes from an exclusive start snapshot through an
-inclusive end snapshot. Pass snapshot IDs or tag names. The optional fourth
-argument `TRUE` pairs before and after images using the table's identifier
-fields. `TABLE_APPENDS` reads rows from append commits over the same range.
-Both functions work in joins and common table expressions.
+`TABLE_CHANGES` reads changes after the start snapshot through and including
+the end snapshot. Pass snapshot IDs or tag names. The optional fourth argument
+`TRUE` pairs each row before and after a change, using the table's identifier
+fields. `TABLE_APPENDS` reads rows added by append commits over the same range.
+Use either function in a join or common table expression.
 
-`CREATE TABLE AS SELECT` publishes the table and its rows together through a
-catalog with staged creation. Add a column definition or a cast to specify the
-result type. `INSERT OVERWRITE … PARTITIONS` refreshes the partitions
-represented by the query result in one snapshot. An empty result preserves the
-previous snapshot.
+`CREATE TABLE AS SELECT` creates the table and writes its rows together when
+the catalog supports staged creation. Add a column definition or a cast to
+set a result type. `INSERT OVERWRITE … PARTITIONS` replaces the partitions
+found in the query result and writes them in one snapshot. An empty result
+keeps the current snapshot.
 
 ### Evolve and maintain a table
 
@@ -279,9 +366,10 @@ CALL lake.system.expire_snapshots(
   table => 'reporting.orders', older_than => $1, retain_last => 5);
 ```
 
-Schema edits preserve Iceberg field IDs across renames. Use `DROP COLUMN`,
-`DROP PARTITION FIELD`, or `REPLACE PARTITION FIELD ... WITH ...` to evolve an
-existing table. Snapshot expiration updates the retained snapshot history.
+Schema edits keep Iceberg field IDs when you rename columns. Use `DROP COLUMN`,
+`DROP PARTITION FIELD`, or `REPLACE PARTITION FIELD ... WITH ...` to change an
+existing table. Snapshot expiration changes which snapshots remain in the
+table's history.
 
 ### Iceberg column types
 
@@ -291,6 +379,7 @@ existing table. Snapshot expiration updates the retained snapshot history.
 | `float`, `double` | `double` |
 | `decimal(p,s)` | `decimal` |
 | `boolean`, `string`, `date`, `time`, `variant` | Same type |
+| `file` (v4) | `file` (`SqlFile`) |
 | `uuid` | `string` |
 | `binary`, `fixed[n]` | `binary` |
 | `timestamp`, `timestamp_ns` | `timestamp` |
@@ -299,12 +388,12 @@ existing table. Snapshot expiration updates the retained snapshot history.
 
 ### Query nested columns and inspect execution
 
-Define Iceberg nested columns with `STRUCT<name: STRING>`, `ARRAY<INT>`, and
+Define nested Iceberg columns with `STRUCT<name: STRING>`, `ARRAY<INT>`, or
 `MAP<STRING, INT>`. The SQL value types `SqlStruct`, `SqlList`, and `SqlMap`
-can be passed as query parameters or returned in result rows. Read struct
-fields with dot notation, arrays with zero-based subscripts such as
-`items[0]`, and maps by key. An out-of-bounds array index raises
-`INVALID_ARRAY_INDEX`. `WITH ORDINALITY` starts counting at `1`.
+can be query parameters or result values. Read struct fields with dot
+notation, array items with zero-based indexes such as `items[0]`, and map
+values by key. An array index outside the list raises `INVALID_ARRAY_INDEX`.
+`WITH ORDINALITY` numbers rows starting at `1`.
 
 ```sql
 SELECT o.customer.name, i.item.sku, i.position
@@ -314,34 +403,35 @@ CROSS JOIN UNNEST(o.items) WITH ORDINALITY AS i(item, position);
 EXPLAIN ANALYZE SELECT id FROM orders WHERE region = $1 LIMIT 100;
 ```
 
-`UNNEST` expands lists into rows and maps into key and value columns. Use
-`LEFT JOIN UNNEST … ON …` to retain rows with empty or null collections.
-Combine compatible query results using `UNION`, `INTERSECT`, or `EXCEPT` with
-optional `ALL`.
+`UNNEST` turns list items into rows. For a map, it returns key and value
+columns. Use `LEFT JOIN UNNEST … ON …` to keep rows with an empty or null
+collection. Combine compatible query results with `UNION`, `INTERSECT`, or
+`EXCEPT`; each supports the optional `ALL` keyword.
 
-Use `TRY_CAST(value AS type)` to keep rows with malformed or out-of-range
-values. `TRY_CAST(raw_amount AS DECIMAL(12,2))` returns a decimal on success
-and `NULL` when the value cannot be converted.
+Use `TRY_CAST(value AS type)` when some input values may have the wrong format
+or fall outside the target type's range. For example,
+`TRY_CAST(raw_amount AS DECIMAL(12,2))` returns a decimal when conversion
+succeeds and `NULL` when it cannot convert the value.
 
-Use `JOIN … USING (key)` to join on shared key names, or `NATURAL JOIN` to
-match all shared columns. `SELECT *` lists the shared keys first, and
-qualified references such as `orders.id` return the key from that input.
+Use `JOIN … USING (key)` to join tables with a shared key name. Use
+`NATURAL JOIN` to join on every shared column. In `SELECT *`, shared keys come
+first. A qualified name such as `orders.id` selects the key from that table.
 
-Use `INTERVAL 7 DAYS` or `INTERVAL '1-2' YEAR TO MONTH` in calendar
-calculations, timestamp filters, and `RANGE` windows. Use `formatInterval()`
-to display returned `SqlInterval` values in SQL notation.
+Use `INTERVAL 7 DAYS` or `INTERVAL '1-2' YEAR TO MONTH` for calendar math,
+timestamp filters, and `RANGE` windows. Use `formatInterval()` to display a
+returned `SqlInterval` as SQL text.
 
 Use `COUNT_IF`, `COUNT(DISTINCT a, b)`, `COLLECT_LIST`, `COLLECT_SET`,
 `MIN_BY`, `MAX_BY`, and statistical aggregates such as `STDDEV_SAMP`, `CORR`,
-and `REGR_SLOPE` in analytical queries. An `OVER` clause applies an aggregate
-to a window frame.
+and `REGR_SLOPE` in analytical queries. Add `OVER` to calculate an aggregate
+for each window frame.
 
-Use `GROUP BY ROLLUP(region, category)` for details, regional subtotals, and a
-grand total. `GROUPING(region)` and `GROUPING_ID(region, category)` identify
-the level of each row.
+Use `GROUP BY ROLLUP(region, category)` to return detail rows, regional
+subtotals, and a grand total. `GROUPING(region)` and
+`GROUPING_ID(region, category)` show which level each row represents.
 
-Use `WITH RECURSIVE` with `UNION ALL` to traverse hierarchies stored in
-Iceberg. Each round reads the rows from the previous round.
+Use `WITH RECURSIVE` and `UNION ALL` to follow a hierarchy stored in Iceberg.
+Each round reads rows produced by the previous round.
 
 ```sql
 WITH RECURSIVE walk(node, depth) MAX RECURSION LEVEL 25 AS (
@@ -354,20 +444,21 @@ SELECT node, MIN(depth) AS distance
 FROM walk GROUP BY node ORDER BY distance, node;
 ```
 
-`EXPLAIN ANALYZE` executes the query and reports inclusive elapsed time and
-output row counts per operator. The root reports `planning_ms` for parsing,
-catalog resolution, and plan construction, `execution_ms` for running the
-query to completion, and `first_row_ms` for the time from the start of
-execution to the first output row. Empty results have a `NULL` first-row time.
+`EXPLAIN ANALYZE` runs the query and reports elapsed time and output row count
+for each operator (query-plan step). The root operator reports `planning_ms`
+for parsing, catalog lookup, and plan creation. It reports `execution_ms` for
+the full query and `first_row_ms` for the time until the first output row.
+An empty result has a `NULL` first-row time.
 
-Instrumented Iceberg scans report observed bytes, data files read, file
-pruning counts, and `storage_paths_read`, the count of distinct paths with
-observed bytes during the scan. This count includes any metadata and delete
-files observed by the scan. Cached data can reduce observed reads. Use
-`explainAnalyze()` to receive the tree as a TypeScript object with
-`planningMs`, `executionMs`, `firstRowMs`, and `storagePathsRead`.
+Iceberg scan measurements can report observed bytes, data files read, and the
+number of files skipped. `storage_paths_read` counts the distinct storage
+paths from which the scan observed bytes. This includes metadata and delete
+files. Cached data can reduce the number of reads. Use `explainAnalyze()` to
+receive the plan as a TypeScript object with `planningMs`, `executionMs`,
+`firstRowMs`, and `storagePathsRead`.
 
-Ordered queries with a finite `LIMIT` or `FETCH` use a `TopN` operator.
-Eligible predicates on individual join inputs are pushed into Iceberg scans
-for file pruning. The join planner uses row estimates from global aggregates,
-set operations, and `LIMIT` and `OFFSET` to identify small subquery inputs.
+An ordered query with a fixed `LIMIT` or `FETCH` uses a `TopN` operator to
+keep the rows needed for the result. Eligible filters on a join input are
+passed to its Iceberg scan so the scan can skip files. The join planner uses
+row estimates from global aggregates, set operations, `LIMIT`, and `OFFSET` to
+find small subquery inputs.

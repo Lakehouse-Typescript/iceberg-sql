@@ -1,13 +1,12 @@
 # Package interoperability
 
-Use Node.js 22.15.0 or later. Run these checks in your local copy of the
-repository. `test:package` builds a package archive and installs it in a
-new project with no dependencies. It checks the license, the links in the
-docs, and the public TypeScript types. It also runs the quickstart example.
-
-It also runs 20 SQL queries on a small test dataset and compares the output
-with saved DuckDB 1.4.4 results. The full [benchmark suite](benchmarks.md)
-uses DuckDB 2.0. The installed package includes the Markdown guides in `docs/`.
+Use Node.js 22.15.0 or later. Run these commands from your local copy of the
+repository. `npm run test:package` builds the package archive and installs it
+in a clean project with no dependencies. It checks the license, documentation
+links, public TypeScript types, and README quickstart. It also runs 20 SQL
+queries and compares the results with saved DuckDB 1.4.4 results. The full
+[benchmark suite](benchmarks.md) uses DuckDB 2.0. The installed package
+includes the Markdown guides in `docs/`.
 
 ```sh
 npm ci
@@ -20,14 +19,15 @@ On this page
 - [Check browser and Workers builds](#verify-browser-and-workers-builds)
 - [Check Iceberg interoperability](#verify-iceberg-interoperability)
 - [Run the Apache Iceberg Java checks](#apache-iceberg-java-reference)
+- [Download a release candidate archive](#download-a-release-candidate-archive)
 - [Verify a release](#verify-a-release-candidate-in-github-actions)
 
 ## Verify browser and Workers builds
 
-`test:runtime` runs the package checks, then bundles the installed package
-from the same temporary consumer and runs it in Chromium, Firefox, WebKit,
-and a local Cloudflare Workers runtime. Pass a tarball to check a specific
-release candidate.
+`test:runtime` first runs the package checks. It then bundles the installed
+package in the same temporary project and runs it in Chromium, Firefox,
+WebKit, and the local Cloudflare Workers runtime. Pass a tarball to check a
+specific release candidate.
 
 ```sh
 npm ci
@@ -36,17 +36,17 @@ npm run test:runtime
 npm run test:runtime -- /path/to/iceberg-sql-0.1.0-rc.1.tgz
 ```
 
-On a fresh Linux runner, add `--with-deps` to the Playwright install command
-to install the browser system libraries, as in CI.
+On a new Linux machine, add `--with-deps` to the Playwright install command.
+This installs the browser libraries used by CI.
 
 ## Verify Iceberg interoperability
 
-Use a verified `iceberg-typescript` 0.1.0-rc.1 tarball from the upstream
-release build. The interoperability command packs
-`iceberg-sql`, installs both packages in a fresh project, and checks their
-public declarations and runtime behavior through package imports. It also
-runs the README example against a temporary Iceberg table. Pass a
-second tarball to test an existing `iceberg-sql` release candidate.
+Use the verified `iceberg-typescript` 0.1.0-rc.1 package archive from its
+release build. The interoperability command packs `iceberg-sql`, installs
+both packages in a clean project, and checks their public types and runtime
+behavior through package imports. It also runs the README example against a
+temporary Iceberg table. Pass a second archive to check an existing
+`iceberg-sql` release candidate.
 
 ```sh
 npm ci
@@ -55,20 +55,26 @@ npm run test:interop -- /path/to/iceberg-typescript-0.1.0-rc.1.tgz \
   /path/to/iceberg-sql-0.1.0-rc.1.tgz
 ```
 
-The suite exchanges tables between the SQL and TypeScript APIs across Iceberg
-v1, v2, and v3. Local fixtures exercise field-ID preservation after schema
-evolution, joins between current and historical snapshots, exact values, and
-native equality deletes in v2 and v3. Catalog fixtures exercise atomic CTAS,
-partition specs, `INSERT … SELECT`, `MERGE`, and native appends that become
-visible to SQL. Both fixtures exercise recursive CTEs over Iceberg scans. The
-REST conflict case commits a concurrent native update while SQL is publishing
-a `MERGE` and checks the resulting snapshot history.
+The suite checks that the SQL and TypeScript APIs can exchange Iceberg v1, v2,
+and v3 tables. It covers these cases:
 
-Local tables and SQLite run with temporary directories created by the test.
-For the complete matrix, point the suite at dedicated PostgreSQL and Iceberg
-REST fixtures that allow table and namespace creation. The REST catalog can
-use a warehouse on the same filesystem as the test process. Set
-`ICEBERG_REST_TEST_TOKEN` for a fixture that uses bearer authentication.
+- Local tests preserve column IDs after schema changes, join current and older
+  snapshots, compare exact SQL and TypeScript results, and read v2 and v3
+  equality deletes.
+- Catalog tests cover table partitions, `CREATE TABLE AS SELECT` (CTAS),
+  `INSERT … SELECT`, `MERGE`, and appends through the Iceberg API that SQL can
+  read. CTAS saves the table and its rows in one commit.
+- Both local and catalog tests run recursive queries over Iceberg tables.
+- A REST test writes a row through the Iceberg API while SQL saves a `MERGE`,
+  then checks snapshot history.
+- A local draft v4 test checks the public `SqlFile` type, v4 reads, and
+  column-file updates.
+
+The tests create local tables and SQLite data in temporary directories. To
+run every catalog check, provide PostgreSQL and Iceberg REST test services
+that allow table and namespace creation. The REST catalog can use a warehouse
+on the same filesystem as the test process. If the REST service uses bearer
+authentication, set `ICEBERG_REST_TEST_TOKEN`.
 
 ```sh
 export ICEBERG_POSTGRES_TEST_URL=postgresql://localhost:5432/iceberg_test
@@ -77,49 +83,65 @@ export ICEBERG_INTEROP_REQUIRE_CATALOGS=1
 npm run test:interop -- /path/to/iceberg-typescript-0.1.0-rc.1.tgz
 ```
 
-For a release candidate, set `ICEBERG_INTEROP_REQUIRE_CATALOGS=1` to require
-both service fixtures. For local development, provide either URL to run that
-catalog alongside the local and SQLite tests.
+In CI, set `ICEBERG_INTEROP_REQUIRE_CATALOGS=1` to require both test
+services. For local work, provide either service URL to run its checks with
+the local and SQLite checks.
 
 ## Apache Iceberg Java reference
 
-With JDK 21 and Maven, run the reference checks with the Java REST fixture and
-its temporary local warehouse. Java seeds partitioned tables with both Avro
-and Parquet files, then inspects the snapshots published by SQL `MERGE`.
-A concurrent Java overwrite exercises the REST commit conflict and verifies
-the final history independently from the two TypeScript packages.
+With JDK 21 and Maven, run the reference checks using the Java REST test
+catalog and its temporary warehouse. Java creates partitioned tables with
+Avro and Parquet files, then reads snapshots created by SQL `MERGE`. It also
+overwrites a table during a REST commit and checks the final history
+independently of the TypeScript packages.
 
 ```sh
 npm run test:interop:reference -- /path/to/iceberg-typescript-0.1.0-rc.1.tgz
 ```
 
-The reference command includes the package exchange tests.
-Set `ICEBERG_POSTGRES_TEST_URL` and `ICEBERG_INTEROP_REQUIRE_CATALOGS=1` to run
-the complete matrix. Pass a second tarball to verify an existing SQL candidate.
-Set `ICEBERG_INTEROP_JAVA_TIMEOUT_MS` to adjust the 60-second timeout for each
-Java exchange command.
+The reference command also runs the package exchange checks. Set
+`ICEBERG_POSTGRES_TEST_URL` and `ICEBERG_INTEROP_REQUIRE_CATALOGS=1` to run
+both catalog services. Pass a second archive to check an existing SQL
+candidate. Set `ICEBERG_INTEROP_JAVA_TIMEOUT_MS` to change the 60-second limit
+for each Java exchange command.
+
+## Download a release candidate archive
+
+Open the [CI workflow runs](
+https://github.com/Lakehouse-Typescript/iceberg-sql/actions/workflows/ci.yml
+) and choose a successful run that built the release candidate. Under
+**Artifacts**, download and extract `iceberg-sql-candidate`. It contains the
+package archive and the `SHA256SUMS` file.
+
+```sh
+sha256sum --check SHA256SUMS
+npm install /path/to/iceberg-sql-0.1.0-rc.1.tgz
+```
 
 ## Verify a release candidate in GitHub Actions
 
-Set the repository variables `ICEBERG_TYPESCRIPT_TARBALL_URL` to the upstream
-release tarball's HTTPS URL and `ICEBERG_TYPESCRIPT_TARBALL_SHA256` to its
-SHA-256 digest. CI verifies the upstream archive before installing it.
-Pull requests and pushes run **Local Iceberg workflows** when both variables
-are configured. Standalone package and runtime checks also run on forks.
+Set the repository variable `ICEBERG_TYPESCRIPT_TARBALL_URL` to the HTTPS URL
+of the upstream package archive. Set `ICEBERG_TYPESCRIPT_TARBALL_SHA256` to
+its SHA-256 digest. CI checks the archive before installing it. Pull requests
+and pushes run **Local Iceberg workflows** when both variables are set.
+Standalone package and runtime checks also run on forks.
 
-In the CI workflow, select **Run workflow** and enable **release_candidate**.
-A matching `v<version>` tag also requires this release job. Normal branch and
-pull request runs with the upstream variables include the interoperability
-matrix.
-The job starts a digest-pinned PostgreSQL image and the Java REST catalog,
-checks the SQL tarball in a fresh consumer, and runs the complete package
-matrix, including Chromium and Workers snapshot reads, against that tarball.
-The **iceberg-sql-candidate** artifact contains the verified tarball and
-`SHA256SUMS` for review or distribution. Its
-`UPSTREAM-SHA256SUMS` records the verified Iceberg TypeScript input.
+In the CI workflow, choose **Run workflow** and enable
+**release_candidate**. A matching `v<version>` tag also starts this release
+job. Branch and pull request runs include interoperability checks when the
+upstream variables are set.
 
-To publish the verified archive as a public release candidate, download and
-extract the artifact, then use the `next` distribution tag explicitly.
+The job starts PostgreSQL from a container image pinned by its SHA-256 digest
+and starts the Java REST catalog. It installs and checks the SQL package in a
+clean project, then runs
+the complete package checks, including Chromium and Workers snapshot reads.
+The **iceberg-sql-candidate** artifact
+contains the verified package archive and `SHA256SUMS`. Its
+`UPSTREAM-SHA256SUMS` file records the hash of the Iceberg TypeScript package
+used for the checks.
+
+To publish the checked archive as a public release candidate, download and
+extract the artifact. Use the `next` distribution tag in the publish command.
 
 ```sh
 sha256sum --check SHA256SUMS

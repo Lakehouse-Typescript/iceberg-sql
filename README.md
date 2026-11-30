@@ -14,8 +14,8 @@ path to the downloaded file.
 npm install /path/to/iceberg-sql-0.1.0-rc.1.tgz
 ```
 
-Save the code below as `example.mjs`. The query uses `2` in place of `$1`. It
-counts the events with ID 2 or higher, one count per category.
+Save the code below as `example.mjs`. The query passes `2` as the value for
+`$1`. It counts events with ID 2 or higher in each category.
 
 ```js
 import { SqlSession, memoryTable } from 'iceberg-sql';
@@ -48,8 +48,8 @@ const result = await session.query(
 console.log(result.rows);
 ```
 
-Run `node example.mjs`. The output shows one event in each category. The
-`n` in `1n` means the count is a JavaScript `bigint`.
+Run `node example.mjs`. The output shows one event in each category. The `n`
+in `1n` marks the count as a JavaScript `bigint` value.
 
 ```text
 [ [ 'purchase', 1n ], [ 'view', 1n ] ]
@@ -57,7 +57,7 @@ Run `node example.mjs`. The output shows one event in each category. The
 
 ## Connect an Iceberg table
 
-Install the compatible Iceberg TypeScript package alongside Iceberg SQL.
+Install a compatible version of Iceberg TypeScript with Iceberg SQL.
 
 ```sh
 npm install /path/to/iceberg-sql-0.1.0-rc.1.tgz \
@@ -84,7 +84,7 @@ query older snapshots, or write to a table.
 ## Documentation
 
 - Run queries, stream results, and set session limits. [API guide](docs/api.md)
-- Port SQL and check supported runtimes and catalogs.
+- Adapt SQL queries and check supported runtimes and catalogs.
   [Compatibility](docs/compatibility.md)
 - Run examples for analytics, snapshots, and writes.
   [Iceberg workflows](docs/iceberg-workflows.md)
@@ -93,22 +93,28 @@ query older snapshots, or write to a table.
 
 ## Development
 
-In a local copy of the repository, run `npm ci` and `npm test`. To build a
-release archive, run `npm pack`. Run `npm run lint` and
-`npm run lint:types` for the checks used in CI. For browser workloads, TPC-H,
-and TPC-DS, see the [benchmark guide](docs/benchmarks.md).
+In a local repository copy, run `npm ci` and `npm test`. Run `npm pack` to
+build a release archive. Run `npm run lint` and `npm run lint:types` for the
+checks used in CI. See the [benchmark guide](docs/benchmarks.md) for browser,
+retail operations, TPC-H, and TPC-DS workloads.
 
 - `src/session/` runs statements and manages registered tables.
-- `src/query/` contains SELECT, joins, aggregates, window functions, and
+- `src/query/` runs `SELECT`, joins, aggregates, window functions, and
   subqueries.
 - `src/parser/` turns SQL text into a syntax tree. `src/query-plan/` defines
-  how query operators pass rows and columns to each other.
-- `src/table-source/` defines how tables deliver rows. `src/iceberg/` connects
-  queries to Iceberg tables and catalogs.
+  how query steps pass rows and columns to each other.
+- `src/table-source/` reads rows from tables. `src/iceberg/` connects queries
+  to Iceberg tables and catalogs.
+- `test/unit/` groups tests by catalog, language, query, and session.
+- `test/package-runtime/`, `test/workflows/`, and `test/interoperability/`
+  hold the other test suites. Shared helpers and data live in `test/helpers/`
+  and `test/data/`.
+- `benchmarks/` groups browser, commerce, SQL, TPC-H, and TPC-DS suites.
+  Reusable tools live in `benchmarks/common/`.
 
 ## License
 
 [Apache License 2.0](LICENSE)
 
-[release]: docs/package-interop.md#verify-a-release-candidate-in-github-actions
+[release]: docs/package-interop.md#download-a-release-candidate-archive
 [iceberg-api]: docs/api.md#work-with-iceberg

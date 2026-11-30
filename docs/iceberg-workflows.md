@@ -1,9 +1,9 @@
 # Iceberg workflows
 
-Follow these examples to read and write Iceberg tables with SQL. A SQL
-session runs your queries. A table provider connects the session to the
-data. The tests create temporary tables and check SQL results against
-snapshots, Parquet files, and Iceberg metadata.
+Use these examples to read and write Iceberg tables with SQL. A SQL session
+runs the query. A table provider connects the session to the table data. The
+examples create temporary tables and check results against Iceberg snapshots,
+Parquet files, and table metadata.
 
 On this page
 
@@ -17,8 +17,9 @@ On this page
 
 ## Run the workflows
 
-From a source checkout, use Node.js 22.15.0 or later and install the verified
-`iceberg-typescript` 0.1.0-rc.1 tarball in a separate directory for the suite.
+From a source checkout, use Node.js 22.15.0 or later. Install the verified
+`iceberg-typescript` 0.1.0-rc.1 package archive in a separate directory for
+these examples.
 
 ```sh
 npm ci
@@ -32,8 +33,7 @@ export ICEBERG_TABLE_MODULE="$iceberg_table_module"
 npm run workflows
 ```
 
-To iterate against a checkout, point the runner to its compiled table entry
-point.
+To use a local checkout, point the runner to its compiled table entry point.
 
 ```sh
 npm ci
@@ -42,7 +42,7 @@ export ICEBERG_TABLE_MODULE="$iceberg_checkout/dist/entrypoints/table.js"
 npm run workflows
 ```
 
-Run one workflow by ID with the Node.js test-name filter.
+Run one workflow by its number with the Node.js test-name filter.
 
 ```sh
 node --experimental-strip-types --test --test-name-pattern='^29 ' \
@@ -82,74 +82,78 @@ if (result.kind === "write") {
 }
 ```
 
-The target schema in this example contains `region` as a string, `sales` as a
-long, and `gross` as a decimal. Use the `fields` option to project a wider
-Iceberg schema at registration.
-See [Iceberg column types](api.md#iceberg-column-types) for the SQL mappings.
-Inserts validate target columns and exact decimal precision as rows stream
-into the Iceberg writer. Use an explicit `CAST` when rounding is part of the
-intended calculation.
+The target table has a string column named `region`, a long column named
+`sales`, and a decimal column named `gross`. Use the `fields` option to select
+more columns when you register the table. See the
+[Iceberg column types](api.md#iceberg-column-types) guide for the SQL type of
+each Iceberg type.
+
+During an insert, the writer checks the target columns and rounds each decimal
+to the scale in the Iceberg schema. Add an explicit `CAST` when the query
+should round the value before the write.
 
 ## Analytics
 
-- **01 Regional dashboard**
-  Bind region, date, and status parameters against an Iceberg snapshot.
+- **01 Regional sales dashboard**
+  Filter an Iceberg snapshot by region, date, and status.
 - **02 Daily revenue report**
-  Group by date and compare exact decimal totals and 64-bit counts.
-- **03 Product leaderboard**
-  Rank paid gross sales and limit the result to the top two products.
+  Group by date and check exact decimal totals and large row counts.
+- **03 Top products by sales**
+  Rank sales from paid orders by product and return the top two.
 - **04 Net revenue**
-  Treat optional discounts as zero when calculating net amounts.
-- **05 Refund reconciliation**
-  Compute two separately filtered aggregates in a single query.
-- **06 Subscription tier reporting**
-  Join paid orders with the Iceberg customer table and group by tier.
-- **07 Customers awaiting a first purchase**
-  Use correlated `NOT EXISTS` to identify customers without an order.
-- **08 Product catalog reconciliation**
-  Flag order lines whose SKU is missing from the product table.
-- **09 Zero-sales products**
-  Retain unmatched products when filtering the order side of a left join.
-- **10 Order value cohorts**
-  Assign and group high- and standard-value sales bands.
-- **11 Active buyers**
-  Count distinct customers while excluding guest checkouts.
-- **12 Regional threshold report**
-  Bind named CTE columns and filter grouped totals with `HAVING`.
-- **13 Reporting window**
-  Use date literals, inclusive bounds, and year extraction.
-- **14 Customer search**
-  Match a Unicode name with case-insensitive SQL search.
-- **15 Support review queue**
-  Produce a stable page using a deterministic sort, limit, and offset.
+  Treat a missing discount as zero when calculating net amounts.
+- **05 Compare refund totals**
+  Calculate two totals with different filters in one query.
+- **06 Sales by subscription tier**
+  Join paid orders to customer data and group by subscription tier.
+- **07 Customers with no orders**
+  Use `NOT EXISTS` to find customers who have not placed an order.
+- **08 Find unknown products in orders**
+  Find order lines whose product code (`SKU`) is missing from the product table.
+- **09 Products with no sales**
+  Keep products with no matching orders while filtering the order data.
+- **10 Group orders by value**
+  Classify orders as high-value or standard-value and group the results.
+- **11 Count active buyers**
+  Count unique customers and exclude guest checkouts.
+- **12 Compare regions with a target**
+  Name columns in a common table expression (CTE) and filter totals with
+  `HAVING`.
+- **13 Report by year**
+  Use date values and inclusive date bounds, then group the results by year.
+- **14 Search customer names**
+  Find a Unicode name without matching letter case.
+- **15 Page through support cases**
+  Sort cases in a stable order, then choose a page with `LIMIT` and `OFFSET`.
 
 Source checkout examples are in `test/workflows/analytics.ts`.
 
 ## Snapshots, schema, and data changes
 
-- **16 Incremental ingestion reconciliation**
-  Join two pinned snapshots to find newly ingested orders.
-- **17 Period close**
-  Reproduce an earlier report through a named Iceberg tag.
-- **18 Incident reconstruction**
-  Resolve the table state as of a recorded commit time.
-- **19 Commit lineage audit**
-  Expose Iceberg snapshot metadata to SQL and verify parent links and
-  operations.
-- **20 Column rename**
-  Read historical Parquet files through the renamed Iceberg field ID.
-- **21 Optional field rollout**
-  Read old and new Parquet files together after adding a nullable field.
-- **22 Physical duplicate correction**
-  Verify an Iceberg v2 position delete against current and prior snapshots.
-- **23 Business key cleanup**
-  Apply a v2 equality delete and verify a later append for the same key remains
+- **16 Find newly loaded orders**
+  Compare two selected snapshots and find the orders added between them.
+- **17 Recreate a period-close report**
+  Use an Iceberg tag to run a report against an earlier table state.
+- **18 Read the table at a recorded time**
+  Select the table state that was current at a recorded commit time.
+- **19 Check snapshot history**
+  Read snapshot metadata and check parent snapshots and commit operations.
+- **20 Rename a column**
+  Read older Parquet files after renaming a column. Iceberg keeps the same
+  field ID for that column.
+- **21 Add an optional column**
+  Read old and new Parquet files after adding a column that can be null.
+- **22 Remove a duplicate row**
+  Use an Iceberg v2 position delete and compare the current and earlier
+  snapshots.
+- **23 Delete rows by business key**
+  Use a v2 equality delete, then check that a later row with the same key stays
   visible.
-- **24 Event suppression**
-  Apply an Iceberg v3 Puffin deletion vector and verify its metadata.
-- **25 Regional inventory refresh**
-  Replace one partition in a single snapshot while retaining other partitions
-  and the prior snapshot.
+- **24 Hide selected events**
+  Use an Iceberg v3 Puffin deletion vector and check its metadata.
+- **25 Refresh one region's inventory**
+  Replace one partition in a single snapshot. Keep the other partitions and
+  the earlier snapshot.
 
 Source checkout examples are in `test/workflows/snapshots.ts`. See
 [Iceberg scan planning and delete semantics][scan-planning].
@@ -159,97 +163,112 @@ Source checkout examples are in `test/workflows/snapshots.ts`. See
 ## Serving and publishing
 
 - **26 Stream a support lookup**
-  Request only needed columns and close the Iceberg scan when the consumer stops
-  or cancels.
+  Read only the needed columns. Close the Iceberg scan when the reader stops or
+  cancels.
 - **27 Read from an authenticated catalog**
-  Discover a table through the Iceberg REST client and run a SQL aggregation.
-- **28 Append billing entries**
-  Preserve exact 64-bit IDs, validate decimals, and round only where the SQL
-  requests it.
-- **29 Publish a revenue rollup**
-  Stream `INSERT … SELECT` into a new snapshot and preserve the snapshot for an
-  empty append.
-- **30 Recover from a failed append**
-  Verify that a later invalid row leaves the prior snapshot intact and that
-  concurrent appends commit consistently.
+  Sign in to the Iceberg REST catalog, find a table, and calculate a SQL
+  aggregate.
+- **28 Add billing entries**
+  Keep 64-bit IDs exact and write decimals at the scale set by the table schema.
+- **29 Save a revenue summary**
+  Stream `INSERT … SELECT` into a new snapshot. The current snapshot stays in
+  place when the query returns zero rows.
+- **30 Keep earlier data after an append error**
+  Check that an append validation error leaves the previous snapshot intact.
+  Also check that concurrent appends commit consistently.
 
 Source checkout examples are in `test/workflows/delivery.ts`.
 
 ## Catalog SQL, table operations, and window queries
 
-- **31 Create and maintain a catalog table**
-  Discover a SQLite-backed Iceberg namespace and table, write with `UPDATE`,
-  `DELETE`, and `MERGE`, and query the original snapshot.
-- **32 Analyze timestamped events**
-  Preserve microseconds across a write and read, then compare ranks, peer-aware
-  totals, rolling frames, and `LAG` with `IGNORE NULLS`.
+- **31 Create and update a catalog table**
+  Find a table in a SQLite-backed catalog. Change rows with `UPDATE`, `DELETE`,
+  and `MERGE`, then read the earlier snapshot.
+- **32 Analyze events with timestamps**
+  Keep microseconds when writing and reading timestamps. Compare rankings,
+  totals for tied rows, rolling totals, and `LAG` with `IGNORE NULLS`.
 - **33 Read changes between snapshots**
-  Scan appended rows and logical changes across append, delete, and compaction
+  Read added rows and other changes across append, delete, and compaction
   commits.
-- **34 Refresh individual partitions**
-  Replace the partitions represented by a query and read the previous snapshot.
-- **35 Publish a new table from a query**
-  Publish rows and table metadata together and validate input before
-  publication.
-- **36 Evolve a table in SQL**
-  Add and rename columns, evolve partition transforms, and read the historical
-  schema.
-- **37 Manage snapshot references**
-  Create a tag and branch, roll back the current snapshot, and fast-forward to
-  the branch head.
+- **34 Replace selected partitions**
+  Replace the partitions returned by a query, then read the earlier snapshot.
+- **35 Create a table from a query**
+  Use `CREATE TABLE AS SELECT` (CTAS) to save the rows and table metadata
+  together. Check the input before saving.
+- **36 Change a table schema in SQL**
+  Add or rename columns, change partition transforms, and read the older schema.
+- **37 Create and move snapshot references**
+  Create a tag and branch, roll back to an earlier snapshot, and move a branch
+  to another branch's latest snapshot.
 - **38 Maintain an Iceberg table**
-  Compact data, rewrite manifests, and expire old snapshots.
-- **39 Work with nested data**
-  Write structs, arrays, and maps, expand nested values with `UNNEST`, and copy
+  Combine data files, rewrite manifests, and remove old snapshots.
+- **39 Read and write nested data**
+  Write structs, arrays, and maps. Expand nested values with `UNNEST` and copy
   the schema with CTAS.
-- **40 Profile an Iceberg query**
-  Report operator timings, output rows, storage bytes, and file pruning.
-- **41 Publish through a REST catalog**
-  Stage a new table, publish its rows with an Iceberg commit, and verify failure
-  isolation.
-- **42 Prune files for joins**
-  Push eligible predicates into both Iceberg scans while preserving unmatched
-  outer rows.
+- **40 Measure an Iceberg query**
+  Report operator times, output rows, bytes read, and files skipped.
+- **41 Create a table through a REST catalog**
+  Stage a table, save its rows in an Iceberg commit, and check how errors are
+  handled.
+- **42 Skip files when joining tables**
+  Send eligible filters to both Iceberg scans and keep unmatched rows from an
+  outer join.
 - **43 Shift event dates and times**
-  Prune an Iceberg partition with an interval date filter and write nanosecond
-  timestamp results to a v3 table.
-- **44 Publish analytical aggregates**
-  Store exact decimal collections, filtered counts, and pairwise correlation in
-  a catalog table.
-- **45 Report subtotals and grand totals**
-  Produce multiple grouping levels in one scan and identify subtotal nulls with
-  `GROUPING_ID`.
-- **46 Traverse Iceberg edges**
-  Use a recursive CTE to follow active edges with partition pruning, then
-  publish reachable nodes and shortest distances with CTAS.
+  Use an interval date filter to skip partitions and write nanosecond
+  timestamps to a v3 table.
+- **44 Save analytical totals**
+  Store exact decimal collections, filtered counts, and pairwise correlation
+  in a catalog table.
+- **45 Calculate subtotals and a grand total**
+  Return multiple grouping levels in one scan. Use `GROUPING_ID` to find
+  subtotal rows.
+- **46 Follow links between Iceberg rows**
+  Use a recursive CTE to follow active links while skipping partitions. Create
+  a table of reachable nodes and their shortest distances with CTAS.
 
 Source checkout examples are in `test/workflows/sql-features.ts`.
 
 ## Write correctness and type round trips
 
-- **47 Match MERGE keys exactly**
-  Match exact numeric keys and verify the committed snapshot after validation.
-- **48 Resolve dotted table names**
-  Join and copy between a quoted table name containing a dot and a table in a
-  qualified namespace.
-- **49 Apply write defaults**
-  Preserve top-level and nested defaults, explicit nulls, and stored
-  mixed-case column names.
-- **50 Validate converted map keys**
-  Check key uniqueness in the target Iceberg type before publication.
-- **51 Copy typed values**
-  Round-trip binary, fixed, UUID, time, and variant values through
-  `INSERT … SELECT` and CTAS.
-- **52 Retry writes across schema changes**
-  Check stale queued writes and retry them against the updated schema.
-- **53 Promote array elements in a union**
-  Materialize the union in both input orders and verify exact decimals.
-- **54 Publish conditional timestamps and float unions**
-  Preserve nanosecond and single-precision types when materializing queries.
-- **55 Resolve mixed-case partition columns**
-  Create, add, and drop partition fields using case-insensitive SQL names.
-- **52 Rebind writes after schema changes**
-  Run a schema change alongside queued writes, then resubmit them against
-  the new schema and verify the published rows.
+- **47 Match `MERGE` keys exactly**
+  Match numeric keys without changing their values, then check the saved
+  snapshot.
+- **48 Use table names with dots**
+  Join and copy data from a quoted table name with a dot and a table in a
+  named namespace.
+- **49 Use defaults when writing rows**
+  Check top-level and nested defaults, explicit null values, and mixed-case
+  column names.
+- **50 Check converted map keys**
+  Check that map keys stay unique after conversion to the Iceberg type.
+- **51 Copy values with special types**
+  Copy binary, fixed, UUID, time, and variant values with `INSERT … SELECT`
+  and CTAS.
+- **52 Retry a write after a schema change**
+  Resubmit a queued write after a schema change so it uses the latest schema.
+- **53 Combine arrays with `UNION`**
+  Check array type promotion and exact decimal values in both input orders.
+- **54 Keep timestamp and float types when saving results**
+  Preserve nanosecond timestamps and single-precision floats in conditional
+  expressions, unions, and tables created from queries.
+- **55 Use mixed-case partition columns**
+  Create, add, and drop partition fields with case-insensitive SQL names.
+- **56 Keep decimal types with `LEAST` and `GREATEST`**
+  Create a table from these functions and check that decimal values and types
+  stay exact.
+- **57 Keep query results consistent when skipping files**
+  Check that skipping files for a filter keeps SQL results and errors the same.
+- **58 Keep string range filters in SQL order**
+  Check that Iceberg uses the same string order as SQL for a range filter.
+- **59 Write unmatched rows with null `MERGE` keys**
+  Write unmatched source and target rows with null keys in one snapshot.
+- **60 Create and update v4 tables**
+  Write `FILE` values, update column files, save a merge-on-read deletion
+  vector, and upgrade a v3 table to v4.
+- **61 Add and check v4 constraints**
+  Use `CHECK` and `UNIQUE` rules, create a primary key, then add, validate, and
+  remove a constraint in SQL.
+- **62 Use v3 and v4 write defaults**
+  Use literal defaults, add `CURRENT_TIMESTAMP`, and change a default in SQL.
 
 Source checkout examples are in `test/workflows/write-correctness.ts`.
