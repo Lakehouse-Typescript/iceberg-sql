@@ -108,6 +108,25 @@ test('applies explicit decimal precision, scale, and rounding', async () => {
   );
 });
 
+test('preserves NUMERIC precision and scale in decimal arithmetic', async () => {
+  const result = await new SqlSession().query(
+    'SELECT CAST(1.23 AS NUMERIC(5,2)) + ' +
+      'CAST(2.345 AS NUMERIC(6,3)), ' +
+      'CAST(1.23 AS NUMERIC(5,2)) * ' +
+      'CAST(2.345 AS NUMERIC(6,3)), ' +
+      'SUM(CAST(1.23 AS NUMERIC(5,2)))',
+  );
+  assert.deepEqual(
+    result.columns.map(({ icebergType }) => icebergType),
+    ['decimal(7,3)', 'decimal(12,5)', 'decimal(15,2)'],
+  );
+  assert.deepEqual(result.rows, [[
+    decimal('3.575'),
+    decimal('2.88435'),
+    decimal('1.23'),
+  ]]);
+});
+
 test('honors arithmetic and SQL predicate precedence', async () => {
   const result = await new SqlSession().query(
     'SELECT 2 + 3 * 4, (2 + 3) * 4, -2 * 3, 9 % 4 + 1, -3 * 0, -3 % 3, ' +

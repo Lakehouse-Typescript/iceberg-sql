@@ -81,7 +81,10 @@ export function inferDecimalType(
         : integralDecimalType(valueType(value));
     }
     case 'cast': {
-      if (expression.to.name !== 'decimal') {
+      if (
+        expression.to.name !== 'decimal' &&
+        expression.to.name !== 'numeric'
+      ) {
         break;
       }
       const [precision = defaultDecimalPrecision, scale = 0] =
