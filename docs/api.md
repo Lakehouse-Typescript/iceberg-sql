@@ -218,6 +218,9 @@ Attach a catalog to find tables by name and create tables. Use
 with a REST catalog. `query()`, `stream()`, and `explain()` find catalog tables
 when the query needs them.
 
+A table returned by a REST write uses its published snapshot for scans and row
+counts by default. An explicit snapshot selection on a query takes precedence.
+
 ```ts
 import { SqlSession, icebergRestCatalog } from "iceberg-sql";
 

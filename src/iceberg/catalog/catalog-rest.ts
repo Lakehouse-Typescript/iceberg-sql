@@ -194,6 +194,24 @@ type WrappedTable = CatalogTable & {
   ) => Promise<WrappedTable>;
 };
 
+function hasSelection(selection: IcebergSnapshotSelection): boolean {
+  return (
+    selection.snapshotId !== undefined ||
+    selection.ref !== undefined ||
+    selection.asOf !== undefined
+  );
+}
+
+function publishedSelection<T extends IcebergSnapshotSelection>(
+  selection: T,
+  snapshotId: number | bigint | undefined,
+): T {
+  if (snapshotId === undefined || hasSelection(selection)) {
+    return selection;
+  }
+  return Object.assign({}, selection, { snapshotId });
+}
+
 function wrapRead(
   catalog: IcebergRestCatalog,
   id: SqlTableIdentifier,
@@ -201,6 +219,11 @@ function wrapRead(
   published: PublishedTable | undefined,
 ): CatalogTable {
   let latest: CatalogTable | undefined;
+  const snapshotId = published?.metadata?.['current-snapshot-id'];
+  const hasSnapshot = snapshotId !== undefined && snapshotId !== null &&
+    snapshotId !== -1 && snapshotId !== -1n;
+  const publishedEmpty = published?.metadata !== undefined &&
+    (snapshotId === null || snapshotId === -1 || snapshotId === -1n);
   const read = async (signal?: AbortSignal): Promise<CatalogTable> =>
     published
       ? (latest ??= await catalog.loadTable(id, { signal }))
@@ -212,13 +235,27 @@ function wrapRead(
       ? published.metadataLocation
       : original.metadataLocation,
     async *scanColumns(settings) {
-      yield* (await read(settings.signal)).scanColumns(settings);
+      const selection = publishedSelection(
+        settings,
+        hasSnapshot ? snapshotId : undefined,
+      );
+      if (publishedEmpty && !hasSelection(settings)) {
+        return;
+      }
+      yield* (await read(settings.signal)).scanColumns(selection);
     },
     ...(original.countRows && {
       async countRows(settings) {
+        const selection = publishedSelection(
+          settings ?? {},
+          hasSnapshot ? snapshotId : undefined,
+        );
+        if (publishedEmpty && !hasSelection(settings ?? {})) {
+          return 0n;
+        }
         const table = await read(settings?.signal);
         const count = requireValue(table.countRows, 'Missing REST row count');
-        return count.call(table, settings);
+        return count.call(table, selection);
       },
     }),
     ...(catalog.scanMetadata && {
@@ -319,12 +356,21 @@ function wrapWrites(
   };
 }
 
-function wrapTable(
+async function wrapTable(
   catalog: IcebergRestCatalog,
   id: SqlTableIdentifier,
   original: CatalogTable,
   published?: PublishedTable,
-): WrappedTable {
+): Promise<WrappedTable> {
+  if (
+    published &&
+    (published.metadata?.['current-snapshot-id'] === undefined ||
+      currentSchema(published.metadata) === undefined)
+  ) {
+    // A partial commit response cannot pin its schema and rows together.
+    original = await catalog.loadTable(id);
+    published = undefined;
+  }
   return {
     ...wrapRead(catalog, id, original, published),
     ...wrapWrites(
