@@ -1,6 +1,23 @@
 import { SqlError } from '../shared/errors.ts';
+import {
+  maximumDecimalPrecision,
+  maximumSigned32BigInt,
+  maximumSigned64,
+  minimumSigned32BigInt,
+  minimumSigned64,
+} from './constants.ts';
 import { asDecimal, decimal, decimalAtScale } from './values-core.ts';
 import type { Decimal, SqlType, SqlValue } from './values-core.ts';
+
+const integerDecimalPrecision = 10;
+const bigintDecimalPrecision = 20;
+const singlePrecisionDecimalType: DecimalType = { precision: 14, scale: 7 };
+const doublePrecisionDecimalType: DecimalType = { precision: 30, scale: 15 };
+const decimalAddPrecisionGuard = 1;
+const decimalDivisionMinimumScale = 6;
+const averagePrecisionIncrement = 4;
+const sumPrecisionIncrement = 10;
+const averageScaleIncrement = 4;
 
 export interface DecimalType {
   readonly precision: number;
@@ -9,10 +26,10 @@ export interface DecimalType {
 
 export function integralLiteral(text: string): number | bigint | Decimal {
   const value = BigInt(text);
-  if (value >= -2147483648n && value <= 2147483647n) {
+  if (value >= minimumSigned32BigInt && value <= maximumSigned32BigInt) {
     return Number(value);
   }
-  if (value >= -9223372036854775808n && value <= 9223372036854775807n) {
+  if (value >= minimumSigned64 && value <= maximumSigned64) {
     return value;
   }
   return decimalLiteral(text);
@@ -46,10 +63,10 @@ export function decimalValueType({
 
 export function decimalLiteral(text: string): Decimal {
   const value = decimal(text);
-  if (decimalValueType(value).precision > 38) {
+  if (decimalValueType(value).precision > maximumDecimalPrecision) {
     throw new SqlError(
       'NUMERIC_OUT_OF_RANGE',
-      `Decimal literal exceeds precision 38: ${text}`,
+      `Decimal literal exceeds precision ${maximumDecimalPrecision}: ${text}`,
     );
   }
   return value;
@@ -59,14 +76,18 @@ export function integralDecimalType(
   type: SqlType,
 ): DecimalType | undefined {
   if (type === 'integer' || type === 'bigint') {
-    return { precision: type === 'integer' ? 10 : 20, scale: 0 };
+    return {
+      precision:
+        type === 'integer' ? integerDecimalPrecision : bigintDecimalPrecision,
+      scale: 0,
+    };
   }
 }
 
 export function floatingDecimalType(singlePrecision: boolean): DecimalType {
   return singlePrecision
-    ? { precision: 14, scale: 7 }
-    : { precision: 30, scale: 15 };
+    ? singlePrecisionDecimalType
+    : doublePrecisionDecimalType;
 }
 
 export function mergeDecimalTypes(
@@ -76,9 +97,12 @@ export function mergeDecimalTypes(
   const integral = Math.max(a.precision - a.scale, b.precision - b.scale);
   const scale = Math.min(
     Math.max(a.scale, b.scale),
-    Math.max(0, 38 - integral),
+    Math.max(0, maximumDecimalPrecision - integral),
   );
-  return { precision: Math.min(38, integral + scale), scale };
+  return {
+    precision: Math.min(maximumDecimalPrecision, integral + scale),
+    scale,
+  };
 }
 
 export type DecimalOperator = '+' | '-' | '*' | '/' | '%';
@@ -95,25 +119,31 @@ export function decimalArithmeticType(
   switch (op) {
     case '+':
     case '-':
-      precision = Math.max(a, b) + scale + 1;
+      precision = Math.max(a, b) + scale + decimalAddPrecisionGuard;
       break;
     case '*':
       scale = left.scale + right.scale;
       precision = left.precision + right.precision + 1;
       break;
     case '/':
-      scale = Math.max(6, left.scale + right.precision + 1);
+      scale = Math.max(
+        decimalDivisionMinimumScale,
+        left.scale + right.precision + decimalAddPrecisionGuard,
+      );
       precision = a + right.scale + scale;
       break;
     case '%':
       precision = Math.min(a, b) + scale;
       break;
   }
-  return precision <= 38
+  return precision <= maximumDecimalPrecision
     ? { precision, scale }
     : {
-        precision: 38,
-        scale: Math.max(38 - precision + scale, Math.min(6, scale)),
+        precision: maximumDecimalPrecision,
+        scale: Math.max(
+          maximumDecimalPrecision - precision + scale,
+          Math.min(decimalDivisionMinimumScale, scale),
+        ),
       };
 }
 
@@ -122,8 +152,15 @@ export function decimalAggregateType(
   input: DecimalType,
 ): DecimalType {
   return {
-    precision: Math.min(38, input.precision + (name === 'avg' ? 4 : 10)),
-    scale: Math.min(38, input.scale + (name === 'avg' ? 4 : 0)),
+    precision: Math.min(
+      maximumDecimalPrecision,
+      input.precision +
+        (name === 'avg' ? averagePrecisionIncrement : sumPrecisionIncrement),
+    ),
+    scale: Math.min(
+      maximumDecimalPrecision,
+      input.scale + (name === 'avg' ? averageScaleIncrement : 0),
+    ),
   };
 }
 
@@ -138,7 +175,10 @@ export function decimalRoundType(
   const integral = input.precision - input.scale + 1;
   const scale = Math.min(input.scale, Math.max(0, places));
   return {
-    precision: Math.min(38, Math.max(integral + scale, 1 - places)),
+    precision: Math.min(
+      maximumDecimalPrecision,
+      Math.max(integral + scale, 1 - places),
+    ),
     scale,
   };
 }

@@ -1,4 +1,8 @@
 import { compileExpression } from '../expression/expression.ts';
+import {
+  maximumSigned32, minimumSigned32, minimumSigned64, signed32Limit,
+  signed64Limit, nanosecondsPerMicrosecond,
+} from '../values/constants.ts';
 import type { ScopeColumn } from '../expression/expression.ts';
 import type { Expr } from '../parser/ast.ts';
 import {
@@ -99,8 +103,8 @@ export function comparable(
         value = castDate(value);
       }
       return isDate(value) &&
-        value.day >= -2147483648 &&
-        value.day <= 2147483647
+        value.day >= minimumSigned32 &&
+        value.day <= maximumSigned32
         ? value.day
         : undefined;
     case 'integer':
@@ -136,7 +140,7 @@ function integerBound(
     return;
   }
   const integer = BigInt(value);
-  const limit = narrow ? 1n << 31n : 1n << 63n;
+  const limit = narrow ? signed32Limit : signed64Limit;
   if (integer < -limit || integer >= limit) {
     return;
   }
@@ -178,11 +182,13 @@ function timestampBound(
   ) {
     return;
   }
-  const divisor = storageType.endsWith('_ns') ? 1n : 1_000n;
+  const divisor = storageType.endsWith('_ns')
+    ? 1n
+    : nanosecondsPerMicrosecond;
   const units = value.epochNanoseconds / divisor;
   return value.epochNanoseconds % divisor ||
-    units < -(1n << 63n) ||
-    units >= 1n << 63n
+    units < minimumSigned64 ||
+    units >= signed64Limit
     ? undefined
     : units;
 }

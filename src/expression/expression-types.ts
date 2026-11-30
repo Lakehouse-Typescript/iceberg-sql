@@ -1,22 +1,19 @@
 import { floatFieldType } from './expression-float.ts';
 import { invalidArgument, SqlError } from '../shared/errors.ts';
-import type { Expr, ExprCall } from '../parser/ast.ts';
+import type { BinaryOp, Expr, ExprCall } from '../parser/ast.ts';
 import {
   icebergColumn, icebergNestedType,
 } from '../iceberg/scan/read-values.ts';
 import type { IcebergFieldType } from '../table-source/source.ts';
-import type { SqlType, SqlValue } from '../values/values.ts';
+import type { SqlType } from '../values/values.ts';
 import {
   arithmeticType,
   comparisonCoercion,
-  exactInteger,
-  isDecimal,
   mergeTypes,
   valueType,
 } from '../values/values.ts';
 import { concatCall, scalarCall } from './scalar.ts';
 import { castType } from './expression-cast.ts';
-import { isIntervalType } from '../values/interval.ts';
 import {
   aggregateName,
   aggregateResult,
@@ -30,22 +27,7 @@ import {
 } from './expression-columns.ts';
 import type { ExpressionContext, TypeOf } from './expression-context.ts';
 import { parameter } from './expression-context.ts';
-import { isConstant } from './expression-tree.ts';
-import {
-  decimalAggregateType,
-  decimalArithmeticType,
-  decimalLiteral,
-  decimalRoundType,
-  decimalType,
-  decimalValueType,
-  floatingDecimalType,
-  integralDecimalType,
-  integralLiteral,
-  mergeDecimalTypes,
-} from '../values/decimal-type.ts';
-import type { DecimalType } from '../values/decimal-type.ts';
-
-type EvaluateConstant = (expression: Expr) => SqlValue;
+import { integralLiteral } from '../values/decimal-type.ts';
 
 export { expressionKey } from './expression-tree.ts';
 
@@ -165,14 +147,8 @@ function callType(expression: ExprCall, typeOf: TypeOf): SqlType {
   if (name === 'grouping_id') {
     return 'bigint';
   }
-  if (
-    name === 'coalesce' ||
-    name === 'nvl' ||
-    name === 'ifnull' ||
-    name === 'if'
-  ) {
-    const choices =
-      name === 'if' ? expression.args.slice(1) : expression.args;
+  const choices = conditionalArguments(expression);
+  if (choices) {
     return conditionalType(choices.map(typeOf));
   }
   const aggregate = aggregateName(name);
@@ -201,6 +177,19 @@ function callType(expression: ExprCall, typeOf: TypeOf): SqlType {
   return input;
 }
 
+export function conditionalArguments(
+  expression: ExprCall,
+): readonly Expr[] | undefined {
+  switch (expression.function.name) {
+    case 'if':
+      return expression.args.slice(1);
+    case 'coalesce':
+    case 'nvl':
+    case 'ifnull':
+      return expression.args;
+  }
+}
+
 function binaryType(
   expression: Extract<Expr, { type: 'binary' }>,
   typeOf: TypeOf,
@@ -209,79 +198,94 @@ function binaryType(
   if (op === '||') {
     return concatCall([typeOf(left), typeOf(right)]).type;
   }
-  if (op === '+' || op === '-' || op === '*' || op === '/' || op === '%') {
+  if (isArithmeticOperator(op)) {
     return arithmeticType(op, typeOf(left), typeOf(right));
   }
-  if (
-    [
-      'AND',
-      'OR',
-      '=',
-      '!=',
-      '<',
-      '<=',
-      '>',
-      '>=',
-      'IN',
-      'NOT IN',
-      'LIKE',
-      'NOT LIKE',
-      'ILIKE',
-      'NOT ILIKE',
-      'IS DISTINCT FROM',
-      'IS NOT DISTINCT FROM',
-    ].includes(op)
-  ) {
-    return 'boolean';
+  switch (op) {
+    case 'AND':
+    case 'OR':
+    case '=':
+    case '!=':
+    case '<':
+    case '<=':
+    case '>':
+    case '>=':
+    case 'IN':
+    case 'NOT IN':
+    case 'LIKE':
+    case 'NOT LIKE':
+    case 'ILIKE':
+    case 'NOT ILIKE':
+    case 'IS DISTINCT FROM':
+    case 'IS NOT DISTINCT FROM':
+      return 'boolean';
+    default:
+      return assertNever(op);
   }
-  return 'unknown';
+}
+
+export function isArithmeticOperator(
+  op: BinaryOp,
+): op is '+' | '-' | '*' | '/' | '%' {
+  switch (op) {
+    case '+':
+    case '-':
+    case '*':
+    case '/':
+    case '%':
+      return true;
+    default:
+      return false;
+  }
 }
 
 function caseType(
   expression: Extract<Expr, { type: 'case' }>,
   typeOf: TypeOf,
 ): SqlType {
-  const branches = expression.whens.map(({ value }) => typeOf(value));
+  return conditionalType(caseBranches(expression).map(typeOf));
+}
+
+export function caseBranches(
+  expression: Extract<Expr, { type: 'case' }>,
+): readonly Expr[] {
+  const branches = expression.whens.map(({ value }) => value);
   if (expression.else) {
-    branches.push(typeOf(expression.else));
+    branches.push(expression.else);
   }
-  return conditionalType(branches);
+  return branches;
 }
 
 function conditionalType(types: readonly SqlType[]): SqlType {
   return comparisonCoercion(types) ?? types.reduce(mergeTypes, 'unknown');
 }
 
-function decimalChoices(
-  expressions: readonly Expr[],
-  context: ExpressionContext,
-  evaluateConstant: EvaluateConstant,
-): DecimalType | undefined {
-  let result: DecimalType | undefined;
-  for (const expression of expressions) {
-    const type = expressionType(expression, context);
-    if (type === 'unknown') {
-      continue;
-    }
-    const next =
-      type === 'decimal'
-        ? inferDecimalType(expression, context, evaluateConstant)
-        : integralDecimalType(type);
-    if (!next) {
-      return;
-    }
-    result = result ? mergeDecimalTypes(result, next) : next;
-  }
-  return result;
-}
-
 function unaryType(
   expression: Extract<Expr, { type: 'unary' }>,
   typeOf: TypeOf,
 ): SqlType {
-  return expression.op === '+' || expression.op === '-'
-    ? typeOf(expression.operand)
-    : 'boolean';
+  switch (expression.op) {
+    case '+':
+    case '-':
+      return typeOf(expression.operand);
+    case 'NOT':
+    case 'IS NULL':
+    case 'IS NOT NULL':
+    case 'IS TRUE':
+    case 'IS NOT TRUE':
+    case 'IS FALSE':
+    case 'IS NOT FALSE':
+      return 'boolean';
+    default:
+      return assertNever(expression.op);
+  }
+}
+
+function assertNever(value: never): never {
+  throw new SqlError(
+    'INTERNAL_ERROR',
+    `Unexpected SQL expression case: ${String(value)}`,
+  );
 }
 
 function expressionTypeHint(
@@ -292,6 +296,95 @@ function expressionTypeHint(
     context.subqueries?.get(expression)?.type ??
     context.referenceTypes?.get(expression)
   );
+}
+
+type SimpleExpression = Extract<
+  Expr,
+  {
+    type:
+      | 'numeric'
+      | 'double'
+      | 'interval'
+      | 'integer'
+      | 'parameter'
+      | 'null'
+      | 'list'
+      | 'select'
+      | 'with'
+      | 'values'
+      | 'set'
+      | 'ordered'
+      | 'extract'
+      | 'boolean'
+      | 'ternary'
+      | 'string'
+      | 'substring';
+  }
+>;
+
+function isSimpleExpression(
+  expression: Expr,
+): expression is SimpleExpression {
+  switch (expression.type) {
+    case 'numeric':
+    case 'double':
+    case 'interval':
+    case 'integer':
+    case 'parameter':
+    case 'null':
+    case 'list':
+    case 'select':
+    case 'with':
+    case 'values':
+    case 'set':
+    case 'ordered':
+    case 'extract':
+    case 'boolean':
+    case 'ternary':
+    case 'string':
+    case 'substring':
+      return true;
+    default:
+      return false;
+  }
+}
+
+function simpleExpressionType(
+  expression: SimpleExpression,
+  context: ExpressionContext,
+): SqlType {
+  switch (expression.type) {
+    case 'numeric':
+      return 'decimal';
+    case 'double':
+      return 'double';
+    case 'interval':
+      return expression.intervalType;
+    case 'integer':
+      return expression.bigint
+        ? 'bigint'
+        : valueType(integralLiteral(expression.value));
+    case 'parameter':
+      return valueType(parameter(expression.name, context.parameters));
+    case 'null':
+    case 'list':
+    case 'select':
+    case 'with':
+    case 'values':
+    case 'set':
+    case 'ordered':
+      return 'unknown';
+    case 'extract':
+      return expression.field.name === 'second' ? 'decimal' : 'integer';
+    case 'boolean':
+    case 'ternary':
+      return 'boolean';
+    case 'string':
+    case 'substring':
+      return 'string';
+    default:
+      return assertNever(expression);
+  }
 }
 
 export function requireBooleanType(
@@ -314,6 +407,9 @@ export function expressionType(
   if (resolved) {
     return resolved;
   }
+  if (isSimpleExpression(expression)) {
+    return simpleExpressionType(expression, context);
+  }
   const typeOf = (child: Expr) => expressionType(child, context);
   switch (expression.type) {
     case 'ref':
@@ -327,26 +423,6 @@ export function expressionType(
     case 'subscript':
     case 'field':
       return complexFieldType(expression, context);
-    case 'numeric':
-      return 'decimal';
-    case 'double':
-      return 'double';
-    case 'interval':
-      return expression.intervalType;
-    case 'integer':
-      return expression.bigint
-        ? 'bigint'
-        : valueType(integralLiteral(expression.value));
-    case 'parameter':
-      return valueType(parameter(expression.name, context.parameters));
-    case 'extract':
-      return expression.field.name === 'second' ? 'decimal' : 'integer';
-    case 'boolean':
-    case 'ternary':
-      return 'boolean';
-    case 'string':
-    case 'substring':
-      return 'string';
     case 'case':
       return caseType(expression, typeOf);
     case 'cast':
@@ -358,152 +434,6 @@ export function expressionType(
     case 'unary':
       return unaryType(expression, typeOf);
     default:
-      return 'unknown';
+      return assertNever(expression);
   }
-}
-
-function isDecimalOperator(op: string): op is '+' | '-' | '*' | '/' | '%' {
-  return ['+', '-', '*', '/', '%'].includes(op);
-}
-
-export function inferDecimalType(
-  expression: Expr,
-  context: ExpressionContext,
-  evaluateConstant: EvaluateConstant,
-): DecimalType | undefined {
-  switch (expression.type) {
-    case 'integer':
-    case 'numeric':
-      return 'bigint' in expression
-        ? integralDecimalType('bigint')
-        : decimalValueType(decimalLiteral(expression.value));
-    case 'parameter': {
-      const value = parameter(expression.name, context.parameters);
-      return isDecimal(value)
-        ? decimalValueType(value)
-        : integralDecimalType(valueType(value));
-    }
-    case 'cast': {
-      if (castType(expression.to.name) !== 'decimal') {
-        break;
-      }
-      const [precision = 10, scale = 0] = expression.to.modifiers ?? [];
-      return { precision, scale };
-    }
-    case 'binary': {
-      const { op } = expression;
-      if (
-        isDecimalOperator(op) &&
-        expressionType(expression, context) === 'decimal'
-      ) {
-        const left = inferDecimalType(
-          expression.left, context, evaluateConstant,
-        );
-        const right = inferDecimalType(
-          expression.right, context, evaluateConstant,
-        );
-        return left && right
-          ? decimalArithmeticType(op, left, right)
-          : undefined;
-      }
-      break;
-    }
-    case 'unary':
-      if (expression.op === '+' || expression.op === '-') {
-        return inferDecimalType(expression.operand, context, evaluateConstant);
-      }
-      break;
-    case 'call':
-      return decimalCallType(expression, context, evaluateConstant);
-    case 'case': {
-      const choices = expression.whens.map(({ value }) => value);
-      if (expression.else) {
-        choices.push(expression.else);
-      }
-      return decimalChoices(choices, context, evaluateConstant);
-    }
-    case 'extract':
-      if (expression.field.name === 'second') {
-        const interval = isIntervalType(
-          expressionType(expression.from, context),
-        );
-        return { precision: 38, scale: interval ? 6 : 9 };
-      }
-      break;
-  }
-  return defaultDecimalType(expression, context);
-}
-
-function decimalCallType(
-  expression: ExprCall,
-  context: ExpressionContext,
-  evaluateConstant: EvaluateConstant,
-): DecimalType | undefined {
-  const label = expression.function.name;
-  const name = aggregateName(label);
-  const argument = expression.args[0];
-  if (
-    ['coalesce', 'nvl', 'ifnull', 'greatest', 'least', 'if'].includes(label)
-  ) {
-    return decimalChoices(
-      label === 'if' ? expression.args.slice(1) : expression.args,
-      context,
-      evaluateConstant,
-    );
-  }
-  if (argument && label === 'abs') {
-    return inferDecimalType(argument, context, evaluateConstant);
-  }
-  if (argument && ['round', 'floor', 'ceil', 'ceiling'].includes(label)) {
-    const scale = expression.args[1];
-    const type = expressionType(argument, context);
-    let input = inferDecimalType(argument, context, evaluateConstant);
-    if (scale && label !== 'round' && type !== 'decimal') {
-      input = type === 'double'
-        ? floatingDecimalType(
-            expressionFieldType(argument, context) === 'float',
-          )
-        : integralDecimalType(type) ?? { precision: 38, scale: 18 };
-    }
-    if (!input) {
-      return;
-    }
-    if (!scale) {
-      return label !== 'round' && input.scale === 0
-        ? input : decimalRoundType(input, 0);
-    }
-    if (!isConstant(scale, context)) {
-      throw invalidArgument(`${label.toUpperCase()} scale must be constant`);
-    }
-    const value = evaluateConstant(scale);
-    return decimalRoundType(
-      input,
-      value === null ? 0 : Number(exactInteger(value)),
-    );
-  }
-  if (name && argument) {
-    if (inputValueAggregate(name)) {
-      return inferDecimalType(argument, context, evaluateConstant);
-    }
-    if (
-      (name === 'sum' || name === 'avg') &&
-      expressionType(argument, context) === 'decimal'
-    ) {
-      const input = inferDecimalType(argument, context, evaluateConstant);
-      return input && decimalAggregateType(name, input);
-    }
-  }
-  return defaultDecimalType(expression, context);
-}
-
-function defaultDecimalType(
-  expression: Expr,
-  context: ExpressionContext,
-): DecimalType | undefined {
-  const type = expressionType(expression, context);
-  if (type === 'decimal' && !context.referenceTypes?.has(expression)) {
-    const field = expressionFieldType(expression, context);
-    return typeof field === 'string' ? decimalType(field) : undefined;
-  }
-  return integralDecimalType(type);
 }

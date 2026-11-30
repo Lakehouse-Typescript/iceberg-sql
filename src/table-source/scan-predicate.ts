@@ -363,7 +363,9 @@ export function explainPredicate(predicate: ScanPredicate): string {
     return `${column} IS NOT NULL`;
   }
   const display = (value: Literal) =>
-    typeof value === 'string' ? JSON.stringify(value) : String(value);
+    typeof value === 'string'
+      ? '"' + value.replaceAll('"', '""') + '"'
+      : String(value);
   if (predicate.op === 'in') {
     return `${column} IN (${predicate.values.map(display).join(', ')})`;
   }

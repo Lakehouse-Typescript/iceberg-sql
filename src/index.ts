@@ -1,9 +1,11 @@
 export { SqlSession } from './session/session.ts';
 export type {
   ExecuteResult,
+  ExecuteOptions,
   QueryOptions,
   QueryResult,
   QueryStream,
+  ReadOptions,
 } from './session/session.ts';
 export type { PlanStep } from './query-plan/plan.ts';
 export type { AnalyzedPlanStep } from './runtime/profile.ts';
@@ -52,6 +54,8 @@ export type {
   IcebergRestCatalog,
   SqlCatalog,
   SqlOperationOptions,
+  SqlConstraintEdit,
+  SqlConstraintInput,
   SqlTableDefinition,
   SqlTableIdentifier,
 } from './iceberg/catalog/catalog.ts';
@@ -76,11 +80,12 @@ export type { SqlErrorCode } from './shared/errors.ts';
 export { SqlLimitError } from './runtime/limits.ts';
 export type { SqlLimits, SqlSessionOptions } from './runtime/limits.ts';
 export {
-  binary, date, decimal, formatDate, formatDecimal, time,
+  binary, date, decimal, file, formatDate, formatDecimal, time,
 } from './values/values.ts';
 export type {
   Decimal,
   SqlBinary,
+  SqlFile,
   SqlDate,
   SqlTime,
   SqlVariant,

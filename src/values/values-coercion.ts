@@ -53,7 +53,10 @@ function comparisonType(
   left: SqlType,
   right: SqlType,
 ): SqlType | undefined {
-  if (left === 'variant' || right === 'variant') {
+  if (
+    left === 'variant' || right === 'variant' ||
+    left === 'file' || right === 'file'
+  ) {
     return;
   }
   const common = commonType(left, right);

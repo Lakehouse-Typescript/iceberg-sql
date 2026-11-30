@@ -3,13 +3,13 @@ export function identifierKey(name: string): string {
 }
 
 export function sameIdentifier(
-  a: string | undefined,
-  b: string | undefined,
+  leftName: string | undefined,
+  rightName: string | undefined,
 ): boolean {
   return (
-    a === b ||
-    (a !== undefined &&
-      b !== undefined &&
-      identifierKey(a) === identifierKey(b))
+    leftName === rightName ||
+    (leftName !== undefined &&
+      rightName !== undefined &&
+      identifierKey(leftName) === identifierKey(rightName))
   );
 }

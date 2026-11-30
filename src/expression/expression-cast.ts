@@ -1,4 +1,8 @@
 import { invalidArgument, SqlError } from '../shared/errors.ts';
+import {
+  defaultDecimalPrecision, maximumTimestampPrecision, microsecondPrecision,
+  signed32Bits, signed64Bits,
+} from '../values/constants.ts';
 import type { SqlIntervalType } from '../values/interval.ts';
 import type { DataType } from '../parser/ast.ts';
 import type { Decimal, SqlType, SqlValue } from '../values/values.ts';
@@ -19,7 +23,9 @@ import {
   sqlString,
   valueType,
 } from '../values/values.ts';
-import { nanosPerDay, timestamp, timestampDay } from '../values/timestamp.ts';
+import {
+  nanosPerDay, timestamp, timestampDay, timestampText,
+} from '../values/timestamp.ts';
 import {
   calendarInterval,
   convertInterval,
@@ -213,13 +219,16 @@ export function cast(
     case 'bigint':
       return isInterval(value)
         ? value.value / intervalEndUnit(value.type)
-        : castInteger(value, 64);
+        : castInteger(value, signed64Bits);
     case 'int':
     case 'integer':
       return Number(
         isInterval(value)
-          ? signedInteger(value.value / intervalEndUnit(value.type), 32)
-          : castInteger(value, 32),
+          ? signedInteger(
+              value.value / intervalEndUnit(value.type),
+              signed32Bits,
+            )
+          : castInteger(value, signed32Bits),
       );
     case 'double':
     case 'double precision':
@@ -256,17 +265,15 @@ function castTimestamp(
     input = BigInt(value.day) * nanosPerDay;
   } else {
     input = sqlString(value);
-    const text = input.trim();
-    if (/^(?:\d{4}|[+-]\d{6})-\d{2}-\d{2}$/.test(text)) {
-      input = `${text}T00:00:00${zoned ? 'Z' : ''}`;
-    }
   }
-  const result = timestamp(input, zoned);
+  const result = typeof input === 'string'
+    ? timestampText(input, zoned)
+    : timestamp(input, zoned);
   const precision = timestampPrecision(modifiers);
   if (precision === undefined) {
     return result;
   }
-  const step = 10n ** BigInt(9 - precision);
+  const step = 10n ** BigInt(maximumTimestampPrecision - precision);
   const units = result.epochNanoseconds;
   const half = step / 2n;
   return timestamp(
@@ -286,9 +293,11 @@ function timestampPrecision(
     modifiers.length !== 1 ||
     precision === undefined ||
     precision < 0 ||
-    precision > 9
+    precision > maximumTimestampPrecision
   ) {
-    throw invalidArgument('Timestamp precision must be between 0 and 9');
+    throw invalidArgument(
+      `Timestamp precision must be between 0 and ${maximumTimestampPrecision}`,
+    );
   }
   return precision;
 }
@@ -297,7 +306,7 @@ function decimalModifiers(modifiers?: readonly number[]): [number, number] {
   if (modifiers && modifiers.length > 2) {
     throw invalidArgument('Expected DECIMAL(precision, scale)');
   }
-  return [modifiers?.[0] ?? 10, modifiers?.[1] ?? 0];
+  return [modifiers?.[0] ?? defaultDecimalPrecision, modifiers?.[1] ?? 0];
 }
 
 function castDecimal(
@@ -307,10 +316,10 @@ function castDecimal(
   let result: Decimal;
   if (isInterval(value)) {
     result = value.type.endsWith('second')
-      ? decimal(value.value, 6)
+      ? decimal(value.value, microsecondPrecision)
       : decimal(value.value / intervalEndUnit(value.type));
   } else {
-    result = isDecimal(value) ? value : decimal(sqlString(value));
+    result = isDecimal(value) ? value : decimal(sqlString(value).trim());
   }
   return decimalAtScale(result, ...decimalModifiers(modifiers), true);
 }

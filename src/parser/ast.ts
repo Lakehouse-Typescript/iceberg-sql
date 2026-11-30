@@ -49,17 +49,27 @@ export interface CreateTableStatement {
   target: QName;
   ifNotExists: boolean;
   columns: ColumnDefinition[];
+  constraints?: TableConstraintDefinition[] | undefined;
   partitions?: PartitionTransform[];
   location?: string;
   properties?: Record<string, string>;
   source?: SelectStatement;
 }
 
+export type TableConstraintDefinition = {
+  name: string;
+  enforced: boolean;
+} & (
+  | { type: 'check'; expression: Expr }
+  | { type: 'unique' | 'primary-key'; columns: string[] }
+);
+
 export interface ColumnDefinition {
   name: string;
   dataType: DataType;
   required: boolean;
   comment?: string | undefined;
+  defaultExpression?: Expr | undefined;
 }
 
 export interface PartitionTransform {
@@ -74,9 +84,13 @@ export interface AlterTableStatement {
   target: QName;
   action:
     | { type: 'add-column'; column: ColumnDefinition }
+    | { type: 'update-column-default'; column: string; value: Expr | null }
     | { type: 'rename-column'; column: string; name: string }
     | { type: 'drop-column'; column: string }
     | { type: 'set-identifier-fields'; columns: string[] }
+    | { type: 'add-constraint'; constraint: TableConstraintDefinition }
+    | { type: 'drop-constraint'; name: string }
+    | { type: 'validate-constraint'; name: string }
     | { type: 'add-partition'; field: PartitionTransform }
     | { type: 'drop-partition'; name: string }
     | { type: 'replace-partition'; name: string; field: PartitionTransform }

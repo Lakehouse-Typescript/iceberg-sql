@@ -12,6 +12,8 @@ import type { TableAction } from '../iceberg/write/table-command.ts';
 import { bindStructOrder } from '../values/struct-order.ts';
 import { requireValue } from '../shared/require-value.ts';
 
+const defaultMemoryTableBatchSize = 4_096;
+
 export interface Column {
   readonly name: string;
   readonly type: SqlType;
@@ -113,7 +115,7 @@ export function columnVector(values: ArrayLike<SqlValue>): ColumnVector {
 export function memoryTable(
   columns: readonly Column[],
   rows: readonly SqlRow[],
-  batchSize = 4_096,
+  batchSize = defaultMemoryTableBatchSize,
 ): TableProvider {
   if (!Number.isSafeInteger(batchSize) || batchSize < 1) {
     throw invalidArgument('Batch size must be a positive integer');

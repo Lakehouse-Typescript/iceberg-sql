@@ -3,6 +3,7 @@ import {
 } from '../shared/errors.ts';
 import type { Expr } from '../parser/ast.ts';
 import type { ColumnVector } from '../table-source/source.ts';
+import { signed64Bits } from '../values/constants.ts';
 import type { SqlRow, SqlValue } from '../values/values.ts';
 import {
   date, equal, exactInteger, isList, isMap, signedInteger,
@@ -19,8 +20,9 @@ import {
   readFields,
 } from './expression-columns.ts';
 import {
-  expressionFieldType, expressionType, inferDecimalType, requireBooleanType,
+  expressionFieldType, expressionType, requireBooleanType,
 } from './expression-types.ts';
+import { inferDecimalType } from './expression-decimal-types.ts';
 import { isConstant } from './expression-tree.ts';
 import type {
   Compile, DecimalTypeOf, ExpressionContext, TypeOf,
@@ -187,7 +189,7 @@ function bindExpression<Input>(
     case 'cast':
       return bindCast(expression, compile, typeOf, bindings.empty);
     case 'unary':
-      return bindUnary(expression, compile, typeOf);
+      return bindUnary(expression, compile, typeOf, decimalTypeOf);
     case 'binary': {
       const evaluate = bindBinary(
         expression, compile, typeOf, bindings.empty, decimalTypeOf,
@@ -229,7 +231,7 @@ function numericValue(
   const { value: text } = expression;
   if (expression.type === 'integer') {
     return expression.bigint
-      ? signedInteger(BigInt(text), 64)
+      ? signedInteger(BigInt(text), signed64Bits)
       : integralLiteral(text);
   }
   const number = Number(text);

@@ -12,6 +12,7 @@ export type {
   SqlType,
   ComparisonCoercion,
 } from './values-core.ts';
+export type { SqlFile } from './values-file.ts';
 export {
   commonType,
   mergeTypes,
@@ -41,8 +42,9 @@ export {
   exactInteger,
   castInteger,
   promoteValue,
-  valueType,
 } from './values-core.ts';
+export { file } from './values-file.ts';
+export { valueType } from './values-type.ts';
 export { arithmeticType, arithmetic } from './values-arithmetic.ts';
 export {
   compare,

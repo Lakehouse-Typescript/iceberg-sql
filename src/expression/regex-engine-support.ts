@@ -1,0 +1,209 @@
+import { unicodeCodePoint } from '../shared/unicode-constants.ts';
+
+export interface RegexFlags {
+  readonly ignoreCase: boolean;
+  readonly unicodeCase: boolean;
+  readonly multiline: boolean;
+  readonly dotAll: boolean;
+}
+
+export interface RegexMatch extends Array<string | undefined> {
+  index?: number;
+  groups?: Record<string, string | undefined>;
+}
+
+export type Predicate = (codePoint: number) => boolean;
+
+export type Assertion =
+  | 'start'
+  | 'end'
+  | 'absolute-end'
+  | 'line-start'
+  | 'line-end'
+  | 'word-boundary'
+  | 'not-word-boundary';
+
+export type Node =
+  | { readonly kind: 'empty' }
+  | { readonly kind: 'character'; readonly test: Predicate }
+  | { readonly kind: 'assert'; readonly assertion: Assertion }
+  | { readonly kind: 'sequence'; readonly nodes: readonly Node[] }
+  | { readonly kind: 'alternate'; readonly nodes: readonly Node[] }
+  | { readonly kind: 'group'; readonly index: number; readonly node: Node }
+  | {
+      readonly kind: 'repeat';
+      readonly node: Node;
+      readonly minimum: number;
+      readonly maximum: number | undefined;
+      readonly greedy: boolean;
+    };
+
+export type Instruction =
+  | { readonly op: 'character'; readonly test: Predicate; out: number }
+  | { readonly op: 'assert'; readonly assertion: Assertion; out: number }
+  | { readonly op: 'save'; readonly slot: number; out: number }
+  | { readonly op: 'jump'; out: number }
+  | { readonly op: 'split'; out: number; alternate: number }
+  | { readonly op: 'match' };
+
+export interface Patch {
+  readonly instruction: number;
+  readonly field: 'out' | 'alternate';
+}
+
+export interface Fragment {
+  readonly start: number;
+  readonly outs: Patch[];
+}
+
+export interface Thread {
+  readonly instruction: number;
+  readonly start: number;
+  readonly captures: CaptureState | undefined;
+}
+
+export interface CaptureState {
+  readonly slot: number;
+  readonly position: number;
+  readonly parent: CaptureState | undefined;
+}
+
+export interface Candidate {
+  readonly start: number;
+  readonly captures: CaptureState | undefined;
+  readonly end: number;
+}
+
+export interface MatchBudget {
+  readonly limit: number;
+  used: number;
+}
+
+export const maximumPatternLength = 4_096;
+export const maximumInstructions = 16_384;
+export const maximumRepetition = 1_024;
+export const maximumMatchSteps = 25_000_000;
+export const maximumGroupDepth = 128;
+export const minimumMatchStepBudget = 10_000;
+export const inputStepsPerInstruction = 8;
+
+export function syntax(message: string): never {
+  throw new SyntaxError(message);
+}
+
+export function lineTerminator(codePoint: number | undefined): boolean {
+  return codePoint === unicodeCodePoint.lineFeed ||
+    codePoint === unicodeCodePoint.carriageReturn ||
+    codePoint === unicodeCodePoint.nextLine ||
+    codePoint === unicodeCodePoint.lineSeparator ||
+    codePoint === unicodeCodePoint.paragraphSeparator;
+}
+
+export function wordCharacter(codePoint: number | undefined): boolean {
+  return codePoint !== undefined && (
+    codePoint === unicodeCodePoint.underscore ||
+    (codePoint >= unicodeCodePoint.digitStart &&
+      codePoint <= unicodeCodePoint.digitEnd) ||
+    (codePoint >= unicodeCodePoint.uppercaseStart &&
+      codePoint <= unicodeCodePoint.uppercaseEnd) ||
+    (codePoint >= unicodeCodePoint.lowercaseStart &&
+      codePoint <= unicodeCodePoint.lowercaseEnd)
+  );
+}
+
+export function caseVariants(
+  codePoint: number,
+  unicodeCase: boolean,
+): number[] {
+  if (!unicodeCase) {
+    if (
+      codePoint >= unicodeCodePoint.uppercaseStart &&
+      codePoint <= unicodeCodePoint.uppercaseEnd
+    ) {
+      return [codePoint, codePoint + unicodeCodePoint.asciiCaseOffset];
+    }
+    if (
+      codePoint >= unicodeCodePoint.lowercaseStart &&
+      codePoint <= unicodeCodePoint.lowercaseEnd
+    ) {
+      return [codePoint, codePoint - unicodeCodePoint.asciiCaseOffset];
+    }
+    return [codePoint];
+  }
+  const text = String.fromCodePoint(codePoint);
+  const variants = new Set([codePoint]);
+  for (const value of [text.toLowerCase(), text.toUpperCase()]) {
+    if ([...value].length === 1) {
+      variants.add(value.codePointAt(0) ?? codePoint);
+    }
+  }
+  return [...variants];
+}
+
+export function literal(
+  codePoint: number,
+  ignoreCase: boolean,
+  unicodeCase: boolean,
+): Predicate {
+  const variants = ignoreCase
+    ? new Set(caseVariants(codePoint, unicodeCase))
+    : undefined;
+  return (value) => variants ? variants.has(value) : value === codePoint;
+}
+
+export function digit(codePoint: number): boolean {
+  return codePoint >= unicodeCodePoint.digitStart &&
+    codePoint <= unicodeCodePoint.digitEnd;
+}
+
+export function whitespace(codePoint: number): boolean {
+  return codePoint === unicodeCodePoint.space ||
+    codePoint === unicodeCodePoint.horizontalTab ||
+    codePoint === unicodeCodePoint.lineFeed ||
+    codePoint === unicodeCodePoint.verticalTab ||
+    codePoint === unicodeCodePoint.formFeed ||
+    codePoint === unicodeCodePoint.carriageReturn;
+}
+
+export function horizontalWhitespace(codePoint: number): boolean {
+  return codePoint === unicodeCodePoint.space ||
+    codePoint === unicodeCodePoint.horizontalTab ||
+    codePoint === unicodeCodePoint.noBreakSpace ||
+    codePoint === unicodeCodePoint.oghamSpace ||
+    codePoint === unicodeCodePoint.mongolianVowelSeparator ||
+    (codePoint >= unicodeCodePoint.generalPunctuationSpaceStart &&
+      codePoint <= unicodeCodePoint.generalPunctuationSpaceEnd) ||
+    codePoint === unicodeCodePoint.narrowNoBreakSpace ||
+    codePoint === unicodeCodePoint.mediumMathematicalSpace ||
+    codePoint === unicodeCodePoint.ideographicSpace;
+}
+
+export function verticalWhitespace(codePoint: number): boolean {
+  return codePoint === unicodeCodePoint.lineFeed ||
+    codePoint === unicodeCodePoint.verticalTab ||
+    codePoint === unicodeCodePoint.formFeed ||
+    codePoint === unicodeCodePoint.carriageReturn ||
+    codePoint === unicodeCodePoint.nextLine ||
+    codePoint === unicodeCodePoint.lineSeparator ||
+    codePoint === unicodeCodePoint.paragraphSeparator;
+}
+
+export function classPredicate(
+  values: readonly Predicate[],
+  ranges: readonly (readonly [number, number])[],
+  negate: boolean,
+  ignoreCase: boolean,
+  unicodeCase: boolean,
+): Predicate {
+  const matches = (codePoint: number) =>
+    ranges.some(([lower, upper]) =>
+      codePoint >= lower && codePoint <= upper
+    ) || values.some((test) => test(codePoint));
+  return (codePoint) => {
+    const found = ignoreCase
+      ? caseVariants(codePoint, unicodeCase).some(matches)
+      : matches(codePoint);
+    return negate ? !found : found;
+  };
+}
+

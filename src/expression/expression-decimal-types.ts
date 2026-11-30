@@ -1,0 +1,236 @@
+import {
+  defaultDecimalPrecision,
+  fallbackDecimalScale,
+  maximumDecimalPrecision,
+  maximumTimestampPrecision,
+  microsecondPrecision,
+} from '../values/constants.ts';
+import { invalidArgument } from '../shared/errors.ts';
+import type { Expr, ExprCall } from '../parser/ast.ts';
+import type { SqlValue } from '../values/values.ts';
+import { exactInteger, isDecimal, valueType } from '../values/values.ts';
+import {
+  aggregateName,
+  inputValueAggregate,
+} from '../query/aggregate/aggregate-functions.ts';
+import type { AggregateName } from '../query/aggregate/aggregate-functions.ts';
+import type { ExpressionContext } from './expression-context.ts';
+import { parameter } from './expression-context.ts';
+import { isConstant } from './expression-tree.ts';
+import {
+  caseBranches,
+  conditionalArguments,
+  expressionFieldType,
+  expressionType,
+  isArithmeticOperator,
+} from './expression-types.ts';
+import {
+  decimalAggregateType,
+  decimalArithmeticType,
+  decimalLiteral,
+  decimalRoundType,
+  decimalType,
+  decimalValueType,
+  floatingDecimalType,
+  integralDecimalType,
+  mergeDecimalTypes,
+} from '../values/decimal-type.ts';
+import type { DecimalType } from '../values/decimal-type.ts';
+import { isIntervalType } from '../values/interval.ts';
+
+type EvaluateConstant = (expression: Expr) => SqlValue;
+
+function decimalChoices(
+  expressions: readonly Expr[],
+  context: ExpressionContext,
+  evaluateConstant: EvaluateConstant,
+): DecimalType | undefined {
+  let result: DecimalType | undefined;
+  for (const expression of expressions) {
+    const type = expressionType(expression, context);
+    if (type === 'unknown') {
+      continue;
+    }
+    const next =
+      type === 'decimal'
+        ? inferDecimalType(expression, context, evaluateConstant)
+        : integralDecimalType(type);
+    if (!next) {
+      return;
+    }
+    result = result ? mergeDecimalTypes(result, next) : next;
+  }
+  return result;
+}
+
+export function inferDecimalType(
+  expression: Expr,
+  context: ExpressionContext,
+  evaluateConstant: EvaluateConstant,
+): DecimalType | undefined {
+  switch (expression.type) {
+    case 'integer':
+    case 'numeric':
+      return 'bigint' in expression
+        ? integralDecimalType('bigint')
+        : decimalValueType(decimalLiteral(expression.value));
+    case 'parameter': {
+      const value = parameter(expression.name, context.parameters);
+      return isDecimal(value)
+        ? decimalValueType(value)
+        : integralDecimalType(valueType(value));
+    }
+    case 'cast': {
+      if (expression.to.name !== 'decimal') {
+        break;
+      }
+      const [precision = defaultDecimalPrecision, scale = 0] =
+        expression.to.modifiers ?? [];
+      return { precision, scale };
+    }
+    case 'binary': {
+      const { op } = expression;
+      if (
+        isArithmeticOperator(op) &&
+        expressionType(expression, context) === 'decimal'
+      ) {
+        const left = inferDecimalType(
+          expression.left, context, evaluateConstant,
+        );
+        const right = inferDecimalType(
+          expression.right, context, evaluateConstant,
+        );
+        return left && right
+          ? decimalArithmeticType(op, left, right)
+          : undefined;
+      }
+      break;
+    }
+    case 'unary':
+      if (expression.op === '+' || expression.op === '-') {
+        return inferDecimalType(expression.operand, context, evaluateConstant);
+      }
+      break;
+    case 'call':
+      return decimalCallType(expression, context, evaluateConstant);
+    case 'case':
+      return decimalChoices(
+        caseBranches(expression), context, evaluateConstant,
+      );
+    case 'extract':
+      if (expression.field.name === 'second') {
+        const interval = isIntervalType(
+          expressionType(expression.from, context),
+        );
+        return {
+          precision: maximumDecimalPrecision,
+          scale: interval ? microsecondPrecision : maximumTimestampPrecision,
+        };
+      }
+      break;
+  }
+  return defaultDecimalType(expression, context);
+}
+
+function decimalRoundCallType(
+  expression: ExprCall,
+  argument: Expr,
+  context: ExpressionContext,
+  evaluateConstant: EvaluateConstant,
+): DecimalType | undefined {
+  const label = expression.function.name;
+  const scale = expression.args[1];
+  const type = expressionType(argument, context);
+  let input = inferDecimalType(argument, context, evaluateConstant);
+  if (scale && label !== 'round' && type !== 'decimal') {
+    input = type === 'double'
+      ? floatingDecimalType(
+          expressionFieldType(argument, context) === 'float',
+        )
+      : integralDecimalType(type) ?? {
+          precision: maximumDecimalPrecision,
+          scale: fallbackDecimalScale,
+        };
+  }
+  if (!input) {
+    return;
+  }
+  if (!scale) {
+    return label !== 'round' && input.scale === 0
+      ? input
+      : decimalRoundType(input, 0);
+  }
+  if (!isConstant(scale, context)) {
+    throw invalidArgument(`${label.toUpperCase()} scale must be constant`);
+  }
+  const value = evaluateConstant(scale);
+  return decimalRoundType(
+    input,
+    value === null ? 0 : Number(exactInteger(value)),
+  );
+}
+
+function decimalAggregateCallType(
+  expression: Expr,
+  name: AggregateName,
+  argument: Expr,
+  context: ExpressionContext,
+  evaluateConstant: EvaluateConstant,
+): DecimalType | undefined {
+  if (inputValueAggregate(name)) {
+    return inferDecimalType(argument, context, evaluateConstant);
+  }
+  if (
+    (name === 'sum' || name === 'avg') &&
+    expressionType(argument, context) === 'decimal'
+  ) {
+    const input = inferDecimalType(argument, context, evaluateConstant);
+    return input && decimalAggregateType(name, input);
+  }
+  return defaultDecimalType(expression, context);
+}
+
+function decimalCallType(
+  expression: ExprCall,
+  context: ExpressionContext,
+  evaluateConstant: EvaluateConstant,
+): DecimalType | undefined {
+  const label = expression.function.name;
+  const name = aggregateName(label);
+  const argument = expression.args[0];
+  const choices = conditionalArguments(expression) ??
+    (label === 'greatest' || label === 'least'
+      ? expression.args
+      : undefined);
+  if (choices) {
+    return decimalChoices(choices, context, evaluateConstant);
+  }
+  if (argument && label === 'abs') {
+    return inferDecimalType(argument, context, evaluateConstant);
+  }
+  if (
+    argument && ['round', 'floor', 'ceil', 'ceiling'].includes(label)
+  ) {
+    return decimalRoundCallType(
+      expression, argument, context, evaluateConstant,
+    );
+  }
+  if (name && argument) {
+    return decimalAggregateCallType(
+      expression, name, argument, context, evaluateConstant,
+    );
+  }
+  return defaultDecimalType(expression, context);
+}
+
+function defaultDecimalType(
+  expression: Expr,
+  context: ExpressionContext,
+): DecimalType | undefined {
+  const type = expressionType(expression, context);
+  if (type === 'decimal' && !context.referenceTypes?.has(expression)) {
+    const field = expressionFieldType(expression, context);
+    return typeof field === 'string' ? decimalType(field) : undefined;
+  }
+  return integralDecimalType(type);
+}

@@ -1,6 +1,8 @@
 import {
   getSqlErrorCode, invalidArgument, SqlError,
 } from '../shared/errors.ts';
+import { compileRegex } from './regex-engine.ts';
+import type { CompiledRegex } from './regex-engine.ts';
 import type { Expr } from '../parser/ast.ts';
 import type { SqlValue } from '../values/values.ts';
 import {
@@ -19,6 +21,9 @@ import type { Evaluate } from './expression-columns.ts';
 import type { Compile, DecimalTypeOf, TypeOf } from './expression-context.ts';
 import { arithmeticCoercion } from '../values/values-arithmetic.ts';
 import { requireBooleanType } from './expression-types.ts';
+
+const decimalResultCacheCapacity = 64;
+const decimalResultCacheHitLimit = 64;
 
 function logical<Input>(
   op: 'AND' | 'OR',
@@ -48,7 +53,7 @@ function likePattern(
   pattern: string,
   escape: string,
   ignoreCase: boolean,
-): RegExp {
+): CompiledRegex {
   const tokens: string[] = [];
   for (let index = 0; index < pattern.length; index++) {
     let char = pattern.charAt(index);
@@ -63,7 +68,19 @@ function likePattern(
     }
     tokens.push(char.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
   }
-  return new RegExp(`^(?:${tokens.join('')})$`, ignoreCase ? 'isu' : 'su');
+  try {
+    return compileRegex(`\\A(?:${tokens.join('')})\\z`, {
+      ignoreCase,
+      unicodeCase: ignoreCase,
+      multiline: false,
+      dotAll: true,
+    });
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) {
+      throw error;
+    }
+    throw invalidArgument(`Invalid LIKE pattern: ${error.message}`);
+  }
 }
 
 function constantLike(
@@ -248,9 +265,9 @@ function arithmeticEvaluator<Input>(
         return cached;
       }
       const result = compute(value);
-      if (cache.size < 64) {
+      if (cache.size < decimalResultCacheCapacity) {
         cache.set(value.coefficient, result);
-      } else if (hits < 64) {
+      } else if (hits < decimalResultCacheHitLimit) {
         cache = undefined;
       }
       return result;
@@ -271,20 +288,20 @@ function comparisonEvaluator<Input>(
   checkComparable(leftType, rightType);
   const target = comparisonCoercion([leftType, rightType]);
   return (row) => {
-    const rawA = left(row);
-    const rawB = right(row);
-    const a = target ? promoteValue(rawA, target) : rawA;
-    const b = target ? promoteValue(rawB, target) : rawB;
-    if (a === null || b === null) {
+    const rawLeft = left(row);
+    const rawRight = right(row);
+    const leftValue = target ? promoteValue(rawLeft, target) : rawLeft;
+    const rightValue = target ? promoteValue(rawRight, target) : rawRight;
+    if (leftValue === null || rightValue === null) {
       return null;
     }
     if (op === '=') {
-      return equal(a, b);
+      return equal(leftValue, rightValue);
     }
     if (op === '!=') {
-      return !equal(a, b);
+      return !equal(leftValue, rightValue);
     }
-    const comparison = compare(a, b);
+    const comparison = compare(leftValue, rightValue);
     switch (op) {
       case '<':
         return comparison < 0;
@@ -377,14 +394,14 @@ export function bindBinary<Input>(
       const target = comparisonCoercion([leftType, rightType]);
       const distinct = op === 'IS DISTINCT FROM';
       return (row) => {
-        const rawA = left(row);
-        const rawB = right(row);
-        const a = target ? promoteValue(rawA, target) : rawA;
-        const b = target ? promoteValue(rawB, target) : rawB;
-        if (a === null || b === null) {
-          return (a === b) !== distinct;
+        const rawLeft = left(row);
+        const rawRight = right(row);
+        const leftValue = target ? promoteValue(rawLeft, target) : rawLeft;
+        const rightValue = target ? promoteValue(rawRight, target) : rawRight;
+        if (leftValue === null || rightValue === null) {
+          return (leftValue === rightValue) !== distinct;
         }
-        return (equal(a, b) === true) !== distinct;
+        return (equal(leftValue, rightValue) === true) !== distinct;
       };
     }
     case '+':

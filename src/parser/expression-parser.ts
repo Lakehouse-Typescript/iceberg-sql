@@ -7,32 +7,33 @@ import type {
 } from './ast.ts';
 import type { Token } from './tokenize.ts';
 import { TokenParser } from './token-parser.ts';
+import { expressionPrecedence } from './expression-precedence.ts';
 
 const precedence = {
-  OR: 1,
-  AND: 2,
-  IS: 4,
-  '=': 5,
-  '!=': 5,
-  '<': 5,
-  '<=': 5,
-  '>': 5,
-  '>=': 5,
-  '<=>': 5,
-  BETWEEN: 6,
-  'NOT BETWEEN': 6,
-  IN: 6,
-  'NOT IN': 6,
-  LIKE: 6,
-  'NOT LIKE': 6,
-  ILIKE: 6,
-  'NOT ILIKE': 6,
-  '||': 7,
-  '+': 7,
-  '-': 7,
-  '*': 8,
-  '/': 8,
-  '%': 8,
+  OR: expressionPrecedence.or,
+  AND: expressionPrecedence.and,
+  IS: expressionPrecedence.is,
+  '=': expressionPrecedence.comparison,
+  '!=': expressionPrecedence.comparison,
+  '<': expressionPrecedence.comparison,
+  '<=': expressionPrecedence.comparison,
+  '>': expressionPrecedence.comparison,
+  '>=': expressionPrecedence.comparison,
+  '<=>': expressionPrecedence.comparison,
+  BETWEEN: expressionPrecedence.predicate,
+  'NOT BETWEEN': expressionPrecedence.predicate,
+  IN: expressionPrecedence.predicate,
+  'NOT IN': expressionPrecedence.predicate,
+  LIKE: expressionPrecedence.predicate,
+  'NOT LIKE': expressionPrecedence.predicate,
+  ILIKE: expressionPrecedence.predicate,
+  'NOT ILIKE': expressionPrecedence.predicate,
+  '||': expressionPrecedence.additive,
+  '+': expressionPrecedence.additive,
+  '-': expressionPrecedence.additive,
+  '*': expressionPrecedence.multiplicative,
+  '/': expressionPrecedence.multiplicative,
+  '%': expressionPrecedence.multiplicative,
 };
 type Infix = keyof typeof precedence;
 
@@ -77,7 +78,9 @@ export abstract class ExpressionParser extends TokenParser {
     }
   }
 
-  protected expression(minimum = 1): Expr {
+  protected expression(
+    minimum = expressionPrecedence.lowest,
+  ): Expr {
     return this.nested(() => {
       let left = this.#prefix();
       for (;;) {
@@ -204,7 +207,11 @@ export abstract class ExpressionParser extends TokenParser {
       return { type: 'ref', name: '*' };
     }
     if (this.take('not')) {
-      return { type: 'unary', op: 'NOT', operand: this.expression(3) };
+      return {
+        type: 'unary',
+        op: 'NOT',
+        operand: this.expression(expressionPrecedence.not),
+      };
     }
     if (
       token.kind === 'symbol' &&
@@ -212,7 +219,7 @@ export abstract class ExpressionParser extends TokenParser {
     ) {
       this.position++;
       const operandToken = this.peek();
-      const operand = this.expression(9);
+      const operand = this.expression(expressionPrecedence.unary);
       if (
         operandToken.kind === 'number' &&
         (operand.type === 'integer' || 'float' in operand)

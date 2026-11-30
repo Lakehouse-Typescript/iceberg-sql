@@ -1,5 +1,14 @@
 import { invalidArgument, SqlError } from '../shared/errors.ts';
 import {
+  nanosecondsPerHour,
+  nanosecondsPerMicrosecond,
+  nanosecondsPerMillisecond,
+  nanosecondsPerMinute,
+  nanosecondsPerSecond,
+  signed32Bits,
+  signed64Bits,
+} from '../values/constants.ts';
+import {
   nanosPerDay, timestamp, timestampMillis,
 } from '../values/timestamp.ts';
 import {
@@ -79,10 +88,10 @@ function round(
   const exact = isDecimal(value) ? value : decimal(String(value));
   const rounded = roundDecimal(exact, scale);
   if (type === 'integer') {
-    return Number(signedInteger(rounded.coefficient, 32));
+    return Number(signedInteger(rounded.coefficient, signed32Bits));
   }
   if (typeof value === 'bigint') {
-    return signedInteger(rounded.coefficient, 64);
+    return signedInteger(rounded.coefficient, signed64Bits);
   }
   if (typeof value === 'number') {
     return Number(formatDecimal(rounded));
@@ -91,11 +100,11 @@ function round(
 }
 
 const truncationUnits: Readonly<Record<string, bigint>> = {
-  microsecond: 1_000n,
-  millisecond: 1_000_000n,
-  second: 1_000_000_000n,
-  minute: 60_000_000_000n,
-  hour: 3_600_000_000_000n,
+  microsecond: nanosecondsPerMicrosecond,
+  millisecond: nanosecondsPerMillisecond,
+  second: nanosecondsPerSecond,
+  minute: nanosecondsPerMinute,
+  hour: nanosecondsPerHour,
   day: nanosPerDay,
   dd: nanosPerDay,
 };
@@ -157,7 +166,10 @@ function truncateTimestamp(
       'DATE_TRUNC result is outside the supported calendar range',
     );
   }
-  return timestamp(BigInt(valueMs) * 1_000_000n, time.withTimeZone);
+  return timestamp(
+    BigInt(valueMs) * nanosecondsPerMillisecond,
+    time.withTimeZone,
+  );
 }
 
 export function concatCall(args: readonly SqlType[]): ScalarCall {
@@ -216,6 +228,25 @@ function nullIf(args: readonly SqlType[]): ScalarCall {
       return equal(left, right) === true ? null : value;
     },
   };
+}
+
+function dateTruncCall(
+  args: readonly SqlType[],
+  formatType: SqlType,
+  valueType: SqlType,
+): ScalarCall {
+  arity('date_trunc', args, 2);
+  requireType('date_trunc', [formatType], text, 'string format');
+  requireType('date_trunc', [valueType], temporal, 'date or timestamp');
+  return strict(
+    valueType === 'timestamptz' ? 'timestamptz' : 'timestamp',
+    ([format, value]) => {
+      if (typeof format !== 'string' || value === undefined) {
+        throw invalidArgument('DATE_TRUNC expects a string format');
+      }
+      return truncateTimestamp(format, value);
+    },
+  );
 }
 
 export function scalarCall(
@@ -300,12 +331,14 @@ export function scalarCall(
             : value;
         }
         if (typeof value === 'bigint') {
-          return value < 0n ? signedInteger(-value, 64) : value;
+          return value < 0n
+            ? signedInteger(-value, signed64Bits)
+            : value;
         }
         if (typeof value === 'number') {
           const magnitude = Math.abs(value);
           return first === 'integer'
-            ? Number(signedInteger(exactInteger(magnitude), 32))
+            ? Number(signedInteger(exactInteger(magnitude), signed32Bits))
             : magnitude;
         }
         throw invalidArgument('ABS expects a numeric value');
@@ -317,22 +350,13 @@ export function scalarCall(
         if (value === undefined) {
           throw invalidArgument('ROUND expects a numeric value');
         }
-        const scale = Number(signedInteger(exactInteger(places), 32));
+        const scale = Number(
+          signedInteger(exactInteger(places), signed32Bits),
+        );
         return round(value, scale, first);
       });
     case 'date_trunc':
-      arity(name, args, 2);
-      requireType(name, [first], text, 'string format');
-      requireType(name, [second], temporal, 'date or timestamp');
-      return strict(
-        second === 'timestamptz' ? 'timestamptz' : 'timestamp',
-        ([format, value]) => {
-          if (typeof format !== 'string' || value === undefined) {
-            throw invalidArgument('DATE_TRUNC expects a string format');
-          }
-          return truncateTimestamp(format, value);
-        },
-      );
+      return dateTruncCall(args, first, second);
     default:
       return sparkScalar(name, args);
   }

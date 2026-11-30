@@ -1,4 +1,5 @@
 import { invalidArgument } from '../shared/errors.ts';
+import { maximumSigned32, minimumSigned32 } from './constants.ts';
 export function castFloating(value: string): number {
   const text = value.trim();
   const special = /^([+-]?)(nan|inf(?:inity)?)$/i.exec(text);
@@ -12,6 +13,17 @@ export function castFloating(value: string): number {
     throw invalidArgument(`Invalid floating point value: ${value}`);
   }
   return Number(text.replace(/[df]$/i, ''));
+}
+
+export function numericValueType(
+  value: number,
+): 'integer' | 'bigint' | 'double' {
+  if (!Number.isSafeInteger(value)) {
+    return 'double';
+  }
+  return value >= minimumSigned32 && value <= maximumSigned32
+    ? 'integer'
+    : 'bigint';
 }
 
 export function castBooleanText(value: string): boolean {

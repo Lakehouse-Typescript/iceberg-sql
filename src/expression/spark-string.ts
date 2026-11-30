@@ -1,4 +1,5 @@
 import { invalidArgument } from '../shared/errors.ts';
+import { signed32Bits } from '../values/constants.ts';
 import { requireValue } from '../shared/require-value.ts';
 import { arity, requireType, strict } from './scalar-signature.ts';
 import type { ScalarCall } from './scalar-signature.ts';
@@ -31,7 +32,7 @@ function text(value: ScalarValue | undefined): string {
 
 function integer(value: ScalarValue | undefined): number {
   const argument = requireValue(value, 'Missing integer argument');
-  return Number(castInteger(argument, 32));
+  return Number(castInteger(argument, signed32Bits));
 }
 
 function concatWithSeparator(args: readonly SqlType[]): ScalarCall {

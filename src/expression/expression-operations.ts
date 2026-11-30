@@ -1,4 +1,7 @@
 import { invalidArgument, SqlError } from '../shared/errors.ts';
+import {
+  maximumTimestampPrecision, microsecondPrecision, millisecondsPerDay,
+} from '../values/constants.ts';
 import type { IntervalField } from '../values/interval.ts';
 import { requireValue } from '../shared/require-value.ts';
 import type { Expr } from '../parser/ast.ts';
@@ -28,6 +31,8 @@ import {
 import type { SqlType, SqlValue } from '../values/values.ts';
 import { requireBooleanType } from './expression-types.ts';
 
+const datePartCacheCapacity = 4_096;
+
 function resultConversion(
   expression: Expr,
   type: SqlType,
@@ -45,6 +50,7 @@ export function bindUnary<Input>(
   expression: Extract<Expr, { type: 'unary' }>,
   compile: Compile<Input>,
   typeOf: TypeOf,
+  decimalTypeOf: DecimalTypeOf,
 ): Evaluate<Input> {
   const value = compile(expression.operand);
   switch (expression.op) {
@@ -52,11 +58,14 @@ export function bindUnary<Input>(
       return value;
     case '-': {
       const type = typeOf(expression);
+      const decimalType = type === 'decimal'
+        ? decimalTypeOf(expression)
+        : undefined;
       return (row) => {
         const operand = value(row);
         return isInterval(operand)
           ? interval(-operand.value, operand.type)
-          : arithmetic('-', 0, operand, type);
+          : arithmetic('-', 0, operand, type, decimalType);
       };
     }
     case 'NOT':
@@ -210,19 +219,21 @@ export function bindExtract<Input>(
     }
     if (isInterval(value)) {
       const part = intervalField(value, field);
-      return field === 'second' ? decimal(part, 6) : Number(part);
+      return field === 'second'
+        ? decimal(part, microsecondPrecision)
+        : Number(part);
     }
     if (isDate(value)) {
       if (field === 'second') {
-        return decimal(0n, 9);
+        return decimal(0n, maximumTimestampPrecision);
       }
       const cached = dates.get(value.day);
       if (cached !== undefined) {
         return cached;
       }
-      const utc = new Date(value.day * 86_400_000);
+      const utc = new Date(value.day * millisecondsPerDay);
       const part = extractDatePart(utc, field);
-      if (dates.size < 4_096) {
+      if (dates.size < datePartCacheCapacity) {
         dates.set(value.day, part);
       }
       return part;
@@ -231,7 +242,9 @@ export function bindExtract<Input>(
       throw invalidArgument('EXTRACT expects a date, timestamp or interval');
     }
     const parts = timestampParts(value);
-    return field === 'second' ? decimal(parts.second, 9) : parts[field];
+    return field === 'second'
+      ? decimal(parts.second, maximumTimestampPrecision)
+      : parts[field];
   };
 }
 

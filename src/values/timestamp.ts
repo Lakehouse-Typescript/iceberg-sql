@@ -1,17 +1,26 @@
 import { invalidArgument, SqlError } from '../shared/errors.ts';
+import {
+  maximumTimestampPrecision,
+  maximumHourOfDay,
+  maximumMinuteOrSecond,
+  millisecondPrecision,
+  nanosecondsPerDay,
+  nanosecondsPerMillisecond,
+  nanosecondsPerSecond,
+  secondsPerHour,
+  secondsPerMinute,
+} from './constants.ts';
 export interface SqlTimestamp {
   readonly kind: 'timestamp';
   readonly epochNanoseconds: bigint;
   readonly withTimeZone: boolean;
 }
 
-const nanosPerSecond = 1_000_000_000n;
-const nanosPerMillisecond = 1_000_000n;
-export const nanosPerDay = 86_400n * nanosPerSecond;
+export const nanosPerDay = nanosecondsPerDay;
 
 const timestampPattern = new RegExp(
   String.raw`^(\d{4}|[+-]\d{6})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})` +
-    String.raw`(?::(\d{2})(?:\.(\d{1,9}))?)?` +
+    String.raw`(?::(\d{2})(?:\.(\d{1,${maximumTimestampPrecision}}))?)?` +
     String.raw`(Z|([+-])(\d{2}):(\d{2})(?::(\d{2}))?)?$`,
   'i',
 );
@@ -53,36 +62,60 @@ export function timestamp(
   const zoned = zone !== undefined;
   const time = `${year}-${month}-${day}T${hours}:${minutes}:${seconds}`;
   const milliseconds = Date.parse(time + 'Z');
+  const isoMilliseconds = `.${'0'.repeat(millisecondPrecision)}Z`;
   if (
     !Number.isSafeInteger(milliseconds) ||
-    new Date(milliseconds).toISOString() !== time + '.000Z' ||
+    new Date(milliseconds).toISOString() !== time + isoMilliseconds ||
     zoned !== (withTimeZone ?? zoned) ||
-    Number(zoneHour) > 23 ||
-    Number(zoneMinute) > 59 ||
-    Number(zoneSecond) > 59
+    Number(zoneHour) > maximumHourOfDay ||
+    Number(zoneMinute) > maximumMinuteOrSecond ||
+    Number(zoneSecond) > maximumMinuteOrSecond
   ) {
     throw invalidArgument(`Invalid timestamp: ${value}`);
   }
   const offset = BigInt(
-    Number(zoneHour) * 3600 + Number(zoneMinute) * 60 + Number(zoneSecond),
+    Number(zoneHour) * secondsPerHour +
+      Number(zoneMinute) * secondsPerMinute +
+      Number(zoneSecond),
   );
   const nanos =
-    BigInt(milliseconds) * nanosPerMillisecond +
-    BigInt(fraction.padEnd(9, '0'));
+    BigInt(milliseconds) * nanosecondsPerMillisecond +
+    BigInt(fraction.padEnd(maximumTimestampPrecision, '0'));
   return timestamp(
-    nanos + (sign === '-' ? offset : -offset) * nanosPerSecond,
+    nanos + (sign === '-' ? offset : -offset) * nanosecondsPerSecond,
     zoned,
   );
 }
 
+export function timestampText(
+  value: string,
+  withTimeZone = false,
+): SqlTimestamp {
+  let input = value.trim();
+  if (/^(?:\d{4}|[+-]\d{6})-\d{2}-\d{2}$/.test(input)) {
+    input += `T00:00:00${withTimeZone ? 'Z' : ''}`;
+  } else if (
+    withTimeZone &&
+    !/(?:Z|[+-]\d{2}:\d{2}(?::\d{2})?)$/i.test(input)
+  ) {
+    input += 'Z';
+  }
+  return timestamp(input, withTimeZone);
+}
+
 export function formatTimestamp(value: SqlTimestamp): string {
-  const fraction = remainder(value.epochNanoseconds, nanosPerSecond);
+  const fraction = remainder(value.epochNanoseconds, nanosecondsPerSecond);
   const seconds = value.epochNanoseconds - fraction;
-  const time = new Date(Number(seconds / nanosPerMillisecond))
+  const time = new Date(Number(seconds / nanosecondsPerMillisecond))
     .toISOString()
-    .slice(0, -5);
+    .replace(
+      new RegExp(String.raw`\.\d{${millisecondPrecision}}Z$`),
+      '',
+    );
   const digits = fraction
-    ? '.' + String(fraction).padStart(9, '0').replace(/0+$/, '')
+    ? '.' + String(fraction)
+        .padStart(maximumTimestampPrecision, '0')
+        .replace(/0+$/, '')
     : '';
   return time + digits + (value.withTimeZone ? 'Z' : '');
 }
@@ -90,7 +123,8 @@ export function formatTimestamp(value: SqlTimestamp): string {
 export function timestampMillis(value: SqlTimestamp): bigint {
   const nanos = value.epochNanoseconds;
   return (
-    (nanos - remainder(nanos, nanosPerMillisecond)) / nanosPerMillisecond
+    (nanos - remainder(nanos, nanosecondsPerMillisecond)) /
+    nanosecondsPerMillisecond
   );
 }
 
@@ -107,14 +141,17 @@ export function timestampParts(value: SqlTimestamp) {
     day: utc.getUTCDate(),
     hour: utc.getUTCHours(),
     minute: utc.getUTCMinutes(),
-    second: remainder(value.epochNanoseconds, 60n * nanosPerSecond),
+    second: remainder(
+      value.epochNanoseconds,
+      BigInt(secondsPerMinute) * nanosecondsPerSecond,
+    ),
   };
 }
 
 export function shiftMonths(nanoseconds: bigint, months: bigint): bigint {
   const wholeMillis =
-    (nanoseconds - remainder(nanoseconds, nanosPerMillisecond)) /
-    nanosPerMillisecond;
+    (nanoseconds - remainder(nanoseconds, nanosecondsPerMillisecond)) /
+    nanosecondsPerMillisecond;
   const utc = new Date(Number(wholeMillis));
   const day = utc.getUTCDate();
   utc.setUTCMonth(utc.getUTCMonth() + Number(months) + 1, 0);
@@ -127,7 +164,7 @@ export function shiftMonths(nanoseconds: bigint, months: bigint): bigint {
     );
   }
   return (
-    BigInt(target) * nanosPerMillisecond +
-    remainder(nanoseconds, nanosPerMillisecond)
+    BigInt(target) * nanosecondsPerMillisecond +
+    remainder(nanoseconds, nanosecondsPerMillisecond)
   );
 }

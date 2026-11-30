@@ -1,5 +1,19 @@
 import { invalidArgument, SqlError } from '../shared/errors.ts';
-import { formatTimestamp, nanosPerDay, timestamp } from './timestamp.ts';
+import { fixedWidthClockFieldDigits } from '../shared/numeric-constants.ts';
+import {
+  maximumDecimalExponent,
+  maximumDecimalPrecision,
+  microsecondPrecision,
+  microsecondsPerDay,
+  microsecondsPerSecond,
+  millisecondsPerDay,
+  signed64Bits,
+  secondsPerHourBigInt,
+  secondsPerMinuteBigInt,
+} from './constants.ts';
+import {
+  formatTimestamp, nanosPerDay, timestamp, timestampText,
+} from './timestamp.ts';
 import type { SqlTimestamp } from './timestamp.ts';
 import {
   convertInterval,
@@ -7,11 +21,14 @@ import {
   isIntervalType,
 } from './interval.ts';
 import type { SqlInterval, SqlIntervalType } from './interval.ts';
-import { castBooleanText, castFloating } from './values-string.ts';
+import type { SqlFile } from './values-file.ts';
+import {
+  castBooleanText, castFloating,
+} from './values-string.ts';
 
 export { castBooleanText, castFloating } from './values-string.ts';
 
-export const dayMs = 86_400_000;
+export const dayMs = millisecondsPerDay;
 
 export interface Decimal {
   readonly kind: 'decimal';
@@ -66,6 +83,7 @@ export type SqlValue =
   | SqlTime
   | SqlBinary
   | SqlVariant
+  | SqlFile
   | SqlTimestamp
   | SqlInterval
   | SqlStruct
@@ -82,6 +100,7 @@ export type SqlType =
   | 'time'
   | 'binary'
   | 'variant'
+  | 'file'
   | 'timestamp'
   | 'timestamptz'
   | 'decimal'
@@ -114,7 +133,10 @@ export function decimal(value: string | bigint, scale = 0): Decimal {
   const fraction = match[3] ?? '';
   const coefficient = BigInt(match[1] + (match[2] + fraction || '0'));
   const places = fraction.length - Number(match[4] ?? 0);
-  if (!Number.isSafeInteger(places) || Math.abs(places) > 10_000) {
+  if (
+    !Number.isSafeInteger(places) ||
+    Math.abs(places) > maximumDecimalExponent
+  ) {
     throw new SqlError(
       'NUMERIC_OUT_OF_RANGE',
       'Decimal exponent is outside the supported range',
@@ -135,13 +157,14 @@ export function decimalAtScale(
     !Number.isSafeInteger(precision) ||
     !Number.isSafeInteger(scale) ||
     precision < 1 ||
-    precision > 38 ||
+    precision > maximumDecimalPrecision ||
     scale < 0 ||
     scale > precision
   ) {
     throw invalidArgument(
       'Decimal precision and scale must satisfy ' +
-        '1 <= precision <= 38 and 0 <= scale <= precision',
+        `1 <= precision <= ${maximumDecimalPrecision} and ` +
+        '0 <= scale <= precision',
     );
   }
   const difference = scale - value.scale;
@@ -296,7 +319,7 @@ export function isMap(value: SqlValue): value is SqlMap {
 }
 
 export function time(microseconds: bigint): SqlTime {
-  if (microseconds < 0n || microseconds >= 86_400_000_000n) {
+  if (microseconds < 0n || microseconds >= microsecondsPerDay) {
     throw invalidArgument('Time must be within one day');
   }
   return { kind: 'time', microseconds };
@@ -307,12 +330,16 @@ export function binary(bytes: Uint8Array): SqlBinary {
 }
 
 function formatTime({ microseconds }: SqlTime): string {
-  const seconds = microseconds / 1_000_000n;
-  const clock = [seconds / 3600n, (seconds / 60n) % 60n, seconds % 60n]
-    .map((part) => String(part).padStart(2, '0'))
+  const seconds = microseconds / microsecondsPerSecond;
+  const clock = [
+    seconds / secondsPerHourBigInt,
+    (seconds / secondsPerMinuteBigInt) % secondsPerMinuteBigInt,
+    seconds % secondsPerMinuteBigInt,
+  ]
+    .map((part) => String(part).padStart(fixedWidthClockFieldDigits, '0'))
     .join(':');
-  const fraction = String(microseconds % 1_000_000n)
-    .padStart(6, '0')
+  const fraction = String(microseconds % microsecondsPerSecond)
+    .padStart(microsecondPrecision, '0')
     .replace(/0+$/, '');
   return fraction ? `${clock}.${fraction}` : clock;
 }
@@ -338,6 +365,8 @@ export function sqlString(value: Exclude<SqlValue, null>): string {
         return new TextDecoder().decode(value.bytes);
       case 'variant':
         throw invalidArgument('Cannot convert VARIANT to text');
+      case 'file':
+        throw invalidArgument('Cannot convert FILE to text');
     }
   }
   if (isStruct(value) || isList(value) || isMap(value)) {
@@ -359,7 +388,7 @@ export function sqlNumber(value: SqlValue): number {
 }
 
 const powers = Array.from(
-  { length: 39 },
+  { length: maximumDecimalPrecision + 1 },
   (_, scale) => 10n ** BigInt(scale),
 );
 
@@ -395,7 +424,6 @@ export function signedInteger(value: bigint, bits: number): bigint {
   }
   return value;
 }
-
 export function exactInteger(value: SqlValue): bigint {
   if (isDecimal(value)) {
     return reduceScale(value, 0, false, 'Expected an exact integer');
@@ -472,7 +500,7 @@ export function promoteValue(value: SqlValue, type: SqlType): SqlValue {
         : timestamp(value.epochNanoseconds, zoned);
     }
     if (typeof value === 'string') {
-      return timestamp(value, zoned);
+      return timestampText(value, zoned);
     }
   }
   if (type === 'double') {
@@ -485,57 +513,11 @@ export function promoteValue(value: SqlValue, type: SqlType): SqlValue {
   }
   if (type === 'bigint') {
     return typeof value === 'string'
-      ? castInteger(value, 64)
+      ? castInteger(value, signed64Bits)
       : exactInteger(value);
   }
   if (isIntervalType(type) && isInterval(value)) {
     return convertInterval(value, type);
   }
   return value;
-}
-
-export function valueType(value: SqlValue): SqlType {
-  if (value === null) {
-    return 'unknown';
-  }
-  if (isDate(value)) {
-    return 'date';
-  }
-  if (isTimestamp(value)) {
-    return value.withTimeZone ? 'timestamptz' : 'timestamp';
-  }
-  if (isInterval(value)) {
-    return value.type;
-  }
-  if (isDecimal(value)) {
-    return 'decimal';
-  }
-  if (typeof value === 'object') {
-    return value.kind;
-  }
-  if (typeof value === 'number') {
-    return Number.isSafeInteger(value) ? 'integer' : 'double';
-  }
-  if (typeof value === 'bigint') {
-    return 'bigint';
-  }
-  if (typeof value === 'boolean') {
-    return 'boolean';
-  }
-  return 'string';
-}
-
-export function align(
-  left: Decimal,
-  right: Decimal,
-): [bigint, bigint, number] {
-  if (left.scale === right.scale) {
-    return [left.coefficient, right.coefficient, left.scale];
-  }
-  const scale = Math.max(left.scale, right.scale);
-  return [
-    left.coefficient * power10(scale - left.scale),
-    right.coefficient * power10(scale - right.scale),
-    scale,
-  ];
 }

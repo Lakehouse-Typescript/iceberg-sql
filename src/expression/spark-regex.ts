@@ -1,4 +1,7 @@
 import { invalidArgument } from '../shared/errors.ts';
+import { signed32Bits } from '../values/constants.ts';
+import { compileRegex } from './regex-engine.ts';
+import type { CompiledRegex, RegexMatch } from './regex-engine.ts';
 import { arity, requireType, strict } from './scalar-signature.ts';
 import type { ScalarCall } from './scalar-signature.ts';
 import { exactInteger, signedInteger } from '../values/values.ts';
@@ -14,30 +17,34 @@ function text(value: SqlValue | undefined): string {
   return value;
 }
 
-function regex(pattern: string, global = false): RegExp {
-  const options = /^\(\?([ims]+)\)/.exec(pattern);
-  const flags = [...new Set(options?.[1] ?? '')].join('');
+function regex(pattern: string): CompiledRegex {
+  const options = /^\(\?([imsu]+)\)/.exec(pattern);
+  const source = pattern.slice(options?.[0]?.length ?? 0);
   try {
-    return new RegExp(
-      pattern.slice(options?.[0]?.length ?? 0),
-      `u${global ? 'g' : ''}${flags}`,
-    );
+    const flags = new Set(options?.[1] ?? '');
+    return compileRegex(source, {
+      ignoreCase: flags.has('i'),
+      unicodeCase: flags.has('u'),
+      multiline: flags.has('m'),
+      dotAll: flags.has('s'),
+    });
   } catch (error) {
-    if (error instanceof SyntaxError) {
-      Object.assign(error, { sqlCode: 'INVALID_ARGUMENT' });
+    if (!(error instanceof SyntaxError)) {
+      throw error;
     }
-    throw error;
+    const message = error instanceof Error ? error.message : String(error);
+    throw invalidArgument(`Invalid regular expression: ${message}`);
   }
 }
 
-function group(match: RegExpMatchArray, index: number): string {
+function group(match: RegexMatch, index: number): string {
   if (index < 0 || index >= match.length) {
     throw invalidArgument(`Regular expression group ${index} is out of range`);
   }
   return match[index] ?? '';
 }
 
-function replaceGroup(match: RegExpMatchArray, replacement: string): string {
+function replaceGroup(match: RegexMatch, replacement: string): string {
   return replacement.replace(
     /\\(.)|\$(\d+)|\$\{(\w+)\}|\$/gs,
     (
@@ -86,7 +93,7 @@ function replaceRegex(
   }
   let result = '';
   let offset = start;
-  for (const match of input.slice(start).matchAll(regex(pattern, true))) {
+  for (const match of regex(pattern).matchAll(input.slice(start))) {
     const index = start + (match.index ?? 0);
     result += input.slice(offset, index) + replaceGroup(match, replacement);
     offset = index + (match[0]?.length ?? 0);
@@ -100,7 +107,7 @@ function split(input: string, pattern: string, limit: number): SqlValue {
   }
   const elements: string[] = [];
   let offset = 0;
-  for (const match of input.matchAll(regex(pattern, true))) {
+  for (const match of regex(pattern).matchAll(input)) {
     const index = match.index ?? 0;
     const length = match[0]?.length ?? 0;
     if (!pattern && index === input.length) {
@@ -125,7 +132,7 @@ function optionalInteger(
 ): number {
   return value === undefined
     ? fallback
-    : Number(signedInteger(exactInteger(value), 32));
+    : Number(signedInteger(exactInteger(value), signed32Bits));
 }
 
 export function regexCall(
@@ -152,16 +159,16 @@ export function regexCall(
       if (name === 'regexp_count') {
         return strict(
           'integer',
-          ([input, pattern]) =>
-            Array.from(text(input).matchAll(regex(text(pattern), true)))
-              .length,
+          ([input, pattern]) => regex(text(pattern)).count(text(input)),
         );
       }
       if (name === 'regexp_substr') {
         return strict(
           'string',
-          ([input, pattern]) =>
-            regex(text(pattern)).exec(text(input))?.[0] || null,
+          ([input, pattern]) => {
+            const match = regex(text(pattern)).matchAll(text(input)).next();
+            return match.done ? null : match.value[0] || null;
+          },
         );
       }
       return strict('boolean', ([input, pattern]) =>
@@ -180,18 +187,18 @@ export function regexCall(
       }
       if (name === 'regexp_extract_all') {
         return strict('list', ([input, pattern, index]) => {
-          const matches = text(input).matchAll(regex(text(pattern), true));
           return {
             kind: 'list',
-            elements: Array.from(matches, (match) =>
-              group(match, optionalInteger(index, 1)),
+            elements: Array.from(
+              regex(text(pattern)).matchAll(text(input)),
+              (match) => group(match, optionalInteger(index, 1)),
             ),
           };
         });
       }
       return strict('string', ([input, pattern, index]) => {
-        const match = regex(text(pattern)).exec(text(input));
-        return match ? group(match, optionalInteger(index, 1)) : '';
+        const match = regex(text(pattern)).matchAll(text(input)).next();
+        return match.done ? '' : group(match.value, optionalInteger(index, 1));
       });
     case 'regexp_replace':
       arity(name, args, 3, 4);

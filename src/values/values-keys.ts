@@ -1,4 +1,7 @@
 import { invalidArgument } from '../shared/errors.ts';
+import {
+  hexadecimalDigitsPerByte, hexadecimalRadix,
+} from '../shared/numeric-constants.ts';
 import { calendarInterval } from './interval.ts';
 import type { SqlValue, SqlRow } from './values-core.ts';
 import {
@@ -13,7 +16,14 @@ import {
   isMap,
 } from './values-core.ts';
 
+function assertKeyValue(value: SqlValue): void {
+  if (value !== null && typeof value === 'object' && value.kind === 'file') {
+    throw invalidArgument('FILE values cannot be used as keys');
+  }
+}
+
 export function keyPart(value: SqlValue): string {
+  assertKeyValue(value);
   if (value === null) {
     return 'null';
   }
@@ -29,7 +39,9 @@ export function keyPart(value: SqlValue): string {
         return `time${value.microseconds}`;
       case 'binary':
         return 'binary' + Array.from(value.bytes, (byte) =>
-          byte.toString(16).padStart(2, '0'),
+          byte
+            .toString(hexadecimalRadix)
+            .padStart(hexadecimalDigitsPerByte, '0'),
         ).join('');
       case 'variant':
         throw invalidArgument('VARIANT values cannot be used as keys');
@@ -129,16 +141,16 @@ export function hashKey(value: SqlValue): HashKey {
 export function pairHashKey(left: SqlValue, right: SqlValue): HashKey {
   const a = hashKey(left),
     b = hashKey(right);
-  const width = 2 ** 26;
+  const pairHashKeyRadix = 2 ** 26;
   if (
     typeof a === 'number' &&
     typeof b === 'number' &&
-    a >= -width &&
-    a < width &&
-    b >= -width / 2 &&
-    b < width / 2
+    a >= -pairHashKeyRadix &&
+    a < pairHashKeyRadix &&
+    b >= -pairHashKeyRadix / 2 &&
+    b < pairHashKeyRadix / 2
   ) {
-    return a * width + b;
+    return a * pairHashKeyRadix + b;
   }
   return rowKey([left, right]);
 }

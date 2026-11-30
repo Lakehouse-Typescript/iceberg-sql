@@ -1,4 +1,21 @@
 import { invalidArgument, SqlError } from '../shared/errors.ts';
+import { fixedWidthClockFieldDigits } from '../shared/numeric-constants.ts';
+import {
+  daysPerWeek,
+  hoursPerDayBigInt,
+  microsecondPrecision,
+  microsecondsPerMicrosecond,
+  microsecondsPerDay,
+  microsecondsPerHour,
+  microsecondsPerMillisecond,
+  microsecondsPerMinute,
+  microsecondsPerSecond,
+  minutesPerHourBigInt,
+  monthsPerYear,
+  secondsPerMinuteBigInt,
+  signed32Limit,
+  signed64Limit,
+} from './constants.ts';
 export type IntervalField =
   | 'year'
   | 'month'
@@ -41,25 +58,25 @@ export interface SqlInterval {
   readonly value: bigint;
 }
 
-export const microsPerDay = 86_400_000_000n;
+export const microsPerDay = microsecondsPerDay;
 const units = {
-  year: 12n,
+  year: monthsPerYear,
   month: 1n,
-  week: 7n * microsPerDay,
+  week: daysPerWeek * microsPerDay,
   day: microsPerDay,
-  hour: 3_600_000_000n,
-  minute: 60_000_000n,
-  second: 1_000_000n,
-  millisecond: 1000n,
-  microsecond: 1n,
+  hour: microsecondsPerHour,
+  minute: microsecondsPerMinute,
+  second: microsecondsPerSecond,
+  millisecond: microsecondsPerMillisecond,
+  microsecond: microsecondsPerMicrosecond,
 };
 type IntervalUnit = keyof typeof units;
 
 const minorLimits: Partial<Record<IntervalField, bigint>> = {
-  month: 12n,
-  hour: 24n,
-  minute: 60n,
-  second: 60n,
+  month: monthsPerYear,
+  hour: hoursPerDayBigInt,
+  minute: minutesPerHourBigInt,
+  second: secondsPerMinuteBigInt,
 };
 const fieldIndex = (field: IntervalField): number =>
   intervalFields.indexOf(field);
@@ -114,7 +131,7 @@ export function intervalEndUnit(type: SqlIntervalType): bigint {
 }
 
 function checked(value: bigint, type: SqlIntervalType): SqlInterval {
-  const limit = 1n << (calendarInterval(type) ? 31n : 63n);
+  const limit = calendarInterval(type) ? signed32Limit : signed64Limit;
   if (value < -limit || value >= limit) {
     throw new SqlError(
       'NUMERIC_OUT_OF_RANGE',
@@ -171,7 +188,13 @@ function numericField(
   if (limit !== undefined && whole >= limit) {
     throw invalidArgument(`Interval ${unit} field must be below ${limit}`);
   }
-  const part = match[2] ? BigInt(match[2].slice(0, 6).padEnd(6, '0')) : 0n;
+  const part = match[2]
+    ? BigInt(
+        match[2]
+          .slice(0, microsecondPrecision)
+          .padEnd(microsecondPrecision, '0'),
+      )
+    : 0n;
   return whole * units[unit] + part;
 }
 
@@ -288,10 +311,12 @@ export function formatInterval({ type, value }: SqlInterval): string {
     rest %= units[field];
     const digits =
       field === 'hour' || field === 'minute' || field === 'second'
-        ? String(whole).padStart(2, '0')
+        ? String(whole).padStart(fixedWidthClockFieldDigits, '0')
         : String(whole);
     return field === 'second' && rest
-      ? `${digits}.${String(rest).padStart(6, '0').replace(/0+$/, '')}`
+      ? `${digits}.${String(rest)
+          .padStart(microsecondPrecision, '0')
+          .replace(/0+$/, '')}`
       : digits;
   });
   let display = parts[0] ?? '';
@@ -302,7 +327,9 @@ export function formatInterval({ type, value }: SqlInterval): string {
       display = parts.join(start === 'year' ? '-' : ':');
     }
   }
-  return `INTERVAL '${sign}${display}' ${type.slice(9).toUpperCase()}`;
+  return `INTERVAL '${sign}${display}' ${type
+    .slice('interval '.length)
+    .toUpperCase()}`;
 }
 
 export function intervalField(

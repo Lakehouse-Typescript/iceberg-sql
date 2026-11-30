@@ -14,8 +14,8 @@ import {
   sqlString,
   asDecimal,
   promoteValue,
-  align,
 } from './values-core.ts';
+import { align } from './values-arithmetic.ts';
 import { keyPart } from './values-keys.ts';
 import { structFieldOrder } from './struct-order.ts';
 
@@ -186,6 +186,12 @@ export function compare(left: NonNull, right: NonNull): number {
     (typeof right === 'object' && right.kind === 'variant')
   ) {
     throw invalidArgument('VARIANT values are not comparable');
+  }
+  if (
+    (typeof left === 'object' && left.kind === 'file') ||
+    (typeof right === 'object' && right.kind === 'file')
+  ) {
+    throw invalidArgument('FILE values are not comparable');
   }
   throw invalidArgument(
     `Values are not comparable: ${sqlString(left)}, ${sqlString(right)}`,

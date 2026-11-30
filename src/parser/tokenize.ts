@@ -1,5 +1,13 @@
 import { SqlSyntaxError } from '../shared/errors.ts';
 import { SqlLimitError } from '../runtime/limits.ts';
+import {
+  hexadecimalRadix,
+  octalRadix,
+} from '../shared/numeric-constants.ts';
+import {
+  extendedUnicodeEscapeDigits, maximumUnicodeCodePoint, octalEscapeLength,
+  unicodeEscapeDigits,
+} from '../shared/unicode-constants.ts';
 
 export interface Token {
   readonly kind:
@@ -111,11 +119,12 @@ function readEscape(
 ): { text: string; end: number } {
   const end = offset + 1;
   if (escape === 'u' || escape === 'U') {
-    const length = escape === 'u' ? 4 : 8;
+    const length =
+      escape === 'u' ? unicodeEscapeDigits : extendedUnicodeEscapeDigits;
     const digits = sql.slice(end, end + length);
     if (digits.length === length && /^[\da-f]+$/i.test(digits)) {
-      const codePoint = Number.parseInt(digits, 16);
-      if (codePoint > 0x10ffff) {
+      const codePoint = Number.parseInt(digits, hexadecimalRadix);
+      if (codePoint > maximumUnicodeCodePoint) {
         throw new SqlSyntaxError(
           sql, offset, 'Invalid Unicode escape', end + length,
         );
@@ -123,11 +132,11 @@ function readEscape(
       return { text: String.fromCodePoint(codePoint), end: end + length };
     }
   }
-  const octal = sql.slice(offset, offset + 3);
+  const octal = sql.slice(offset, offset + octalEscapeLength);
   if (/^[0-3][0-7]{2}$/.test(octal)) {
     return {
-      text: String.fromCharCode(Number.parseInt(octal, 8)),
-      end: offset + 3,
+      text: String.fromCharCode(Number.parseInt(octal, octalRadix)),
+      end: offset + octalEscapeLength,
     };
   }
   if (escape === '0') {

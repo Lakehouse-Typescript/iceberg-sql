@@ -2,6 +2,8 @@ import type { Name, QName } from './ast.ts';
 import { SqlError, SqlSyntaxError } from '../shared/errors.ts';
 import { tokenize } from './tokenize.ts';
 import type { Token } from './tokenize.ts';
+import { maximumSqlNestingDepth } from './parser-limits.ts';
+import { isoDateLength } from '../values/constants.ts';
 
 const reserved = new Set([
   'select',
@@ -94,7 +96,9 @@ export abstract class TokenParser {
   }
 
   protected currentDate(): string {
-    return this.#currentDate ??= new Date().toISOString().slice(0, 10);
+    return this.#currentDate ??= new Date()
+      .toISOString()
+      .slice(0, isoDateLength);
   }
 
   protected peek(ahead = 0): Token {
@@ -183,8 +187,8 @@ export abstract class TokenParser {
   }
 
   protected nested<T>(next: () => T): T {
-    if (this.#depth >= 256) {
-      this.error('SQL nesting exceeds 256 levels');
+    if (this.#depth >= maximumSqlNestingDepth) {
+      this.error(`SQL nesting exceeds ${maximumSqlNestingDepth} levels`);
     }
     this.#depth++;
     try {

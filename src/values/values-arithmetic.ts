@@ -1,4 +1,12 @@
 import { invalidArgument, SqlError } from '../shared/errors.ts';
+import {
+  maximumDecimalPrecision,
+  maximumSigned32,
+  minimumSigned32,
+  nanosecondsPerMicrosecond,
+  signed32Bits,
+  signed64Bits,
+} from './constants.ts';
 import { nanosPerDay, shiftMonths, timestamp } from './timestamp.ts';
 import type { SqlTimestamp } from './timestamp.ts';
 import {
@@ -26,9 +34,8 @@ import {
   signedInteger,
   exactInteger,
   asDecimal,
-  valueType,
-  align,
 } from './values-core.ts';
+import { valueType } from './values-type.ts';
 
 import {
   decimalAggregateType,
@@ -39,6 +46,21 @@ import {
 import type { DecimalOperator, DecimalType } from './decimal-type.ts';
 
 type Arithmetic = DecimalOperator;
+
+export function align(
+  left: Decimal,
+  right: Decimal,
+): [bigint, bigint, number] {
+  if (left.scale === right.scale) {
+    return [left.coefficient, right.coefficient, left.scale];
+  }
+  const scale = Math.max(left.scale, right.scale);
+  return [
+    left.coefficient * power10(scale - left.scale),
+    right.coefficient * power10(scale - right.scale),
+    scale,
+  ];
+}
 
 function temporalType(
   value: SqlType,
@@ -209,7 +231,7 @@ export function finishDecimalAggregate(
 ): Decimal {
   const result = decimalAggregateType(
     name,
-    input ?? { precision: 38, scale: sum.scale },
+    input ?? { precision: maximumDecimalPrecision, scale: sum.scale },
   );
   return name === 'avg'
     ? decimalQuotient(sum, decimal(count), result)
@@ -231,17 +253,22 @@ function shiftTime(
   const step = subtract ? -by.value : by.value;
   if (isDate(value) && by.type === 'interval day') {
     return date(
-      Number(signedInteger(BigInt(value.day) + step / microsPerDay, 32)),
+      Number(
+        signedInteger(
+          BigInt(value.day) + step / microsPerDay,
+          signed32Bits,
+        ),
+      ),
     );
   }
   const epoch = instant(value);
   const result = calendarInterval(by.type)
     ? shiftMonths(epoch, step)
-    : epoch + step * 1000n;
+    : epoch + step * nanosecondsPerMicrosecond;
   if (type === 'date') {
-    return date(Number(signedInteger(result / nanosPerDay, 32)));
+    return date(Number(signedInteger(result / nanosPerDay, signed32Bits)));
   }
-  signedInteger(result / 1000n, 64);
+  signedInteger(result / nanosecondsPerMicrosecond, signed64Bits);
   return timestamp(result, type === 'timestamptz');
 }
 
@@ -263,7 +290,7 @@ function temporalArithmetic(
     }
     if (isDate(right) || isTimestamp(right)) {
       return interval(
-        (instant(left) - instant(right)) / 1000n,
+        (instant(left) - instant(right)) / nanosecondsPerMicrosecond,
         intervalResultType(type),
       );
     }
@@ -273,7 +300,7 @@ function temporalArithmetic(
           signedInteger(
             BigInt(left.day) +
               (op === '-' ? -1n : 1n) * exactInteger(right),
-            32,
+            signed32Bits,
           ),
         ),
       );
@@ -285,7 +312,12 @@ function temporalArithmetic(
     }
     if (isDate(right)) {
       return date(
-        Number(signedInteger(BigInt(right.day) + exactInteger(left), 32)),
+        Number(
+          signedInteger(
+            BigInt(right.day) + exactInteger(left),
+            signed32Bits,
+          ),
+        ),
       );
     }
   }
@@ -393,7 +425,7 @@ export function arithmetic(
   if (resultType === 'bigint') {
     return signedInteger(
       integerArithmetic(op, exactInteger(left), exactInteger(right)),
-      64,
+      signed64Bits,
     );
   }
   const result = numberArithmetic(op, sqlNumber(left), sqlNumber(right));
@@ -403,8 +435,8 @@ export function arithmetic(
     }
     if (
       !Number.isInteger(result) ||
-      result < -2147483648 ||
-      result > 2147483647
+      result < minimumSigned32 ||
+      result > maximumSigned32
     ) {
       throw new SqlError(
         'NUMERIC_OUT_OF_RANGE',

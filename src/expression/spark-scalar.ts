@@ -4,6 +4,10 @@ import type { ScalarCall } from './scalar-signature.ts';
 import { requireValue } from '../shared/require-value.ts';
 import { timestampDay } from '../values/timestamp.ts';
 import {
+  maximumDecimalPrecision, maximumSigned64, minimumSigned64, signed32Bits,
+  signed64LimitNumber,
+} from '../values/constants.ts';
+import {
   castDate,
   castInteger,
   date,
@@ -62,7 +66,7 @@ function scaleFloorOrCeil(
   if (places >= input.scale) {
     return input;
   }
-  if (places < -38) {
+  if (places < -maximumDecimalPrecision) {
     if (
       (ceil && input.coefficient > 0n) ||
       (!ceil && input.coefficient < 0n)
@@ -110,10 +114,10 @@ function floorOrCeil(
   if (Number.isNaN(result)) {
     return 0n;
   }
-  if (result >= 2 ** 63) {
-    return (1n << 63n) - 1n;
+  if (result >= signed64LimitNumber) {
+    return maximumSigned64;
   }
-  return result <= -(2 ** 63) ? -(1n << 63n) : BigInt(result);
+  return result <= Number(minimumSigned64) ? minimumSigned64 : BigInt(result);
 }
 
 export function sparkScalar(
@@ -130,7 +134,7 @@ export function sparkScalar(
         requireType(name, args.slice(1), integer, 'integer');
         return strict('decimal', ([value, scale]) => {
           const places = requireValue(scale, 'Missing rounding scale');
-          const position = Number(castInteger(places, 32));
+          const position = Number(castInteger(places, signed32Bits));
           return scaleFloorOrCeil(
             requireValue(value, 'Missing rounding operand'),
             name !== 'floor',
@@ -166,7 +170,7 @@ export function sparkScalar(
         const offset = requireValue(days, 'Missing number of days');
         const count =
           typeof offset === 'string'
-            ? castInteger(offset, 32)
+            ? castInteger(offset, signed32Bits)
             : exactInteger(offset);
         const epochDay = BigInt(
           day(requireValue(start, 'Missing start date')),
@@ -175,7 +179,7 @@ export function sparkScalar(
           Number(
             signedInteger(
               epochDay + (name === 'date_sub' ? -count : count),
-              32,
+              signed32Bits,
             ),
           ),
         );

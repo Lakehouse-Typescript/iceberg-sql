@@ -16,6 +16,7 @@ import type {
 import { QueryParser } from './query-parser.ts';
 import { qualified } from './token-parser.ts';
 import { SqlLimitError } from '../runtime/limits.ts';
+import { maximumSigned32 } from '../values/constants.ts';
 import type { SqlLimits } from '../runtime/limits.ts';
 
 class Parser extends QueryParser {
@@ -66,10 +67,30 @@ class Parser extends QueryParser {
     if (this.take('add')) {
       if (this.take('column')) {
         action = { type: 'add-column', column: this.columnDefinition() };
+      } else if (this.take('constraint')) {
+        action = {
+          type: 'add-constraint',
+          constraint: this.#constraintDefinition(),
+        };
       } else {
         this.expect('partition');
         this.expect('field');
         action = { type: 'add-partition', field: this.#partition() };
+      }
+    } else if (this.take('alter')) {
+      this.expect('column');
+      const column = this.name().name;
+      if (this.take('set')) {
+        this.expect('default');
+        action = {
+          type: 'update-column-default',
+          column,
+          value: this.expression(),
+        };
+      } else {
+        this.expect('drop');
+        this.expect('default');
+        action = { type: 'update-column-default', column, value: null };
       }
     } else if (this.take('rename')) {
       this.expect('column');
@@ -86,6 +107,8 @@ class Parser extends QueryParser {
     } else if (this.take('drop')) {
       if (this.take('column')) {
         action = { type: 'drop-column', column: this.name().name };
+      } else if (this.take('constraint')) {
+        action = { type: 'drop-constraint', name: this.name().name };
       } else {
         this.expect('partition');
         this.expect('field');
@@ -97,6 +120,9 @@ class Parser extends QueryParser {
       const name = this.name().name;
       this.expect('with');
       action = { type: 'replace-partition', name, field: this.#partition() };
+    } else if (this.take('validate')) {
+      this.expect('constraint');
+      action = { type: 'validate-constraint', name: this.name().name };
     } else {
       this.expect('create');
       const branch = this.take('branch');
@@ -167,9 +193,28 @@ class Parser extends QueryParser {
     const ifNotExists = this.ifNotExists();
     const target = this.qname();
     let columns: CreateTableStatement['columns'] = [];
+    let constraints: CreateTableStatement['constraints'] = [];
     if (this.take('(')) {
-      columns = this.list(() => this.columnDefinition());
+      type TableElement =
+        | {
+            type: 'constraint';
+            value: NonNullable<CreateTableStatement['constraints']>[number];
+          }
+        | { type: 'column'; value: CreateTableStatement['columns'][number] };
+      const readElement = (): TableElement => {
+        if (this.take('constraint')) {
+          return { type: 'constraint', value: this.#constraintDefinition() };
+        }
+        return { type: 'column', value: this.columnDefinition() };
+      };
+      const elements = this.list(readElement);
       this.expect(')');
+      columns = elements.flatMap((element) =>
+        element.type === 'column' ? [element.value] : []
+      );
+      constraints = elements.flatMap((element) =>
+        element.type === 'constraint' ? [element.value] : []
+      );
     }
     if (this.take('using')) {
       this.expect('iceberg');
@@ -179,6 +224,7 @@ class Parser extends QueryParser {
       ifNotExists,
       target,
       columns,
+      ...(constraints.length && { constraints }),
     };
     for (;;) {
       if (!statement.partitions && this.take('partitioned')) {
@@ -211,6 +257,37 @@ class Parser extends QueryParser {
     }
   }
 
+  #constraintDefinition(): NonNullable<
+    CreateTableStatement['constraints']
+  >[number] {
+    const name = this.name().name;
+    let constraint: NonNullable<CreateTableStatement['constraints']>[number];
+    if (this.take('check')) {
+      this.expect('(');
+      const expression = this.expression();
+      this.expect(')');
+      constraint = { name, type: 'check', expression, enforced: true };
+    } else if (this.take('unique')) {
+      this.expect('(');
+      const columns = this.list(() => this.name().name);
+      this.expect(')');
+      constraint = { name, type: 'unique', columns, enforced: true };
+    } else {
+      this.expect('primary');
+      this.expect('key');
+      this.expect('(');
+      const columns = this.list(() => this.name().name);
+      this.expect(')');
+      constraint = { name, type: 'primary-key', columns, enforced: true };
+    }
+    if (this.take('not')) {
+      this.expect('enforced');
+      return { ...constraint, enforced: false };
+    }
+    this.take('enforced');
+    return constraint;
+  }
+
   protected columnDefinition(
     struct = false,
   ): CreateTableStatement['columns'][number] {
@@ -219,12 +296,31 @@ class Parser extends QueryParser {
       this.expect(':');
     }
     const dataType = this.type();
-    const required = this.take('not');
-    if (required) {
-      this.expect('null');
+    let required = false;
+    let comment: string | undefined;
+    let defaultExpression: Expr | undefined;
+    for (;;) {
+      if (this.take('not')) {
+        this.expect('null');
+        required = true;
+      } else if (this.take('comment')) {
+        comment = this.string();
+      } else if (this.take('default')) {
+        if (defaultExpression !== undefined) {
+          this.error('A column can have only one DEFAULT expression');
+        }
+        defaultExpression = this.expression();
+      } else {
+        break;
+      }
     }
-    const comment = this.take('comment') ? this.string() : undefined;
-    return { name, dataType, required, comment };
+    return {
+      name,
+      dataType,
+      required,
+      comment,
+      ...(defaultExpression === undefined ? {} : { defaultExpression }),
+    };
   }
 
   #partition(): NonNullable<CreateTableStatement['partitions']>[number] {
@@ -246,7 +342,7 @@ class Parser extends QueryParser {
       if (
         !Number.isSafeInteger(argument) ||
         argument < 1 ||
-        argument > 2147483647
+        argument > maximumSigned32
       ) {
         this.error('Invalid partition transform width');
       }

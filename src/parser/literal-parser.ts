@@ -22,6 +22,7 @@ import type {
   SqlIntervalType,
 } from '../values/interval.ts';
 import { ExpressionParser } from './expression-parser.ts';
+import { expressionPrecedence } from './expression-precedence.ts';
 import { qualified } from './token-parser.ts';
 
 export abstract class LiteralParser extends ExpressionParser {
@@ -295,7 +296,7 @@ export abstract class LiteralParser extends ExpressionParser {
       this.expect('following');
       return { type: 'unbounded-following' };
     }
-    const offset = this.expression(7);
+    const offset = this.expression(expressionPrecedence.windowBound);
     if (this.take('preceding')) {
       return { type: 'preceding', offset };
     }
