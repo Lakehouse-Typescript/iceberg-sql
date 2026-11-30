@@ -107,6 +107,7 @@ export function selectRelation(
   parameters: SqlRow,
   subqueries: ReadonlyMap<Expr, SubqueryExpression>,
   includeEmptyAggregate: boolean,
+  maxStringLength: number,
 ): Relation {
   const { source, residual, wholeWherePushed, countRows } = input;
   const selection = prepareSelect(
@@ -115,6 +116,7 @@ export function selectRelation(
     residual,
     parameters,
     subqueries,
+    maxStringLength,
   );
   const quickCount = countOnly(selection, countRows);
   if (quickCount) {

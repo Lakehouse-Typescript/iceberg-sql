@@ -15,6 +15,8 @@ export interface SqlLimits {
   readonly maxSqlTokens?: number | undefined;
   /** Maximum rows delivered by table scans per statement. */
   readonly maxScannedRows?: number | undefined;
+  /** Maximum UTF-16 code units returned by repeat and padding functions. */
+  readonly maxStringLength?: number | undefined;
 }
 
 export interface SqlSessionOptions {
@@ -49,6 +51,7 @@ export class SqlLimitError extends SqlError<'LIMIT_EXCEEDED'> {
 
 const defaultRecursionLevel = 100;
 const defaultRecursionRows = 1_000_000;
+export const defaultMaxStringLength = 1_000_000;
 const restrictedWorkingMemoryBytes = 64 * 1024 * 1024;
 const restrictedDefaults: SqlLimits = {
   maxRecursionLevel: defaultRecursionLevel,
@@ -57,6 +60,7 @@ const restrictedDefaults: SqlLimits = {
   maxScannedRows: 1_000_000,
   maxResultRows: 10_000,
   maxWorkingMemoryBytes: restrictedWorkingMemoryBytes,
+  maxStringLength: defaultMaxStringLength,
 };
 
 function validateLimit(
@@ -84,6 +88,7 @@ export function resolveLimits(
     maxSqlLength: get('maxSqlLength'),
     maxSqlTokens: get('maxSqlTokens'),
     maxScannedRows: get('maxScannedRows'),
+    maxStringLength: get('maxStringLength') ?? defaultMaxStringLength,
   };
 }
 

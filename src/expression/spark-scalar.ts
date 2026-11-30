@@ -123,6 +123,7 @@ function floorOrCeil(
 export function sparkScalar(
   name: string,
   args: readonly SqlType[],
+  maxStringLength?: number,
 ): ScalarCall | undefined {
   switch (name) {
     case 'floor':
@@ -195,6 +196,6 @@ export function sparkScalar(
           day(requireValue(start, 'Missing start date')),
       );
     default:
-      return stringCall(name, args) ?? regexCall(name, args);
+      return stringCall(name, args, maxStringLength) ?? regexCall(name, args);
   }
 }

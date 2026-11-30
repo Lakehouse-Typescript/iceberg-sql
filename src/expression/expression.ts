@@ -213,6 +213,7 @@ function bindExpression<Input>(
     case 'call':
       return bindCall(expression, compile, typeOf, bindings.empty, {
         decimalTypeOf,
+        maxStringLength: context.maxStringLength,
         isConstant: (argument) => isConstant(argument, context),
         isFloat: (argument) =>
           expressionFieldType(argument, context) === 'float',

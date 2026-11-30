@@ -44,6 +44,7 @@ export async function mutateRows(
     source,
     signal,
     updateOptions,
+    planner.maxStringLength,
   );
   signal?.throwIfAborted();
   return { kind: 'write', ...(await target.mutate(request)) };

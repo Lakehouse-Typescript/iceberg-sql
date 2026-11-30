@@ -35,6 +35,7 @@ import { interval, isIntervalType } from '../values/interval.ts';
 import { arity, requireType, strict } from './scalar-signature.ts';
 import type { ScalarCall } from './scalar-signature.ts';
 import { sparkScalar } from './spark-scalar.ts';
+import { defaultMaxStringLength } from '../runtime/limits.ts';
 
 const numeric = new Set<SqlType>([
   'integer',
@@ -252,6 +253,7 @@ function dateTruncCall(
 export function scalarCall(
   name: string,
   args: readonly SqlType[],
+  maxStringLength = defaultMaxStringLength,
 ): ScalarCall | undefined {
   const [first = 'unknown', second = 'unknown'] = args;
   switch (name) {
@@ -358,6 +360,6 @@ export function scalarCall(
     case 'date_trunc':
       return dateTruncCall(args, first, second);
     default:
-      return sparkScalar(name, args);
+      return sparkScalar(name, args, maxStringLength);
   }
 }

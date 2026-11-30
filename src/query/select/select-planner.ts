@@ -48,6 +48,7 @@ function prepareInput(
   source: Relation,
   parameters: SqlRow,
   subqueries: ReadonlyMap<Expr, SubqueryExpression>,
+  maxStringLength: number,
 ) {
   const items = expandColumns(statement.columns, source.columns);
   if (!items.length) {
@@ -56,6 +57,7 @@ function prepareInput(
   const context: ExpressionContext = {
     columns: source.columns,
     parameters,
+    maxStringLength,
     subqueries,
   };
   const groupingExpression = (expression: Expr) => {
@@ -162,8 +164,11 @@ export function prepareSelect(
   residual: readonly Expr[],
   parameters: SqlRow,
   subqueries: ReadonlyMap<Expr, SubqueryExpression>,
+  maxStringLength: number,
 ) {
-  const input = prepareInput(statement, source, parameters, subqueries);
+  const input = prepareInput(
+    statement, source, parameters, subqueries, maxStringLength,
+  );
   const {
     items,
     context,

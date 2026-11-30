@@ -9,6 +9,7 @@ import type { SqlRow, SqlType, SqlValue } from '../values/values.ts';
 export interface ExpressionContext {
   readonly columns: readonly ScopeColumn[];
   readonly parameters: SqlRow;
+  readonly maxStringLength?: number | undefined;
   readonly computed?: ReadonlyMap<Expr, Evaluate>;
   readonly subqueries?: ReadonlyMap<Expr, SubqueryExpression>;
   readonly referenceTypes?: ReadonlyMap<Expr, SqlType>;

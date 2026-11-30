@@ -76,6 +76,10 @@ export class SessionPlanner {
     this.#restricted = restricted;
   }
 
+  get maxStringLength(): number {
+    return this.#limits.maxStringLength;
+  }
+
   plan(
     statement: SelectStatement,
     parameters: SqlRow,
@@ -131,6 +135,7 @@ export class SessionPlanner {
           parameters,
           subqueries,
           options?.includeEmptyAggregate ?? false,
+          this.#limits.maxStringLength,
         );
       }
     }

@@ -1,8 +1,7 @@
 import type { IcebergFieldType } from '../table-source/source.ts';
 import { isList, isMap, isStruct } from './values-core.ts';
 import type { SqlStruct, SqlValue } from './values-core.ts';
-
-const declaredOrders = new WeakMap<SqlStruct, readonly string[]>();
+import { setStructFieldOrder } from './struct-field-order.ts';
 
 export function orderedStruct(
   entries: readonly (readonly [string, SqlStruct['fields'][string]])[],
@@ -10,12 +9,8 @@ export function orderedStruct(
   const result: SqlStruct = {
     kind: 'struct', fields: Object.fromEntries(entries),
   };
-  declaredOrders.set(result, entries.map(([name]) => name));
+  setStructFieldOrder(result, entries.map(([name]) => name));
   return result;
-}
-
-export function structFieldOrder(value: SqlStruct): readonly string[] {
-  return declaredOrders.get(value) ?? Object.keys(value.fields);
 }
 
 type BindOrder = (value: SqlValue) => SqlValue;
@@ -47,7 +42,7 @@ export function bindStructOrder(
         fields = mapped;
       }
       const result: SqlStruct = { kind: 'struct', fields };
-      declaredOrders.set(result, order);
+      setStructFieldOrder(result, order);
       return result;
     };
   }

@@ -1,4 +1,5 @@
 import { invalidArgument } from '../shared/errors.ts';
+import { SqlLimitError, defaultMaxStringLength } from '../runtime/limits.ts';
 import { signed32Bits } from '../values/constants.ts';
 import { requireValue } from '../shared/require-value.ts';
 import { arity, requireType, strict } from './scalar-signature.ts';
@@ -73,20 +74,108 @@ function position(input: string, needle: string): number {
   return index;
 }
 
-function pad(input: string, length: number, fill: string, left: boolean) {
+function checkStringLength(
+  actual: number,
+  maximum: number,
+  operator: string,
+): void {
+  if (actual > maximum) {
+    throw new SqlLimitError(
+      'maxStringLength',
+      maximum,
+      actual,
+      `${operator.toUpperCase()} result exceeds maxStringLength ${maximum}`,
+      operator,
+    );
+  }
+}
+
+function codePointSize(input: string, maximum: number) {
+  let count = 0;
+  for (const _ of input) {
+    if (count === maximum) {
+      return { count, exhausted: false };
+    }
+    count++;
+  }
+  return { count, exhausted: true };
+}
+
+function prefixLength(input: string, count: number): number {
+  let length = 0;
+  let points = 0;
+  for (const point of input) {
+    if (points === count) {
+      break;
+    }
+    length += point.length;
+    points++;
+  }
+  return length;
+}
+
+function takeCodePoints(
+  input: string,
+  count: number,
+  maximum: number,
+  operator: string,
+) {
+  const points: string[] = [];
+  let length = 0;
+  for (const point of input) {
+    if (points.length === count) {
+      return { points, length, exhausted: false };
+    }
+    points.push(point);
+    length += point.length;
+    checkStringLength(length, maximum, operator);
+  }
+  return { points, length, exhausted: true };
+}
+
+function pad(
+  input: string,
+  length: number,
+  fill: string,
+  left: boolean,
+  maximum: number,
+  operator: string,
+) {
   const target = Math.max(0, length);
-  const points = Array.from(input);
-  if (target <= points.length) {
-    return points.slice(0, target).join('');
+  const sourceSize = codePointSize(input, target);
+  if (!sourceSize.exhausted || sourceSize.count === target) {
+    checkStringLength(prefixLength(input, target), maximum, operator);
+    return takeCodePoints(input, target, maximum, operator).points.join('');
   }
   if (!fill) {
+    checkStringLength(input.length, maximum, operator);
     return input;
   }
-  const padding = Array.from(fill);
-  const needed = target - points.length;
-  const full = fill.repeat(Math.floor(needed / padding.length));
-  const tail = padding.slice(0, needed % padding.length).join('');
-  return left ? full + tail + input : input + full + tail;
+  const needed = target - sourceSize.count;
+  const paddingSize = codePointSize(fill, needed);
+  if (!paddingSize.count) {
+    checkStringLength(input.length, maximum, operator);
+    return input;
+  }
+  let padText: string;
+  if (!paddingSize.exhausted || paddingSize.count === needed) {
+    const paddingLength = prefixLength(fill, needed);
+    checkStringLength(
+      input.length + paddingLength, maximum, operator,
+    );
+    padText = takeCodePoints(fill, needed, maximum, operator).points.join('');
+  } else {
+    const repeat = Math.floor(needed / paddingSize.count);
+    const remainder = needed % paddingSize.count;
+    const tailLength = prefixLength(fill, remainder);
+    const padLength = repeat * fill.length + tailLength;
+    checkStringLength(input.length + padLength, maximum, operator);
+    const tail = takeCodePoints(fill, remainder, maximum, operator).points
+      .join('');
+    padText = fill.repeat(repeat) + tail;
+  }
+  checkStringLength(input.length + padText.length, maximum, operator);
+  return left ? padText + input : input + padText;
 }
 
 function splitPart(input: string, delimiter: string, index: number): string {
@@ -111,6 +200,7 @@ function translate(input: string, matching: string, replacement: string) {
 export function stringCall(
   name: string,
   args: readonly SqlType[],
+  maximum = defaultMaxStringLength,
 ): ScalarCall | undefined {
   switch (name) {
     case 'startswith':
@@ -138,7 +228,10 @@ export function stringCall(
       requireType(name, args.slice(1, 2), integerTypes, 'integer length');
       requireType(name, args.slice(2), textTypes, 'string padding');
       return strict('string', ([input, length, fill = ' ']) =>
-        pad(text(input), integer(length), text(fill), name === 'lpad'),
+        pad(
+          text(input), integer(length), text(fill), name === 'lpad', maximum,
+          name,
+        ),
       );
     case 'split_part':
       arity(name, args, 3);
@@ -157,9 +250,12 @@ export function stringCall(
       arity(name, args, 2);
       requireType(name, args.slice(0, 1), textTypes, 'string');
       requireType(name, args.slice(1), integerTypes, 'integer count');
-      return strict('string', ([input, count]) =>
-        text(input).repeat(Math.max(0, integer(count))),
-      );
+      return strict('string', ([input, count]) => {
+        const value = text(input);
+        const repeat = Math.max(0, integer(count));
+        checkStringLength(value.length * repeat, maximum, name);
+        return value.repeat(repeat);
+      });
     case 'reverse':
       arity(name, args, 1);
       requireType(name, args, textOrList, 'string or list');

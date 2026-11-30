@@ -3,10 +3,16 @@ import { test } from 'node:test';
 import {
   decimal,
   memoryTable,
+  SqlLimitError,
   SqlSession,
   timestamp,
 } from '../../../src/index.ts';
-import type { Column, ScanRequest, TableProvider } from '../../../src/index.ts';
+import type {
+  Column,
+  ScanRequest,
+  SqlRow,
+  TableProvider,
+} from '../../../src/index.ts';
 import { parseSql } from '../../../src/parser/parse.ts';
 import { requireValue } from '../../../src/shared/require-value.ts';
 import { loadPartitionProgram } from '../../helpers/fixture-values.ts';
@@ -60,6 +66,64 @@ test('evaluates Spark-style string functions, including Unicode and null concate
   assert.deepEqual(
     parseSql("SELECT '9' || 8 + 3"),
     parseSql("SELECT ('9' || 8) + 3"),
+  );
+});
+
+test('limits repeat and padding output before allocating oversized strings', async () => {
+  const sql = new SqlSession({ limits: { maxStringLength: 8 } });
+  const result = await sql.query(
+    "SELECT repeat('xy', 4), lpad('x', 6, 'ab'), rpad('ab', 5, '😀')",
+  );
+  assert.deepEqual(result.rows, [['xyxyxyxy', 'ababax', 'ab😀😀😀']]);
+
+  const oversized: readonly (readonly [string, string, number])[] = [
+    ["SELECT repeat('x', 9)", 'repeat', 9],
+    ["SELECT lpad('x', 9)", 'lpad', 9],
+    ["SELECT rpad('x', 9)", 'rpad', 9],
+    ["SELECT lpad('x', 6, '😀')", 'lpad', 11],
+  ];
+  for (const [query, operator, actual] of oversized) {
+    await assert.rejects(sql.query(query), (error: unknown) => {
+      assert(error instanceof SqlLimitError);
+      assert.equal(error.limitName, 'maxStringLength');
+      assert.equal(error.limit, 8);
+      assert.equal(error.actual, actual);
+      assert.equal(error.operator, operator);
+      return true;
+    });
+  }
+  await assert.rejects(
+    new SqlSession().query("SELECT repeat('x', 1000001)"),
+    { sqlCode: 'LIMIT_EXCEEDED' },
+  );
+});
+
+test('casts lists, structs and maps to readable SQL strings', async () => {
+  const rows: readonly SqlRow[] = [[
+    { kind: 'list', elements: [1, null, 'x'] },
+    { kind: 'struct', fields: { name: 'Ada', score: 2 } },
+    { kind: 'map', entries: [['a', 1], ['b', null]] },
+  ]];
+  const sql = new SqlSession().register(
+    'complex_values',
+    memoryTable(
+      [
+        { name: 'items', type: 'list' },
+        { name: 'record', type: 'struct' },
+        { name: 'attributes', type: 'map' },
+      ],
+      rows,
+    ),
+  );
+
+  assert.deepEqual(
+    (
+      await sql.query(
+        'SELECT CAST(items AS STRING), CAST(record AS STRING), ' +
+          'CAST(attributes AS STRING) FROM complex_values',
+      )
+    ).rows,
+    [['[1, null, x]', '{Ada, 2}', '{a -> 1, b -> null}']],
   );
 });
 

@@ -17,7 +17,7 @@ import {
 } from './values-core.ts';
 import { align } from './values-arithmetic.ts';
 import { keyPart } from './values-keys.ts';
-import { structFieldOrder } from './struct-order.ts';
+import { structFieldOrder } from './struct-field-order.ts';
 
 type Primitive = string | number | bigint | boolean;
 type NonNull = Exclude<SqlValue, null>;

@@ -1,5 +1,6 @@
 import { invalidArgument, SqlError } from '../shared/errors.ts';
 import { fixedWidthClockFieldDigits } from '../shared/numeric-constants.ts';
+import { structFieldOrder } from './struct-field-order.ts';
 import {
   maximumDecimalExponent,
   maximumDecimalPrecision,
@@ -369,12 +370,24 @@ export function sqlString(value: Exclude<SqlValue, null>): string {
         throw invalidArgument('Cannot convert FILE to text');
     }
   }
-  if (isStruct(value) || isList(value) || isMap(value)) {
-    return JSON.stringify(value, (_key, part: unknown) =>
-      typeof part === 'bigint' ? String(part) : part,
-    );
+  if (isStruct(value)) {
+    return `{${structFieldOrder(value).map((name) =>
+      nestedSqlString(value.fields[name] ?? null),
+    ).join(', ')}}`;
+  }
+  if (isList(value)) {
+    return `[${value.elements.map(nestedSqlString).join(', ')}]`;
+  }
+  if (isMap(value)) {
+    return `{${value.entries.map(([key, item]) =>
+      `${nestedSqlString(key)} -> ${nestedSqlString(item)}`,
+    ).join(', ')}}`;
   }
   return String(value);
+}
+
+function nestedSqlString(value: SqlValue): string {
+  return value === null ? 'null' : sqlString(value);
 }
 
 export function sqlNumber(value: SqlValue): number {

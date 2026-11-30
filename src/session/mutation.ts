@@ -186,6 +186,7 @@ function merge(
   source: Relation,
   parameters: SqlRow,
   signal?: AbortSignal,
+  maxStringLength?: number,
 ): MutationRequest {
   const all = [...target, ...source.columns];
   const keys = mergeKeys(statement.on, target, source.columns);
@@ -213,6 +214,7 @@ function merge(
     }
     const context: ExpressionContext = {
       columns: columnsByMatch[match], parameters,
+      maxStringLength,
     };
     const test = when ? compilePredicate(when, context) : undefined;
     if (action.type === 'insert') {
@@ -267,6 +269,7 @@ export function mutationRequest(
   source?: Relation,
   signal?: AbortSignal,
   updateOptions?: { readonly columnFiles?: boolean },
+  maxStringLength?: number,
 ): MutationRequest {
   const { alias, schema, name } = statement.target;
   const target = provider.columns.map((column) => ({
@@ -281,9 +284,10 @@ export function mutationRequest(
       requireValue(source, 'Missing MERGE source'),
       parameters,
       signal,
+      maxStringLength,
     );
   }
-  const context = { columns: target, parameters };
+  const context = { columns: target, parameters, maxStringLength };
   let where: ScanPredicate;
   if (statement.where) {
     compilePredicate(statement.where, context);

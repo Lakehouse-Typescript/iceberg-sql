@@ -302,6 +302,7 @@ interface CallOptions {
   readonly decimalTypeOf: DecimalTypeOf;
   readonly isConstant: (expression: Expr) => boolean;
   readonly isFloat: (expression: Expr) => boolean;
+  readonly maxStringLength?: number | undefined;
 }
 
 function bindScalarCall<Input>(
@@ -309,11 +310,11 @@ function bindScalarCall<Input>(
   compile: Compile<Input>,
   typeOf: TypeOf,
   empty: Input,
-  { decimalTypeOf, isConstant, isFloat }: CallOptions,
+  { decimalTypeOf, isConstant, isFloat, maxStringLength }: CallOptions,
 ): Evaluate<Input> | undefined {
   const name = expression.function.name;
   const argumentTypes = expression.args.map(typeOf);
-  const bound = scalarCall(name, argumentTypes);
+  const bound = scalarCall(name, argumentTypes, maxStringLength);
   if (bound) {
     const args = expression.args.map(compile);
     const [operand, scale] = expression.args;
