@@ -21,7 +21,7 @@ import type {
   IcebergRow,
 } from '../../src/iceberg/write/writable-table-source.ts';
 import type { SchemaEdit } from '../../src/iceberg/write/table-command.ts';
-import { isRecord } from '../fixture-values.ts';
+import { isRecord } from '../helpers/fixture-values.ts';
 
 type Row = Record<string, boolean | number | bigint | string | null>;
 type SnapshotId = bigint | number;
@@ -78,7 +78,7 @@ export interface LakeTable extends IcebergAppendTable {
 }
 
 interface CreateOptions {
-  formatVersion?: 1 | 2 | 3;
+  formatVersion?: 1 | 2 | 3 | 4;
   partitionSpec?: {
     'spec-id': number;
     fields: {

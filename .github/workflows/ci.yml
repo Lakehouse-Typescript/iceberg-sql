@@ -64,7 +64,7 @@ jobs:
       - run: npm ci --no-audit --no-fund --prefer-offline
       - run: >-
           npx --no-install playwright-core install
-          --with-deps chromium firefox webkit
+          --with-deps --only-shell chromium firefox webkit
       - run: npm run test:runtime
 
   iceberg-workflows:
@@ -134,7 +134,7 @@ jobs:
           distribution: temurin
           java-version: '21'
           cache: maven
-          cache-dependency-path: test/interop/pom.xml
+          cache-dependency-path: test/interoperability/pom.xml
       - run: npm ci --no-audit --no-fund --prefer-offline
       - name: Verify the upstream tarball
         id: upstream

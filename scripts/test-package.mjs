@@ -109,7 +109,7 @@ try {
   );
   execFileSync(process.execPath, [
     '--experimental-strip-types',
-    join(root, 'bench', 'sql-workloads', 'smoke.ts'),
+    join(root, 'benchmarks', 'sql-workloads', 'smoke.ts'),
     join(directory, 'dist', 'index.js'),
   ], options);
   if (web) {

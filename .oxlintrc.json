@@ -82,7 +82,7 @@
     }
   ],
   "ignorePatterns": [
-    "test/fixtures/**",
+    "test/data/**",
     "test/**/*-fixture.mjs",
     "test/**/*-fixtures.mjs",
     "interop/*-fixture/**",

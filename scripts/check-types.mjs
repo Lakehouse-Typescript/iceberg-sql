@@ -9,7 +9,7 @@ const files = ts.sys.readDirectory(
   root,
   ['.ts', '.tsx', '.mts', '.cts'],
   ['**/node_modules/**'],
-  ['src/**/*', 'test/**/*', 'bench/**/*'],
+  ['src/**/*', 'test/**/*', 'benchmarks/**/*'],
 );
 const { report, finish } = lintDiagnostics('types');
 

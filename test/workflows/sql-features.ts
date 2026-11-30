@@ -11,7 +11,7 @@ import {
 } from '../../src/index.ts';
 import type { IcebergLocalCatalog, SqlRow } from '../../src/index.ts';
 import { requireValue } from '../../src/shared/require-value.ts';
-import { isRecord } from '../fixture-values.ts';
+import { isRecord } from '../helpers/fixture-values.ts';
 import {
   register,
   registerWritable,

@@ -16,7 +16,7 @@ import type {
   SqlTableDefinition,
 } from '../../src/index.ts';
 import { requireValue } from '../../src/shared/require-value.ts';
-import { isList, isRecord } from '../fixture-values.ts';
+import { isList, isRecord } from '../helpers/fixture-values.ts';
 import { registerWritable, rows, snapshot, tableModule } from './lake.ts';
 import type { Workflow } from './lake.ts';
 

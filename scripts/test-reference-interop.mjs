@@ -25,7 +25,9 @@ if (
 }
 
 const run = promisify(execFile);
-const fixture = fileURLToPath(new URL('../test/interop/', import.meta.url));
+const fixture = fileURLToPath(
+  new URL('../test/interoperability/', import.meta.url),
+);
 const jdk = (tool) => process.env.JAVA_HOME
   ? join(process.env.JAVA_HOME, 'bin', tool)
   : tool;

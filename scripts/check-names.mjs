@@ -10,7 +10,7 @@ const files = ts.sys.readDirectory(
   root,
   extensions,
   ['**/node_modules/**', '**/target/**'],
-  ['src/**/*', 'test/**/*', 'scripts/**/*', 'bench/**/*'],
+  ['src/**/*', 'test/**/*', 'scripts/**/*', 'benchmarks/**/*'],
 );
 const kebabCase = /^[a-z0-9]+(?:-[a-z0-9]+)*$/u;
 const camelCase = /^[a-z][a-zA-Z0-9]*$/u;

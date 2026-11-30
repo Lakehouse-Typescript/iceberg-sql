@@ -9,11 +9,12 @@ import { chromium, firefox, webkit } from 'playwright-core';
 import workerd from 'workerd';
 import { serveRestFixture } from './test-package-rest-fixture.mjs';
 
-const fixture = new URL('../test/runtime/query.mjs', import.meta.url);
+const fixture = new URL('../test/package-runtime/query.mjs', import.meta.url);
 const expected = {
   rows: [['9007199254740993', '12.50'], ['9007199254740994', '0.75']],
   total: '13.25',
   profiledRows: '2',
+  regex: [true, true, 'ref-X7'],
   denied: 'ACCESS_DENIED',
 };
 
@@ -159,7 +160,7 @@ export async function testWebPackage(consumer) {
 export async function testWebRestPackage(consumer) {
   const fixture = await serveRestFixture(consumer);
   try {
-    const source = new URL('../test/runtime/rest.mjs', import.meta.url);
+    const source = new URL('../test/package-runtime/rest.mjs', import.meta.url);
     const [browser, worker] = await Promise.all([
       buildConsumer(consumer, source),
       buildConsumer(consumer, source, ['workerd']),

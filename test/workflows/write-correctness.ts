@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {
-  binary, decimal, getSqlErrorCode, icebergLocalCatalog, SqlSession, time,
+  binary, decimal, file, getSqlErrorCode, icebergLocalCatalog, SqlSession, time,
   timestamp,
 } from '../../src/index.ts';
 import type {
@@ -11,6 +11,23 @@ import { partitionFields } from '../../src/iceberg/table-metadata.ts';
 import { registerWritable, rows } from './lake.ts';
 import type { Lake, Workflow } from './lake.ts';
 import { openSqlite } from './sql-features.ts';
+import { isList, isRecord } from '../helpers/fixture-values.ts';
+
+interface PlannedDataFile {
+  readonly file: {
+    readonly columnFiles?: readonly unknown[];
+    readonly recordCount?: bigint;
+    readonly deletionVector?: { readonly cardinality?: bigint };
+  };
+}
+
+interface FilePlanningTable {
+  planFiles(): Promise<readonly PlannedDataFile[]>;
+}
+
+function hasFilePlanningTable(value: unknown): value is FilePlanningTable {
+  return isRecord(value) && typeof value.planFiles === 'function';
+}
 
 async function withCatalog(
   lake: Lake,
@@ -525,6 +542,249 @@ export const writeCorrectness: Workflow[] = [
       const countSql = 'SELECT COUNT(*) FROM events WHERE ' + predicate;
       assert.equal((await sql.explain(countSql)).operator, 'CountRows');
       await rows(sql, countSql, [[1n]]);
+    },
+  },
+  {
+    id: 60,
+    title: 'Create and mutate native v4 tables with FILE and column files',
+    async run(lake) {
+      await withCatalog(lake, 'native-v4', async (sql, catalog) => {
+        await sql.execute(
+          'CREATE TABLE assets (' +
+            'id BIGINT NOT NULL, payload FILE, label STRING) ' +
+            "TBLPROPERTIES ('format-version' = '4', " +
+            "'write.delete.mode' = 'merge-on-read')",
+        );
+        const created = await catalog.loadTable({
+          namespace: ['app'], name: 'assets',
+        });
+        assert.equal(created.metadata?.['format-version'], 4);
+        assert.deepEqual(
+          created.schema.fields.map(({ id, name, type }) => [id, name, type]),
+          [[1, 'id', 'long'], [2, 'payload', 'file'], [9, 'label', 'string']],
+        );
+
+        const payload = file({
+          uri: null,
+          offset: null,
+          size: null,
+          content_type: 'text/plain',
+          checksum: null,
+          inline: binary(Uint8Array.of(65, 66, 67)),
+        });
+        await sql.execute(
+          "INSERT INTO assets VALUES (1, $1, 'new'), (2, NULL, 'kept')",
+          { parameters: [payload] },
+        );
+        await rows(sql, 'SELECT payload FROM assets WHERE id = 1', [
+          [payload],
+        ]);
+        await assert.rejects(
+          sql.query('SELECT id FROM assets WHERE payload = $1', {
+            parameters: [payload],
+          }),
+          /Values are not comparable: file, file/,
+        );
+        await rows(
+          sql,
+          'SELECT root_manifest IS NOT NULL FROM assets.snapshots',
+          [[true]],
+        );
+        await sql.execute(
+          "UPDATE assets SET label = 'column update' WHERE id = 1",
+          { update: { columnFiles: true } },
+        );
+        await rows(sql, 'SELECT label FROM assets WHERE id = 1', [
+          ['column update'],
+        ]);
+        const current = await catalog.loadTable({
+          namespace: ['app'], name: 'assets',
+        });
+        assert.ok(hasFilePlanningTable(current));
+        const [task] = await current.planFiles();
+        assert.equal(task?.file.columnFiles?.length, 1);
+
+        await sql.execute(
+          'CREATE TABLE legacy (id BIGINT NOT NULL) ' +
+            "TBLPROPERTIES ('format-version' = '3')",
+        );
+        await sql.execute('INSERT INTO legacy VALUES (17)');
+        await sql.execute(
+          "CALL lake.system.upgrade_table(table => 'app.legacy', " +
+            'format_version => 4)',
+        );
+        let upgraded = await catalog.loadTable({
+          namespace: ['app'], name: 'legacy',
+        });
+        assert.equal(upgraded.metadata?.['format-version'], 4);
+        await sql.execute('INSERT INTO legacy VALUES (18)');
+        upgraded = await catalog.loadTable({
+          namespace: ['app'], name: 'legacy',
+        });
+        assert.equal(upgraded.metadata?.['format-version'], 4);
+        await rows(sql, 'SELECT id FROM legacy ORDER BY id', [[17n], [18n]]);
+
+        await sql.execute('DELETE FROM assets WHERE id = 1');
+        await rows(sql, 'SELECT COUNT(*) FROM assets', [[1n]]);
+        const afterDelete = await catalog.loadTable({
+          namespace: ['app'], name: 'assets',
+        });
+        assert.ok(hasFilePlanningTable(afterDelete));
+        const remainingTasks = await afterDelete.planFiles();
+        assert.equal(remainingTasks.length, 1);
+        assert.equal(remainingTasks[0]?.file.recordCount, 2n);
+        assert.equal(
+          remainingTasks[0]?.file.deletionVector?.cardinality,
+          1n,
+        );
+        await rows(sql, 'SELECT id FROM assets', [[2n]]);
+      });
+    },
+  },
+  {
+    id: 61,
+    title: 'Define and validate v4 constraints through SQL',
+    async run(lake) {
+      await withCatalog(lake, 'v4-constraints', async (sql, catalog) => {
+        await sql.execute(
+          'CREATE TABLE guarded (' +
+            'id BIGINT, label STRING, ' +
+            'CONSTRAINT positive_id CHECK (id > 0), ' +
+            'CONSTRAINT unique_id UNIQUE (id), ' +
+            'CONSTRAINT primary_id PRIMARY KEY (id)) ' +
+            "TBLPROPERTIES ('format-version' = '4')",
+        );
+        const created = await catalog.loadTable({
+          namespace: ['app'], name: 'guarded',
+        });
+        assert.equal(created.metadata?.['format-version'], 4);
+        assert.equal(created.schema.fields[0]?.required, true);
+        const storedConstraints = created.metadata &&
+            'constraints' in created.metadata
+          ? created.metadata.constraints
+          : undefined;
+        assert.ok(isList(storedConstraints));
+        assert.deepEqual(
+          storedConstraints.filter(isRecord).map(({ name, type }) => [
+            name,
+            type,
+          ]),
+          [
+            ['positive_id', 'check'],
+            ['unique_id', 'unique'],
+            ['primary_id', 'primary-key'],
+          ],
+        );
+
+        await sql.execute("INSERT INTO guarded VALUES (1, 'ok')");
+        await assert.rejects(
+          sql.execute("INSERT INTO guarded VALUES (-1, 'bad')"),
+          /Constraint positive_id would be violated/,
+        );
+        await assert.rejects(
+          sql.execute("INSERT INTO guarded VALUES (1, 'duplicate')"),
+          /Constraint unique_id would be violated/,
+        );
+        await sql.execute(
+          'ALTER TABLE guarded ADD CONSTRAINT allowed_labels ' +
+            "CHECK (label IN ('ok', 'ready'))",
+        );
+        await sql.execute("INSERT INTO guarded VALUES (2, 'ready')");
+        await assert.rejects(
+          sql.execute("INSERT INTO guarded VALUES (3, 'unknown')"),
+          /Constraint allowed_labels would be violated/,
+        );
+        await sql.execute(
+          'ALTER TABLE guarded VALIDATE CONSTRAINT allowed_labels',
+        );
+        await sql.execute(
+          'ALTER TABLE guarded DROP CONSTRAINT allowed_labels',
+        );
+        await sql.execute("INSERT INTO guarded VALUES (3, 'unknown')");
+        await rows(sql, 'SELECT id FROM guarded ORDER BY id', [
+          [1n], [2n], [3n],
+        ]);
+      });
+    },
+  },
+  {
+    id: 62,
+    title: 'Use v4 write defaults through SQL table operations',
+    async run(lake) {
+      await withCatalog(lake, 'v4-defaults', async (sql, catalog) => {
+        await sql.execute(
+          'CREATE TABLE events (' +
+            "id BIGINT NOT NULL, label STRING DEFAULT 'created', " +
+            'event_time TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP) ' +
+            "TBLPROPERTIES ('format-version' = '4')",
+        );
+        await sql.execute('INSERT INTO events (id) VALUES (1), (2)');
+        await rows(sql, 'SELECT label FROM events ORDER BY id', [
+          ['created'], ['created'],
+        ]);
+        await rows(sql, 'SELECT COUNT(DISTINCT event_time) FROM events', [
+          [1n],
+        ]);
+
+        await sql.execute(
+          "ALTER TABLE events ADD COLUMN state STRING DEFAULT 'pending'",
+        );
+        await rows(sql, 'SELECT state FROM events ORDER BY id', [
+          ['pending'], ['pending'],
+        ]);
+        await sql.execute(
+          "ALTER TABLE events ALTER COLUMN state SET DEFAULT 'ready'",
+        );
+        await sql.execute('INSERT INTO events (id) VALUES (3)');
+        await sql.execute(
+          'ALTER TABLE events ALTER COLUMN state DROP DEFAULT',
+        );
+        await sql.execute('INSERT INTO events (id) VALUES (4)');
+        await rows(sql, 'SELECT state FROM events ORDER BY id', [
+          ['pending'], ['pending'], ['ready'], [null],
+        ]);
+        await sql.execute(
+          'ALTER TABLE events ADD COLUMN arrived_at TIMESTAMPTZ ' +
+            'DEFAULT CURRENT_TIMESTAMP',
+        );
+        const current = await catalog.loadTable({
+          namespace: ['app'], name: 'events',
+        });
+        const currentSchema = current.metadata?.schemas?.find(
+          ({ 'schema-id': id }) =>
+            id === current.metadata?.['current-schema-id'],
+        );
+        const arrivedAt = currentSchema?.fields.find(
+          ({ name }) => name === 'arrived_at',
+        );
+        assert.equal(
+          arrivedAt && 'initial-default' in arrivedAt
+            ? arrivedAt['initial-default']
+            : undefined,
+          undefined,
+        );
+        assert.deepEqual(arrivedAt?.['write-default'], {
+          type: 'apply',
+          function: {
+            catalog: 'sql_functions',
+            identifier: ['current_timestamp'],
+          },
+          arguments: [],
+        });
+        await sql.execute('INSERT INTO events (id) VALUES (5)');
+        await rows(
+          sql,
+          'SELECT COUNT(*) FROM events WHERE arrived_at IS NOT NULL',
+          [[1n]],
+        );
+
+        await sql.execute(
+          "CREATE TABLE legacy_defaults (id BIGINT NOT NULL, label STRING " +
+            "DEFAULT 'v3') TBLPROPERTIES ('format-version' = '3')",
+        );
+        await sql.execute('INSERT INTO legacy_defaults (id) VALUES (1)');
+        await rows(sql, 'SELECT label FROM legacy_defaults', [['v3']]);
+      });
     },
   },
 ];

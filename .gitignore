@@ -2,3 +2,5 @@ dist/
 node_modules/
 .benchmark/
 *.tsbuildinfo
+__pycache__/
+*.py[cod]
