@@ -240,6 +240,11 @@ await db.execute(`CREATE TABLE lake.reporting.events (
 ) USING ICEBERG PARTITIONED BY (region)`);
 ```
 
+For browser setup with a REST catalog, HTTP storage, and short-lived
+credentials, see the "Query a browser table with SQL" guide in
+`docs/configuration.md` in the
+[iceberg-typescript repository][typescript-repo].
+
 Use `writableIcebergSource(table)` to write to an open table. You can also
 write through an attached catalog. `execute()` supports `INSERT`, `DELETE`,
 `UPDATE`, and `MERGE INTO`. For `DELETE` and `UPDATE`, supported predicates
@@ -470,3 +475,5 @@ keep the rows needed for the result. Eligible filters on a join input are
 passed to its Iceberg scan so the scan can skip files. The join planner uses
 row estimates from global aggregates, set operations, `LIMIT`, and `OFFSET` to
 find small subquery inputs.
+
+[typescript-repo]: https://github.com/Lakehouse-Typescript/iceberg-typescript

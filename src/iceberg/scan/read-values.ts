@@ -308,6 +308,9 @@ export function convertIcebergValue(
   value: unknown,
   nanoseconds: boolean,
 ): SqlValue {
+  if (value === null) {
+    return null;
+  }
   return type === 'file'
     ? convertIcebergFile(name, value)
     : convertIcebergScalar(name, type, value, nanoseconds);

@@ -15,6 +15,9 @@ import type {
   NativeRow,
   NativeUpdate,
 } from '../write/row-mutations.ts';
+import {
+  isWholeHistoryMetadataTable,
+} from '../scan/metadata-table-source.ts';
 import type { IcebergMetadataTable } from '../scan/metadata-table-source.ts';
 import type { ScanPredicate } from '../../table-source/scan-predicate.ts';
 import type {
@@ -264,7 +267,25 @@ function wrapRead(
           catalog.scanMetadata,
           'Missing REST metadata reader',
         );
-        return scan.call(catalog, id, name, settings);
+        const selection = settings ?? {};
+        if (
+          publishedEmpty &&
+          !isWholeHistoryMetadataTable(name) &&
+          !hasSelection(selection)
+        ) {
+          return (async function* () {})();
+        }
+        return scan.call(
+          catalog,
+          id,
+          name,
+          isWholeHistoryMetadataTable(name)
+            ? selection
+            : publishedSelection(
+                selection,
+                hasSnapshot ? snapshotId : undefined,
+              ),
+        );
       },
     }),
     ...(catalog.scanAppends && {

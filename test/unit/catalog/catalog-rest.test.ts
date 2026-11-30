@@ -159,6 +159,90 @@ test('keeps published empty-table reads empty after a later write', async () => 
   assert.deepEqual(countSnapshots, []);
 });
 
+test('pins snapshot-scoped REST metadata reads to the published snapshot', async () => {
+  const scans: { name: string; snapshotId: number | bigint | undefined }[] = [];
+  const before = table('before', 9n, [], []);
+  const catalog: IcebergRestCatalog = {
+    listNamespaces: () => [],
+    listTables: () => [],
+    async loadTable() {
+      return before;
+    },
+    async append() {
+      return {
+        metadata: {
+          'current-schema-id': 0,
+          'current-snapshot-id': 10n,
+          schema: before.schema,
+          schemas: [before.schema],
+          snapshots: [{ 'snapshot-id': 10n, 'schema-id': 0 }],
+        },
+      };
+    },
+    async *scanMetadata(_id, name, settings) {
+      scans.push({ name, snapshotId: settings?.snapshotId });
+      yield {};
+    },
+  };
+  const loaded = await icebergRestCatalog(catalog).loadTable(id);
+  assert(hasAppend(loaded));
+  const published = await loaded.append(emptyRows());
+
+  await Array.fromAsync(published.scanMetadata?.('files', {}) ?? []);
+  await Array.fromAsync(
+    published.scanMetadata?.('files', { snapshotId: 7n }) ?? [],
+  );
+  await Array.fromAsync(published.scanMetadata?.('snapshots', {}) ?? []);
+  await Array.fromAsync(published.scanMetadata?.('all_files', {}) ?? []);
+  assert.deepEqual(scans, [
+    { name: 'files', snapshotId: 10n },
+    { name: 'files', snapshotId: 7n },
+    { name: 'snapshots', snapshotId: undefined },
+    { name: 'all_files', snapshotId: undefined },
+  ]);
+});
+
+test('keeps published empty metadata scans empty without loading later files', async () => {
+  const scans: string[] = [];
+  const before = table('before', 9n, [], []);
+  const catalog: IcebergRestCatalog = {
+    listNamespaces: () => [],
+    listTables: () => [],
+    async loadTable() {
+      return before;
+    },
+    async append() {
+      return {
+        metadata: {
+          'current-schema-id': 0,
+          'current-snapshot-id': -1n,
+          schema: before.schema,
+          schemas: [before.schema],
+          snapshots: [],
+        },
+      };
+    },
+    async *scanMetadata(_id, name) {
+      scans.push(name);
+      yield { file_path: 'later.parquet' };
+    },
+  };
+  const loaded = await icebergRestCatalog(catalog).loadTable(id);
+  assert(hasAppend(loaded));
+  const published = await loaded.append(emptyRows());
+
+  assert.deepEqual(
+    await Array.fromAsync(published.scanMetadata?.('files', {}) ?? []),
+    [],
+  );
+  assert.deepEqual(scans, []);
+  assert.deepEqual(
+    await Array.fromAsync(published.scanMetadata?.('snapshots', {}) ?? []),
+    [{ file_path: 'later.parquet' }],
+  );
+  assert.deepEqual(scans, ['snapshots']);
+});
+
 test('loads one matching state when write metadata cannot pin both schema and snapshot', async () => {
   const incompleteMetadata = [
     { schema: { fields: [] } },

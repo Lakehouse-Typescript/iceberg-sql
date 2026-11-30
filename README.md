@@ -80,6 +80,11 @@ Run `node query-orders.mjs /warehouse/orders` with your table directory.
 See the [API guide][iceberg-api] to find tables by name through a catalog,
 query older snapshots, or write to a table.
 
+For browser queries through a REST catalog, use the `iceberg-typescript`
+browser storage adapter with `SqlSession`. In the
+[iceberg-typescript repository][typescript-repo], open
+`docs/configuration.md` and the "Query a browser table with SQL" section.
+
 ## Documentation
 
 - Run queries, stream results, and set session limits. [API guide](docs/api.md)
@@ -116,3 +121,4 @@ retail operations, TPC-H, and TPC-DS workloads.
 [Apache License 2.0](LICENSE)
 
 [iceberg-api]: docs/api.md#work-with-iceberg
+[typescript-repo]: https://github.com/Lakehouse-Typescript/iceberg-typescript

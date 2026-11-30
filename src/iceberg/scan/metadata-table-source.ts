@@ -119,6 +119,13 @@ const schemas = {
 
 export type IcebergMetadataTable = keyof typeof schemas;
 
+export function isWholeHistoryMetadataTable(
+  name: IcebergMetadataTable,
+): boolean {
+  return name.startsWith('all_') ||
+    ['snapshots', 'history', 'refs', 'metadata_log_entries'].includes(name);
+}
+
 export function isMetadataTable(name: string): name is IcebergMetadataTable {
   return Object.hasOwn(schemas, name);
 }
@@ -148,10 +155,7 @@ export function metadataScanTable(
   if (!scan) {
     return;
   }
-  const wholeHistory =
-    name.startsWith('all_') ||
-    ['snapshots', 'history', 'refs', 'metadata_log_entries'].includes(name);
-  if (selection && wholeHistory) {
+  if (selection && isWholeHistoryMetadataTable(name)) {
     throw new SqlError(
       'INVALID_OPERATION',
       `Metadata table ${name} describes all retained snapshots`,
