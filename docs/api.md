@@ -69,6 +69,7 @@ const session = new SqlSession({
     maxRecursionRows: 100_000,
     maxResultRows: 10_000,
     maxWorkingMemoryBytes: 64 * 1024 * 1024,
+    maxStringLength: 1_000_000,
   },
 });
 ```
@@ -83,6 +84,9 @@ Each recursive CTE's limits include its first query, called the anchor. See
 
 `maxSqlLength` limits the statement length in UTF-16 code units.
 `maxSqlTokens` counts SQL tokens after comments and spaces are removed.
+`maxStringLength` caps results from `repeat`, `lpad`, and `rpad` in UTF-16 code
+units. It defaults to 1,000,000 in full-access and restricted sessions.
+Expressions support up to 256 operators or wrappers along a path.
 
 `maxScannedRows` counts every row that table providers deliver for a statement.
 It counts repeated scans and every row in each batch, even if a query later
@@ -181,6 +185,7 @@ values that fit the data and queries your application serves.
 | `maxScannedRows` | 1,000,000 provider-delivered rows |
 | `maxResultRows` | 10,000 output rows |
 | `maxWorkingMemoryBytes` | 64 MiB of estimated working memory |
+| `maxStringLength` | 1,000,000 UTF-16 code units per string function result |
 | `maxRecursionLevel` | 100 levels per recursive binding |
 | `maxRecursionRows` | 1,000,000 rows per recursive binding |
 
