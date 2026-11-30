@@ -315,3 +315,30 @@ test('covers the original spelling, Unicode characters and end of input', async 
     offset: 7, endOffset: unfinished.length, endLine: 2, endColumn: 7,
   });
 });
+
+test('bounds flat expression chains at the parser nesting limit', async () => {
+  const db = new SqlSession();
+  const maxOperators = 256;
+  const acceptedOr = Array(maxOperators + 1).fill('TRUE').join(' OR ');
+  const acceptedAdd = Array(maxOperators + 1).fill('1').join(' + ');
+  assert.deepEqual(
+    (await db.query(`SELECT ${acceptedOr}, ${acceptedAdd}`)).rows,
+    [[true, 257]],
+  );
+
+  const rejectedOr = Array(maxOperators + 2).fill('TRUE').join(' OR ');
+  const rejectedAdd = Array(maxOperators + 2).fill('1').join(' + ');
+  for (const expression of [rejectedOr, rejectedAdd]) {
+    await assert.rejects(db.query(`SELECT ${expression}`), {
+      sqlCode: 'SYNTAX_ERROR',
+      message: /SQL expression exceeds 256 operators or wrappers/,
+    });
+  }
+
+  const inner = Array(129).fill('1').join(' + ');
+  const combinedDepth = `(${inner}) + ` + Array(129).fill('1').join(' + ');
+  await assert.rejects(db.query(`SELECT ${combinedDepth}`), {
+    sqlCode: 'SYNTAX_ERROR',
+    message: /SQL expression exceeds 256 operators or wrappers/,
+  });
+});
