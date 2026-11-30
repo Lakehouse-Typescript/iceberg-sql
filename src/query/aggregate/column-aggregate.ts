@@ -304,6 +304,10 @@ export function prepareColumnAggregation(
         }
       }
     }
+    if (!indices.length && !groups.size) {
+      yield finishGroup(create(context.columns.map(() => null)));
+      return;
+    }
     yield* finish(groups.values());
   };
   const estimate = indices.reduce((total, index) => {

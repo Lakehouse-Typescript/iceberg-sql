@@ -293,6 +293,45 @@ test('merges exact partial column aggregates across scan partitions', async () =
   assert.equal(scan?.[8], 150n);
 });
 
+test('returns the empty global decimal aggregate when no files are planned', async () => {
+  const fields: readonly IcebergField[] = [
+    { name: 'amount', type: 'decimal(20,2)' },
+  ];
+  let scans = 0;
+  let partitions = 0;
+  const sql = new SqlSession().register(
+    't',
+    icebergSource(
+      {
+        schema: { fields },
+        exactColumnPredicates: true,
+        scanColumns() {
+          scans++;
+          throw new Error('The pruned table must not be scanned');
+        },
+        async runLocalColumnPartitions() {
+          partitions++;
+          return [];
+        },
+      },
+      fields,
+    ),
+  );
+
+  assert.deepEqual(
+    await sql.query('SELECT SUM(amount), COUNT(*) FROM t'),
+    {
+      columns: [
+        { name: 'sum(amount)', type: 'decimal', icebergType: 'decimal(30,2)' },
+        { name: 'count_star()', type: 'bigint' },
+      ],
+      rows: [[null, 0n]],
+    },
+  );
+  assert.equal(partitions, 1);
+  assert.equal(scans, 0);
+});
+
 test('merges ordered groups at partition boundaries before applying HAVING', async () => {
   const fields: readonly IcebergField[] = [
     { name: 'id', type: 'long', distinctValues: 100_000 },
