@@ -1,6 +1,9 @@
 import { SqlError } from '../../shared/errors.ts';
 import {
-  binary,
+  maximumDecimalPrecision, nanosecondsPerMicrosecond,
+} from '../../values/constants.ts';
+import {
+  binary, file,
   date,
   decimal,
   decimalAtScale,
@@ -8,7 +11,7 @@ import {
   time,
 } from '../../values/values.ts';
 import type {
-  Decimal, SqlType, SqlValue, SqlVariant,
+  Decimal, SqlFile, SqlType, SqlValue, SqlVariant,
 } from '../../values/values.ts';
 import type {
   Column,
@@ -19,6 +22,23 @@ import type {
 } from '../../table-source/source.ts';
 import { orderedStruct } from '../../values/struct-order.ts';
 import { timestamp } from '../../values/timestamp.ts';
+
+const decimalVectorCacheCapacity = 128;
+const decimalVectorCacheHitLimit = 128;
+
+type IcebergFileValue = Record<
+  string,
+  string | bigint | Uint8Array | null
+> & {
+  uri: string | null;
+  offset: bigint | null;
+  size: bigint | null;
+  content_type: string | null;
+  checksum: string | null;
+  inline: Uint8Array | null;
+};
+
+const sourceFiles = new WeakMap<SqlFile, IcebergFileValue>();
 
 export function icebergNestedType(
   declared?: IcebergFieldType,
@@ -59,6 +79,7 @@ function icebergColumnType(declared: IcebergFieldType): SqlType {
     case 'time':
     case 'binary':
     case 'variant':
+    case 'file':
     case 'boolean':
     case 'string':
       return type;
@@ -166,12 +187,104 @@ export function convertIcebergField(
     }
   }
   const native = typeof type === 'string' ? type : type.type;
+  if (native === 'file') {
+    return convertIcebergFile(name, value);
+  }
   return convertIcebergValue(
     name,
     icebergColumnType(type),
     value,
     native.endsWith('_ns'),
   );
+}
+
+function fileInteger(
+  name: string,
+  field: string,
+  value: unknown,
+): bigint | null {
+  if (value == null) {
+    return null;
+  }
+  if (
+    typeof value === 'bigint' ||
+    (typeof value === 'number' && Number.isSafeInteger(value))
+  ) {
+    return BigInt(value);
+  }
+  throw new SqlError(
+    'INVALID_RESPONSE',
+    `Iceberg column ${name} returned an invalid FILE ${field}`,
+  );
+}
+
+function convertIcebergFile(name: string, value: unknown): SqlFile {
+  if (typeof value !== 'object' || value === null) {
+    throw new SqlError(
+      'INVALID_RESPONSE',
+      `Iceberg column ${name} returned an invalid FILE value`,
+    );
+  }
+  const uri: unknown = Reflect.get(value, 'uri');
+  const contentType: unknown = Reflect.get(value, 'content_type');
+  const checksum: unknown = Reflect.get(value, 'checksum');
+  const bytes: unknown = Reflect.get(value, 'inline');
+  if (
+    (uri != null && typeof uri !== 'string') ||
+    (contentType != null && typeof contentType !== 'string') ||
+    (checksum != null && typeof checksum !== 'string') ||
+    (bytes != null && !(bytes instanceof Uint8Array))
+  ) {
+    throw new SqlError(
+      'INVALID_RESPONSE',
+      `Iceberg column ${name} returned an invalid FILE value`,
+    );
+  }
+  try {
+    const offset = fileInteger(name, 'offset', Reflect.get(value, 'offset'));
+    const size = fileInteger(name, 'size', Reflect.get(value, 'size'));
+    const source: IcebergFileValue = {
+      uri: uri ?? null,
+      offset,
+      size,
+      content_type: contentType ?? null,
+      checksum: checksum ?? null,
+      inline: bytes ?? null,
+    };
+    const result = file({
+      uri: source.uri,
+      offset: source.offset,
+      size: source.size,
+      content_type: source.content_type,
+      checksum: source.checksum,
+      inline: source.inline === null ? null : binary(source.inline),
+    });
+    sourceFiles.set(result, source);
+    return result;
+  } catch (error) {
+    throw new SqlError(
+      'INVALID_RESPONSE',
+      `Iceberg column ${name} returned an invalid FILE value`,
+      { cause: error },
+    );
+  }
+}
+
+export function writeIcebergFile(
+  value: SqlFile,
+): Record<string, string | bigint | Uint8Array | null> {
+  const source = sourceFiles.get(value);
+  if (source) {
+    return source;
+  }
+  return {
+    uri: value.uri,
+    offset: value.offset,
+    size: value.size,
+    content_type: value.content_type,
+    checksum: value.checksum,
+    inline: value.inline?.bytes ?? null,
+  };
 }
 
 function isIcebergInteger(value: unknown): value is bigint | number {
@@ -192,6 +305,17 @@ function icebergVariant(value: unknown): SqlVariant | undefined {
 export function convertIcebergValue(
   name: string,
   type: SqlType,
+  value: unknown,
+  nanoseconds: boolean,
+): SqlValue {
+  return type === 'file'
+    ? convertIcebergFile(name, value)
+    : convertIcebergScalar(name, type, value, nanoseconds);
+}
+
+function convertIcebergScalar(
+  name: string,
+  type: Exclude<SqlType, 'file'>,
   value: unknown,
   nanoseconds: boolean,
 ): SqlValue {
@@ -219,7 +343,7 @@ export function convertIcebergValue(
   if (type === 'timestamp' || type === 'timestamptz') {
     if (isIcebergInteger(value)) {
       return timestamp(
-        BigInt(value) * (nanoseconds ? 1n : 1_000n),
+        BigInt(value) * (nanoseconds ? 1n : nanosecondsPerMicrosecond),
         type === 'timestamptz',
       );
     }
@@ -267,9 +391,9 @@ export function icebergDecimalVector(
     }
     const value = decimal(text);
     if (recent) {
-      if (recent.size < 128) {
+      if (recent.size < decimalVectorCacheCapacity) {
         recent.set(text, { ...value });
-      } else if (hits < 128) {
+      } else if (hits < decimalVectorCacheHitLimit) {
         recent = undefined;
       }
     }
@@ -292,7 +416,7 @@ export function icebergDecimalVector(
         }
         return parsed.scale === scale
           ? parsed.coefficient
-          : decimalAtScale(parsed, 38, scale).coefficient;
+          : decimalAtScale(parsed, maximumDecimalPrecision, scale).coefficient;
       },
     }),
   };

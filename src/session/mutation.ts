@@ -32,7 +32,12 @@ type MergeKeys = readonly {
 
 export type MutationRequest = (
   | { type: 'delete'; where: ScanPredicate }
-  | { type: 'update'; where: ScanPredicate; update: UpdateRow }
+  | {
+      type: 'update';
+      where: ScanPredicate;
+      update: UpdateRow;
+      columnFiles?: boolean;
+    }
   | {
       type: 'merge';
       keys: MergeKeys;
@@ -261,6 +266,7 @@ export function mutationRequest(
   parameters: SqlRow,
   source?: Relation,
   signal?: AbortSignal,
+  updateOptions?: { readonly columnFiles?: boolean },
 ): MutationRequest {
   const { alias, schema, name } = statement.target;
   const target = provider.columns.map((column) => ({
@@ -305,5 +311,8 @@ export function mutationRequest(
     update: assignments(statement.assignments, target, context),
     where,
     signal,
+    ...(updateOptions?.columnFiles === undefined
+      ? {}
+      : { columnFiles: updateOptions.columnFiles }),
   };
 }

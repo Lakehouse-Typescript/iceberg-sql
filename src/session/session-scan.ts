@@ -287,7 +287,7 @@ function joinScanPredicates(
   provider: TableProvider,
   enforced: Map<number, ScanPredicate>,
 ): ScanPredicate[] {
-  const { joinKeys, parameters, reorder } = options;
+  const { joinKeys, parameters } = options;
   return localScanConditions(terms, columns, scope, joinKeys).flatMap(
     ({ expression, whereIndex }) => {
       const translated = translatePredicate(
@@ -296,7 +296,6 @@ function joinScanPredicates(
         parameters,
       );
       if (
-        reorder &&
         provider.exactColumnPredicates &&
         translated?.exact &&
         whereIndex !== undefined

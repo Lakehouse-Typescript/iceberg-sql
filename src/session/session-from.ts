@@ -7,7 +7,11 @@ import type {
   SnapshotClause,
   SnapshotRangeClause,
 } from '../parser/ast.ts';
-import { compilePredicate } from '../expression/expression.ts';
+import {
+  compilePredicate,
+  expressionChildren,
+  findColumnIndex,
+} from '../expression/expression.ts';
 import type { ScopeColumn } from '../expression/expression.ts';
 import {
   conjunctions,
@@ -39,8 +43,11 @@ import type {
 } from './session-plan.ts';
 import type { PredicateCandidate } from '../query/join/join.ts';
 import { requireValue } from '../shared/require-value.ts';
+import { referencedColumns } from '../query/subquery/subquery.ts';
 import type { BindSource } from './session-scan.ts';
 import { createBinding } from './session-scan.ts';
+
+const maxJoinColumnsForRequiredProjection = 8;
 
 export interface FromEnvironment {
   readonly scanRowsLimited: boolean;
@@ -148,13 +155,26 @@ export function planFrom(
       }),
     );
   }
+  const enforced = new Set(
+    inputs.flatMap(({ enforced }) => [...(enforced ?? [])]),
+  );
+  const wholeWherePushed =
+    statement.where &&
+    topTerms.every((_, index) => enforced.has(index))
+      ? true
+      : undefined;
+  const residualWhere = enforced.size
+    ? remainingWhere(topTerms, enforced)
+    : statement.where;
   return finish({
     relation: joinInOrder(
       sources,
       inputs.map(({ relation }) => relation),
       parameters,
-      statement.where,
+      { ...statement, where: residualWhere },
     ),
+    ...(enforced.size && { enforced }),
+    wholeWherePushed,
   });
 }
 
@@ -256,7 +276,7 @@ function reorderedSource({
     }
   }
   let required: Set<ScopeColumn> | undefined;
-  if (!wildcard && filtered.length <= 8) {
+  if (!wildcard && filtered.length <= maxJoinColumnsForRequiredProjection) {
     const where = remainingWhere(topTerms, applied);
     required = new Set(
       filtered.flatMap(({ columns }) =>
@@ -285,7 +305,7 @@ function joinInOrder(
   sources: readonly From[],
   inputs: readonly Relation[],
   parameters: SqlRow,
-  where?: Expr,
+  statement: SelectFromStatement,
 ): Relation {
   const groups: Relation[] = [];
   let group = requireValue(inputs[0], 'Expected a join input');
@@ -293,7 +313,18 @@ function joinInOrder(
     const join = requireValue(sources[index], 'Expected a join source').join;
     const next = requireValue(inputs[index], 'Expected a join input');
     if (join) {
-      group = explicitJoin(group, next, join, parameters);
+      const required =
+        (join.type === 'INNER JOIN' || join.type === 'CROSS JOIN') &&
+        !join.using &&
+        !join.natural
+          ? requiredJoinColumns(
+              statement,
+              [...group.columns, ...next.columns],
+              sources,
+              index,
+            )
+          : undefined;
+      group = explicitJoin(group, next, join, parameters, required);
     } else {
       groups.push(group);
       group = next;
@@ -304,7 +335,7 @@ function joinInOrder(
     return group;
   }
   const columns = groups.flatMap((relation) => relation.columns);
-  const conditions = impliedConjunctions(where)
+  const conditions = impliedConjunctions(statement.where)
     .map(({ expression }) => expression)
     .filter(
       (expression) =>
@@ -320,5 +351,40 @@ function joinInOrder(
   }
   return groups.reduce((left, right) =>
     joinRelations(left, right, 'CROSS JOIN', [], parameters),
+  );
+}
+
+function requiredJoinColumns(
+  statement: SelectFromStatement,
+  columns: readonly ScopeColumn[],
+  sources: readonly From[],
+  joinIndex: number,
+): ReadonlySet<ScopeColumn> | undefined {
+  if (
+    statement.columns.some(
+      ({ expr }) => expr.type === 'ref' && expr.name === '*',
+    )
+  ) {
+    return;
+  }
+  const references = referencedColumns({ ...statement, from: undefined });
+  const collect = (expression: Expr) => {
+    if (expression.type === 'ref') {
+      references.push(expression);
+      return;
+    }
+    expressionChildren(expression).forEach(collect);
+  };
+  for (const source of sources.slice(joinIndex + 1)) {
+    if (source.join?.on) {
+      collect(source.join.on);
+    }
+  }
+  return new Set(
+    columns.filter((column) =>
+      references.some((reference) =>
+        findColumnIndex([column], reference) === 0,
+      ),
+    ),
   );
 }

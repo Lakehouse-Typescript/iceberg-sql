@@ -3,6 +3,7 @@ import type {
   IcebergScanTable,
   IcebergSnapshotSelection,
 } from '../../table-source/source.ts';
+import { icebergScanBatchSize } from './scan-policy.ts';
 
 const files = {
   content: 'int',
@@ -185,7 +186,7 @@ export function metadataScanTable(
             schema[name] === 'json' && value !== null ? json(value) : value,
           );
         }
-        if (++rowCount < 1024) {
+        if (++rowCount < icebergScanBatchSize) {
           continue;
         }
         yield batch();

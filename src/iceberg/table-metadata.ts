@@ -1,4 +1,5 @@
 import { SqlError } from '../shared/errors.ts';
+import { minimumSigned64, signed64Limit } from '../values/constants.ts';
 import type {
   IcebergField,
   IcebergScanTable,
@@ -66,7 +67,7 @@ export function exactLong(value: SqlValue): bigint | undefined {
     return;
   }
   const number = BigInt(value);
-  if (number >= -(1n << 63n) && number < 1n << 63n) {
+  if (number >= minimumSigned64 && number < signed64Limit) {
     return number;
   }
 }

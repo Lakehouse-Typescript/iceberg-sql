@@ -35,7 +35,7 @@ import { identifierKey } from '../parser/identifiers.ts';
 import { profiled } from '../runtime/profile.ts';
 import { requireValue } from '../shared/require-value.ts';
 import { SessionPlanner } from './session-plan.ts';
-import type { QueryOptions, DdlResult } from './session.ts';
+import type { ExecuteOptions, DdlResult } from './session.ts';
 import type { ResolvedSqlLimits } from '../runtime/limits.ts';
 
 export interface CatalogBinding {
@@ -225,7 +225,7 @@ export async function createCatalogObject(
   tables: TableRegistry,
   catalogs: CatalogBindings,
   statement: CreateTableStatement | CreateNamespaceStatement,
-  options: QueryOptions,
+  options: ExecuteOptions,
   limits: ResolvedSqlLimits,
 ): Promise<DdlResult> {
   const parts = nameParts(statement.target);

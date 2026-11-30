@@ -1,4 +1,11 @@
 import { invalidArgument } from '../../shared/errors.ts';
+import { isSupportedIcebergFormatVersion } from '../format-version.ts';
+import type { IcebergFormatVersion } from '../format-version.ts';
+
+const httpStatus = Object.freeze({
+  notFound: 404,
+  conflict: 409,
+});
 import type { SqlTableDefinition } from './catalog-definition.ts';
 import type { IcebergRow } from '../write/writable-table-source.ts';
 import type { IcebergScanTable } from '../../table-source/source.ts';
@@ -55,7 +62,7 @@ export interface SqlCatalog {
 }
 
 type LocalDefinition = Omit<SqlTableDefinition, 'schema'> & {
-  formatVersion?: 1 | 2 | 3 | 4 | undefined;
+  formatVersion?: IcebergFormatVersion | undefined;
 };
 export type AppendDraft = {
   append(
@@ -98,10 +105,7 @@ function localDefinition({
   const formatVersion = raw === undefined ? undefined : Number(raw);
   if (
     formatVersion !== undefined &&
-    formatVersion !== 1 &&
-    formatVersion !== 2 &&
-    formatVersion !== 3 &&
-    formatVersion !== 4
+    !isSupportedIcebergFormatVersion(formatVersion)
   ) {
     throw invalidArgument(`Invalid Iceberg format version: ${raw}`);
   }
@@ -146,8 +150,8 @@ export function icebergLocalCatalog(
         return createTransaction(
           id,
           schema,
-          async (tx) => {
-            await tx.table.append(rows, options);
+          async (tableTransaction) => {
+            await tableTransaction.table.append(rows, options);
           },
           localDefinition(definition),
           options,
@@ -186,8 +190,9 @@ export function catalogError(
       return true;
     }
     const status = 'status' in error ? error.status : undefined;
-    return kind === 'exists' ? code === undefined && status === 409 :
-      status === 404;
+    return kind === 'exists'
+      ? code === undefined && status === httpStatus.conflict
+      : status === httpStatus.notFound;
   } catch {
     return false;
   }
@@ -198,10 +203,18 @@ export {
   partitionField,
   tableDefinition,
 } from './catalog-definition.ts';
+export {
+  icebergConstraintInput,
+  icebergDefaultValue,
+} from './catalog-v4.ts';
 export type {
   IcebergSqlColumnType,
-  SqlTableDefinition,
 } from './catalog-definition.ts';
+export type {
+  SqlConstraintEdit,
+  SqlConstraintInput,
+} from './catalog-v4.ts';
+export type { SqlTableDefinition } from './catalog-definition.ts';
 
 export { icebergRestCatalog } from './catalog-rest.ts';
 export type { IcebergRestCatalog } from './catalog-rest.ts';

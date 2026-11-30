@@ -14,6 +14,7 @@ export async function mutateRows(
   planner: SessionPlanner,
   parameters: SqlRow,
   signal?: AbortSignal,
+  updateOptions?: { readonly columnFiles?: boolean },
 ): Promise<ExecuteResult> {
   const name = tableName(statement.target);
   if (!target?.mutate) {
@@ -42,6 +43,7 @@ export async function mutateRows(
     parameters,
     source,
     signal,
+    updateOptions,
   );
   signal?.throwIfAborted();
   return { kind: 'write', ...(await target.mutate(request)) };

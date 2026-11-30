@@ -1,6 +1,9 @@
 import { invalidArgument, SqlError } from '../../shared/errors.ts';
 import {
-  convertIcebergField, icebergNestedType,
+  nanosecondsPerMicrosecond, signed32Bits, signed64Bits,
+} from '../../values/constants.ts';
+import {
+  convertIcebergField, icebergNestedType, writeIcebergFile,
 } from '../scan/read-values.ts';
 import { requireValue } from '../../shared/require-value.ts';
 import type {
@@ -24,6 +27,7 @@ import {
 } from '../../values/values.ts';
 import type { SqlValue } from '../../values/values.ts';
 import { asDecimal } from '../../values/values-core.ts';
+import { identifierKey } from '../../parser/identifiers.ts';
 
 export type IcebergValue =
   | null
@@ -55,8 +59,8 @@ function writeInteger(
     throw invalidArgument('Expected an Iceberg ' + type + ' numeric value');
   }
   return type === 'int'
-    ? Number(castInteger(value, 32))
-    : castInteger(value, 64);
+    ? Number(castInteger(value, signed32Bits))
+    : castInteger(value, signed64Bits);
 }
 
 function checkMapKey(
@@ -81,17 +85,41 @@ function writeNested(
   nested: IcebergNestedType | undefined,
 ): IcebergValue | undefined {
   if (nested?.type === 'struct' && isStruct(value)) {
-    return Object.fromEntries(
-      nested.fields
-        .filter(({ name }) => Object.hasOwn(value.fields, name))
-        .map((child) => [
+    const inputFields = new Map<string, string>();
+    for (const name of Object.keys(value.fields)) {
+      const key = identifierKey(name);
+      if (inputFields.has(key)) {
+        throw invalidArgument(`Ambiguous struct field: ${name}`);
+      }
+      inputFields.set(key, name);
+    }
+    const targetFields = new Map<string, IcebergField>();
+    for (const child of nested.fields) {
+      const key = identifierKey(child.name);
+      if (targetFields.has(key)) {
+        throw invalidArgument(`Ambiguous target struct field: ${child.name}`);
+      }
+      targetFields.set(key, child);
+    }
+    for (const name of inputFields.values()) {
+      if (!targetFields.has(identifierKey(name))) {
+        throw invalidArgument(`Unexpected struct field: ${name}`);
+      }
+    }
+    const output: [string, IcebergValue][] = [];
+    for (const child of nested.fields) {
+      const inputName = inputFields.get(identifierKey(child.name));
+      if (inputName !== undefined) {
+        output.push([
           child.name,
           writeValue(
-            requireValue(value.fields[child.name], 'Missing struct field'),
+            requireValue(value.fields[inputName], 'Missing struct field'),
             child,
           ),
-        ]),
-    );
+        ]);
+      }
+    }
+    return Object.fromEntries(output);
   }
   if (nested?.type === 'list' && isList(value)) {
     return value.elements.map((element) =>
@@ -143,6 +171,9 @@ function writeExtended(
   if (type === 'variant' && value.kind === 'variant') {
     return { metadata: value.metadata, value: value.value };
   }
+  if (type === 'file' && value.kind === 'file') {
+    return writeIcebergFile(value);
+  }
 }
 
 function writeScalar(
@@ -169,14 +200,14 @@ function writeScalar(
     isTimestamp(value) &&
     value.withTimeZone === type.startsWith('timestamptz')
   ) {
-    const divisor = type.endsWith('_ns') ? 1n : 1_000n;
+    const divisor = type.endsWith('_ns') ? 1n : nanosecondsPerMicrosecond;
     if (value.epochNanoseconds % divisor) {
       throw new SqlError(
         'NUMERIC_OUT_OF_RANGE',
         'Timestamp exceeds target precision. Use an explicit CAST to round it.',
       );
     }
-    return integer(value.epochNanoseconds / divisor, 64);
+    return integer(value.epochNanoseconds / divisor, signed64Bits);
   }
   if (type === 'boolean' && typeof value === 'boolean') {
     return value;

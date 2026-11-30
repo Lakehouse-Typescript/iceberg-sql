@@ -4,11 +4,14 @@ import { orderCapacity, orderKey, sortRows } from '../runtime/ordering.ts';
 import type { OrderKey } from '../runtime/ordering.ts';
 import {
   batchesFor,
+  filterBatch,
   flattenBatches,
+  mapBatch,
   transformBatches,
 } from '../query-plan/plan.ts';
 import type { Relation, RowBatch } from '../query-plan/plan.ts';
 import { requireValue } from '../shared/require-value.ts';
+import { memoryEstimateBytes } from '../runtime/memory-estimates.ts';
 import {
   estimatePageRows,
   queryBound,
@@ -16,16 +19,22 @@ import {
 import type { QueryTail, SetStatement } from '../parser/ast.ts';
 import { hashKey, rowKey } from '../values/values.ts';
 import type { HashKey, SqlRow } from '../values/values.ts';
+import type { ColumnBatch } from '../table-source/source.ts';
 import { setColumn, setPromoter } from './set-column.ts';
-import { measureRows, profiled } from '../runtime/profile.ts';
+import {
+  measureColumnBatches, measureRows, profiled,
+} from '../runtime/profile.ts';
 import { valueBytes, workingMemory } from '../runtime/working-memory.ts';
+import {
+  cooperativeYield, cooperativeYieldInterval,
+} from '../runtime/cooperative.ts';
 
 const setOperators = {
   union: 'Union',
   intersect: 'Intersect',
   except: 'Except',
 };
-const setEntryBytes = 40;
+const setEntryBytes = memoryEstimateBytes.hashEntryKey;
 
 function inputBatches(input: Relation, signal?: AbortSignal) {
   return batchesFor(input, signal) ?? (async function* () {
@@ -48,16 +57,20 @@ async function* scalarBatches(input: Relation, signal?: AbortSignal) {
     }
     return;
   }
-  yield* transformBatches(inputBatches(input, signal), function* (batch) {
-    for (const row of batch) {
-      yield requireValue(row[0], 'Missing set value');
-    }
-  });
+  yield* transformBatches(
+    inputBatches(input, signal),
+    (batch) => mapBatch(
+      batch,
+      (row) => requireValue(row[0], 'Missing set value'),
+      signal,
+    ),
+    signal,
+  );
 }
 
 interface SetReader<Input> {
   readonly batches: (input: Relation, signal?: AbortSignal) =>
-    AsyncIterable<Iterable<Input, unknown, unknown>, unknown, unknown>;
+    AsyncIterable<RowBatch<Input>, unknown, unknown>;
   readonly promote: (value: Input) => Input;
   readonly keyOf: (value: Input) => HashKey;
   readonly rowOf: (value: Input) => SqlRow;
@@ -72,19 +85,30 @@ function setReader<Input>(
   return async function* (signal?: AbortSignal):
     AsyncGenerator<RowBatch, void, unknown> {
     const read = (input: Relation, accepts?: (key: HashKey) => boolean) =>
-      transformBatches(batches(input, signal), function* (batch) {
-        for (const item of batch) {
-          signal?.throwIfAborted();
-          const value = promote(item);
-          if (!accepts || accepts(keyOf(value))) {
-            yield rowOf(value);
-          }
-        }
-      });
+      transformBatches(
+        batches(input, signal),
+        (batch) => {
+          const promoted = mapBatch(batch, promote, signal);
+          const accepted = accepts
+            ? filterBatch(
+                promoted,
+                (value) => accepts(keyOf(value)),
+                signal,
+              )
+            : promoted;
+          return mapBatch(accepted, rowOf, signal);
+        },
+        signal,
+      );
     const indexRight = async (add: (key: HashKey) => void) => {
+      let count = 0;
       for await (const batch of batches(right, signal)) {
-        for (const value of batch) {
-          signal?.throwIfAborted();
+        for await (const value of batch) {
+          if (signal && ++count % cooperativeYieldInterval === 0) {
+            await cooperativeYield(signal);
+          } else {
+            signal?.throwIfAborted();
+          }
           add(keyOf(promote(value)));
         }
       }
@@ -198,6 +222,41 @@ export function setRelation(
         keyOf: rowKey,
         rowOf: (row) => row,
       });
+  const plan = {
+    operator: setOperators[operation],
+    detail: all ? 'ALL' : 'DISTINCT',
+    inputs: [left.plan, right.plan],
+  };
+  const columnBatches =
+    operation === 'union' && all && left.columnBatches && right.columnBatches
+      ? (signal?: AbortSignal) => {
+          async function* concatenate(): AsyncGenerator<
+            ColumnBatch, void, unknown
+          > {
+            for (const input of [left, right]) {
+              const read = input.columnBatches;
+              if (!read) {
+                continue;
+              }
+              for await (const { rowCount, vectors } of read.call(
+                input,
+                signal,
+              )) {
+                yield {
+                  rowCount,
+                  vectors: vectors.map((vector, index) => {
+                    const promote = requireValue(
+                      promoters[index], 'Missing set column promoter',
+                    );
+                    return { get: (row: number) => promote(vector.get(row)) };
+                  }),
+                };
+              }
+            }
+          }
+          return measureColumnBatches(plan, concatenate(), signal);
+        }
+      : undefined;
   return profiled({
     columns,
     estimatedRows: estimateSetRows(
@@ -205,13 +264,10 @@ export function setRelation(
       left.estimatedRows,
       right.estimatedRows,
     ),
-    plan: {
-      operator: setOperators[operation],
-      detail: all ? 'ALL' : 'DISTINCT',
-      inputs: [left.plan, right.plan],
-    },
-    rows: (signal) => flattenBatches(batches(signal)),
+    plan,
+    rows: (signal) => flattenBatches(batches(signal), signal),
     batches,
+    ...(columnBatches && { columnBatches }),
   });
 }
 

@@ -12,6 +12,7 @@ import { snapshotRangeTable } from './snapshot-range.ts';
 import { SqlError } from '../../shared/errors.ts';
 import { requireValue } from '../../shared/require-value.ts';
 import { workingMemory } from '../../runtime/working-memory.ts';
+import { scanEstimate } from './scan-policy.ts';
 import type {
   Column,
   ColumnBatch,
@@ -89,7 +90,7 @@ function estimatedFraction(
     return predicate.op === 'and'
       ? estimates.reduce((left, right) => left * right, 1)
       : Math.min(
-          1,
+          scanEstimate.maxSelectivity,
           estimates.reduce((left, right) => left + right, 0),
         );
   }
@@ -97,41 +98,36 @@ function estimatedFraction(
   const ndv = column === undefined ? undefined : distinct.get(column);
   switch (predicate.op) {
     case 'eq':
-      return ndv ? 1 / ndv : 0.25;
+      return ndv
+        ? 1 / ndv
+        : scanEstimate.unknownEqualitySelectivity;
     case 'in':
-      return Math.min(1, predicate.values.length / (ndv ?? 8));
+      return Math.min(
+        scanEstimate.maxSelectivity,
+        predicate.values.length /
+          (ndv ?? scanEstimate.unknownInListDistinctValues),
+      );
     case 'lt':
     case 'lte':
     case 'gt':
     case 'gte':
-      return 0.33;
+      return scanEstimate.rangePredicateSelectivity;
     case 'is-null':
-      return 0.05;
+      return scanEstimate.nullPredicateSelectivity;
     default:
-      return 1;
+      return scanEstimate.maxSelectivity;
   }
 }
 
 function decimalScalesFor(
-  table: IcebergScanTable,
   fields: readonly IcebergField[],
 ): ReadonlyMap<string, number> {
   const scales = new Map<string, number>();
-  const physical = new Map(
-    table.schema?.fields.map(({ name, type }) => [name, type]),
-  );
   const decimalType = /^decimal\(\s*(\d+)\s*,\s*(\d+)\s*\)$/;
   for (const { name, type } of fields) {
-    const stored = physical.get(name);
     const declared = typeof type === 'string' && decimalType.exec(type);
-    const actual = typeof stored === 'string' && decimalType.exec(stored);
-    if (
-      declared &&
-      actual &&
-      Number(declared[1]) === Number(actual[1]) &&
-      Number(declared[2]) === Number(actual[2])
-    ) {
-      scales.set(name, Number(actual[2]));
+    if (declared) {
+      scales.set(name, Number(declared[2]));
     }
   }
   return scales;
@@ -212,12 +208,15 @@ function collectBatches(
     !table.runLocalColumnPartitions ||
     !where ||
     !estimatedRows ||
-    columns.length > 8
+    columns.length > scanEstimate.maxCollectedColumns
   ) {
     return;
   }
   const cells = estimatedRows * Math.max(1, columns.length);
-  const maximum = Math.min(0.2, 2_800_000 / cells);
+  const maximum = Math.min(
+    scanEstimate.maxPartitionCollectionSelectivity,
+    scanEstimate.maxPartitionCollectionCells / cells,
+  );
   if (!(estimatedFraction(where, distinct) <= maximum)) {
     return;
   }
@@ -338,7 +337,7 @@ export function icebergSource(
     ({ type }) => type === 'decimal',
   ).length;
   const decimalScales = decimalCount
-    ? decimalScalesFor(table, fields)
+    ? decimalScalesFor(fields)
     : new Map<string, number>();
   const bound: IcebergProjection = {
     snapshot,

@@ -44,7 +44,7 @@ export interface IcebergMutationTable extends IcebergAppendTable {
   updateWhere?(
     where: ScanPredicate,
     update: NativeUpdate,
-    options?: SqlOperationOptions,
+    options?: SqlOperationOptions & { columnFiles?: boolean },
   ): Promise<IcebergMutationTable>;
   mergeInto?(
     rows: AsyncIterable<NativeRow, unknown, unknown>,
@@ -131,7 +131,12 @@ export async function applyMutation(
     return table.updateWhere(
       request.where,
       (row) => nativePatch(request.update(sql(row))),
-      { signal },
+      {
+        signal,
+        ...(request.columnFiles === undefined
+          ? {}
+          : { columnFiles: request.columnFiles }),
+      },
     );
   }
   if (!table.mergeInto) {

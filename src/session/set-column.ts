@@ -1,4 +1,5 @@
 import { invalidArgument } from '../shared/errors.ts';
+import { signed32Bits } from '../values/constants.ts';
 import {
   icebergColumn, icebergNestedType,
 } from '../iceberg/scan/read-values.ts';
@@ -161,7 +162,7 @@ function promoteField(field: IcebergFieldType): Promote {
   }
   if (type === 'integer') {
     return (value) => value === null ? null
-      : Number(signedInteger(exactInteger(value), 32));
+      : Number(signedInteger(exactInteger(value), signed32Bits));
   }
   return (value) => promoteValue(value, type);
 }

@@ -1,9 +1,13 @@
 import { invalidArgument, SqlError } from '../../shared/errors.ts';
-import { icebergType, partitionField } from '../catalog/catalog.ts';
+import {
+  partitionField,
+} from '../catalog/catalog.ts';
 import { nameParts } from '../../session/table-references.ts';
 import type {
-  IcebergSqlColumnType, SqlOperationOptions,
+  IcebergSqlColumnType,
+  SqlOperationOptions,
 } from '../catalog/catalog.ts';
+import type { SqlConstraintEdit } from '../catalog/catalog-v4.ts';
 import { compileExpression } from '../../expression/expression.ts';
 import { partitionFields } from '../table-metadata.ts';
 import { snapshotSelection } from '../scan/snapshot-selection.ts';
@@ -22,18 +26,32 @@ import type {
 import { parseTableIdentifier } from '../../parser/parse.ts';
 import { sameIdentifier } from '../../parser/identifiers.ts';
 import { exactInteger } from '../../values/values.ts';
+import { maximumSigned32, signed32Bits } from '../../values/constants.ts';
+import {
+  isUpgradeableIcebergFormatVersion,
+  minimumIcebergFormatVersion,
+  upgradeableIcebergFormatVersions,
+} from '../format-version.ts';
+import type { UpgradeableIcebergFormatVersion } from '../format-version.ts';
 import type { SqlRow, SqlValue } from '../../values/values.ts';
+import { runV4TableAction } from './table-command-v4.ts';
 
 type SchemaEditor = {
   addColumn(
     name: string,
     type: IcebergSqlColumnType,
-    options?: { required?: boolean; doc?: string | undefined },
+    options?: {
+      required?: boolean;
+      doc?: string | undefined;
+      defaultValue?: unknown;
+    },
   ): unknown;
   renameColumn(name: string, next: string): unknown;
   deleteColumn(name: string): unknown;
   setIdentifierFields?(fields: readonly string[]): unknown;
+  updateColumnDefault?(name: string, value: unknown): unknown;
 };
+
 export type SchemaEdit = (editor: SchemaEditor) => void;
 export interface ExpireOptions extends SqlOperationOptions {
   olderThan?: bigint | undefined;
@@ -44,6 +62,17 @@ export interface CompactOptions extends RewriteOptions {
   selection?: { rewriteAll?: boolean | undefined };
 }
 export interface IcebergTableAdmin<T> {
+  upgrade?(
+    formatVersion: UpgradeableIcebergFormatVersion,
+    options?: SqlOperationOptions,
+  ): Promise<T>;
+  updateConstraints?(
+    edits: readonly SqlConstraintEdit[],
+    options?: SqlOperationOptions,
+  ): Promise<T>;
+  validateConstraints?(
+    options?: SqlOperationOptions & { names?: readonly string[] },
+  ): Promise<T>;
   updateSchema?(edit: SchemaEdit, options?: SqlOperationOptions): Promise<T>;
   updatePartitionSpec?(
     fields: readonly IcebergPartitionField[],
@@ -70,6 +99,7 @@ export interface IcebergTableAdmin<T> {
 
 type TableEdit = AlterTableStatement['action'];
 type ProcedureAction =
+  | { type: 'upgrade'; formatVersion: UpgradeableIcebergFormatVersion }
   | { type: 'fast-forward'; branch: string; to: string }
   | { type: 'rollback'; id: bigint }
   | { type: 'rollback-to-time'; at: bigint }
@@ -101,6 +131,7 @@ function bigintValue(value: SqlValue | undefined, name: string): bigint {
 }
 
 const procedureArguments = {
+  upgrade_table: ['table', 'format_version'],
   fast_forward: ['table', 'branch', 'to'],
   rollback_to_snapshot: ['table', 'snapshot_id'],
   rollback_to_timestamp: ['table', 'timestamp'],
@@ -111,6 +142,78 @@ const procedureArguments = {
 
 function isProcedure(name: string): name is keyof typeof procedureArguments {
   return Object.hasOwn(procedureArguments, name);
+}
+
+type ProcedureArgument = { expression: Expr; value: SqlValue };
+
+function procedureAction(
+  name: keyof typeof procedureArguments,
+  values: ReadonlyMap<string, ProcedureArgument>,
+  time: (key: string) => bigint | undefined,
+): ProcedureAction {
+  const value = (key: string) => values.get(key)?.value;
+  switch (name) {
+    case 'upgrade_table': {
+      const formatVersion = Number(
+        bigintValue(value('format_version'), 'format_version'),
+      );
+      if (!isUpgradeableIcebergFormatVersion(formatVersion)) {
+        throw invalidArgument(
+          'Unsupported format_version; use one of ' +
+            upgradeableIcebergFormatVersions.join(', '),
+        );
+      }
+      return { type: 'upgrade', formatVersion };
+    }
+    case 'fast_forward':
+      return {
+        type: 'fast-forward',
+        branch: nonempty(value('branch'), 'branch'),
+        to: nonempty(value('to'), 'to'),
+      };
+    case 'rollback_to_snapshot':
+      return {
+        type: 'rollback',
+        id: bigintValue(value('snapshot_id'), 'snapshot_id'),
+      };
+    case 'rollback_to_timestamp': {
+      const at = time('timestamp');
+      if (at === undefined) {
+        throw invalidArgument('Expected timestamp for rollback_to_timestamp');
+      }
+      return { type: 'rollback-to-time', at };
+    }
+    case 'rewrite_data_files': {
+      const rewriteAll = value('rewrite_all');
+      if (rewriteAll !== undefined && typeof rewriteAll !== 'boolean') {
+        throw invalidArgument('Expected a boolean for rewrite_all');
+      }
+      return { type: 'compact', rewriteAll };
+    }
+    case 'rewrite_manifests':
+      return { type: 'rewrite-manifests' };
+    case 'expire_snapshots': {
+      const retain = value('retain_last');
+      const retainLast =
+        retain === undefined
+          ? undefined
+          : Number(bigintValue(retain, 'retain_last'));
+      if (
+        retainLast !== undefined &&
+        (!Number.isSafeInteger(retainLast) ||
+          retainLast < 1 ||
+          retainLast > maximumSigned32)
+      ) {
+        throw invalidArgument(
+          `retain_last must be a positive ${signed32Bits}-bit integer`,
+        );
+      }
+      return {
+        type: 'expire',
+        options: { olderThan: time('older_than'), retainLast },
+      };
+    }
+  }
 }
 
 export function resolveProcedure(
@@ -134,7 +237,7 @@ export function resolveProcedure(
   if (named && args.some(({ name }) => name === undefined)) {
     throw invalidArgument('Use either positional or named procedure arguments');
   }
-  const values = new Map<string, { expression: Expr; value: SqlValue }>();
+  const values = new Map<string, ProcedureArgument>();
   args.forEach(({ name, value: expression }, index) => {
     const key = name ?? allowed[index];
     if (key === undefined || !allowed.includes(key) || values.has(key)) {
@@ -159,7 +262,6 @@ export function resolveProcedure(
     const name = requireValue(table.pop(), 'Missing table identifier');
     target = { name, schema: table.join('.'), path: table };
   }
-  const value = (key: string) => values.get(key)?.value;
   const time = (key: string): bigint | undefined => {
     const entry = values.get(key);
     if (!entry) {
@@ -172,74 +274,10 @@ export function resolveProcedure(
     const date = requireValue(result.asOf, 'Missing snapshot time');
     return BigInt(date instanceof Date ? date.getTime() : date);
   };
-  let action: ProcedureAction;
-  switch (name) {
-    case 'fast_forward':
-      action = {
-        type: 'fast-forward',
-        branch: nonempty(value('branch'), 'branch'),
-        to: nonempty(value('to'), 'to'),
-      };
-      break;
-    case 'rollback_to_snapshot':
-      action = {
-        type: 'rollback',
-        id: bigintValue(value('snapshot_id'), 'snapshot_id'),
-      };
-      break;
-    case 'rollback_to_timestamp': {
-      const at = time('timestamp');
-      if (at === undefined) {
-        throw invalidArgument('Expected timestamp for rollback_to_timestamp');
-      }
-      action = { type: 'rollback-to-time', at };
-      break;
-    }
-    case 'rewrite_data_files': {
-      const rewriteAll = value('rewrite_all');
-      if (rewriteAll !== undefined && typeof rewriteAll !== 'boolean') {
-        throw invalidArgument('Expected a boolean for rewrite_all');
-      }
-      action = { type: 'compact', rewriteAll };
-      break;
-    }
-    case 'rewrite_manifests':
-      action = { type: 'rewrite-manifests' };
-      break;
-    case 'expire_snapshots': {
-      const retain = value('retain_last');
-      const retainLast =
-        retain === undefined
-          ? undefined
-          : Number(bigintValue(retain, 'retain_last'));
-      if (
-        retainLast !== undefined &&
-        (!Number.isSafeInteger(retainLast) ||
-          retainLast < 1 ||
-          retainLast > 2147483647)
-      ) {
-        throw invalidArgument('retain_last must be a positive 32-bit integer');
-      }
-      action = {
-        type: 'expire',
-        options: { olderThan: time('older_than'), retainLast },
-      };
-      break;
-    }
-  }
+  const action = procedureAction(name, values, time);
   return { target, action, catalog };
 }
 
-type SchemaAction = Extract<
-  TableEdit,
-  {
-    type:
-      | 'add-column'
-      | 'rename-column'
-      | 'drop-column'
-      | 'set-identifier-fields';
-  }
->;
 type PartitionAction = Extract<
   TableEdit,
   {
@@ -247,35 +285,6 @@ type PartitionAction = Extract<
   }
 >;
 type TableSchema = Pick<IcebergScanTable, 'metadata' | 'schema'>;
-
-function schemaEdit(action: SchemaAction): SchemaEdit {
-  return (edit) => {
-    switch (action.type) {
-      case 'add-column': {
-        const { name, dataType, required, comment } = action.column;
-        edit.addColumn(name, icebergType(dataType), {
-          required,
-          doc: comment,
-        });
-        return;
-      }
-      case 'rename-column':
-        edit.renameColumn(action.column, action.name);
-        return;
-      case 'drop-column':
-        edit.deleteColumn(action.column);
-        return;
-      case 'set-identifier-fields':
-        if (!edit.setIdentifierFields) {
-          throw new SqlError(
-            'UNSUPPORTED_FEATURE',
-            'This Iceberg table does not support identifier fields',
-          );
-        }
-        edit.setIdentifierFields(action.columns);
-    }
-  };
-}
 
 function editPartitions(
   { metadata, schema }: TableSchema,
@@ -302,7 +311,7 @@ function editPartitions(
     throw new SqlError('COLUMN_NOT_FOUND', `Unknown partition field: ${drop}`);
   }
   const fields =
-    metadata['format-version'] === 1
+    metadata['format-version'] === minimumIcebergFormatVersion
       ? current.map((field) =>
           field === removed ? { ...field, transform: 'void' } : field,
         )
@@ -347,15 +356,17 @@ export function runTableAction<T>(
   signal?: AbortSignal,
 ): Promise<T> {
   signal?.throwIfAborted();
+  const v4Action = runV4TableAction(table, action, signal);
+  if (v4Action.handled) {
+    return requireValue(
+      v4Action.result,
+      `This Iceberg table does not support ${action.type}`,
+      'UNSUPPORTED_FEATURE',
+    );
+  }
   const options = { signal };
   let result: Promise<T> | undefined;
   switch (action.type) {
-    case 'add-column':
-    case 'rename-column':
-    case 'drop-column':
-    case 'set-identifier-fields':
-      result = table.updateSchema?.(schemaEdit(action), options);
-      break;
     case 'add-partition':
     case 'drop-partition':
     case 'replace-partition':

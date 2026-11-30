@@ -23,6 +23,7 @@ import type {
   IcebergSnapshotSelection,
 } from '../../table-source/source.ts';
 import { currentSchema } from '../table-metadata.ts';
+import type { UpgradeableIcebergFormatVersion } from '../format-version.ts';
 import type { IcebergPartitionField } from '../table-metadata.ts';
 import type {
   CompactOptions,
@@ -30,6 +31,7 @@ import type {
   RewriteOptions,
   SchemaEdit,
 } from '../write/table-command.ts';
+import type { SqlConstraintEdit } from './catalog-v4.ts';
 import { requireValue } from '../../shared/require-value.ts';
 
 type MetadataOptions = IcebergSnapshotSelection & SqlOperationOptions;
@@ -88,7 +90,7 @@ export interface IcebergRestCatalog
     id: SqlTableIdentifier,
     where: ScanPredicate,
     update: NativeUpdate,
-    options?: SqlOperationOptions,
+    options?: SqlOperationOptions & { columnFiles?: boolean },
   ): Promise<PublishedTable>;
   mergeInto?(
     id: SqlTableIdentifier,
@@ -98,6 +100,20 @@ export interface IcebergRestCatalog
   updateSchema?(
     id: SqlTableIdentifier,
     edit: SchemaEdit,
+    options?: SqlOperationOptions,
+  ): Promise<PublishedTable>;
+  updateConstraints?(
+    id: SqlTableIdentifier,
+    edits: readonly SqlConstraintEdit[],
+    options?: SqlOperationOptions,
+  ): Promise<PublishedTable>;
+  validateConstraints?(
+    id: SqlTableIdentifier,
+    options?: SqlOperationOptions & { names?: readonly string[] },
+  ): Promise<PublishedTable>;
+  upgrade?(
+    id: SqlTableIdentifier,
+    formatVersion: UpgradeableIcebergFormatVersion,
     options?: SqlOperationOptions,
   ): Promise<PublishedTable>;
   updatePartitionSpec?(
@@ -150,6 +166,9 @@ type WriteMethod =
   | 'updateWhere'
   | 'mergeInto'
   | 'updateSchema'
+  | 'updateConstraints'
+  | 'validateConstraints'
+  | 'upgrade'
   | 'updatePartitionSpec'
   | 'createRef'
   | 'fastForwardBranch'
@@ -255,6 +274,9 @@ function wrapWrites(
   const updateWhere = bind(() => catalog.updateWhere);
   const mergeInto = bind(() => catalog.mergeInto);
   const updateSchema = bind(() => catalog.updateSchema);
+  const updateConstraints = bind(() => catalog.updateConstraints);
+  const validateConstraints = bind(() => catalog.validateConstraints);
+  const upgrade = bind(() => catalog.upgrade);
   const partition = bind(() => catalog.updatePartitionSpec);
   const createRef = bind(() => catalog.createRef);
   const fastForwardBranch = bind(() => catalog.fastForwardBranch);
@@ -273,6 +295,9 @@ function wrapWrites(
       supportsUnmatchedNullMergeKeys: catalog.supportsUnmatchedNullMergeKeys,
     }),
     ...(updateSchema && { updateSchema }),
+    ...(updateConstraints && { updateConstraints }),
+    ...(validateConstraints && { validateConstraints }),
+    ...(upgrade && { upgrade }),
     ...(partition && {
       updatePartitionSpec(
         fields: readonly IcebergPartitionField[],
@@ -320,16 +345,16 @@ function tableAs(catalog: IcebergRestCatalog): SqlCatalog['createTableAs'] {
     if (catalog.createTableAs) {
       return catalog.createTableAs(id, definition, rows, options);
     }
-    const transaction = requireValue(
+    const createTransaction = requireValue(
       catalog.createTransaction,
       'Missing REST create transaction',
     );
-    return transaction.call(
+    return createTransaction.call(
       catalog,
       id,
       definition,
-      async (tx) => {
-        await tx.append(rows, options);
+      async (tableTransaction) => {
+        await tableTransaction.append(rows, options);
       },
       options,
     );

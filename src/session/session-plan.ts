@@ -188,18 +188,17 @@ export class SessionPlanner {
           alias.name,
           columns,
         );
-        const references = relation.rowNumber
-          ? tableReferenceCount(statement.in, alias.name) +
-            statement.bind
-              .slice(index + 1)
-              .reduce(
-                (count, binding) =>
-                  count +
-                  tableReferenceCount(binding.statement, alias.name),
-                0,
-              )
-          : 0;
-        scoped.set(key, reuse(relation, references === 1));
+        const references =
+          tableReferenceCount(statement.in, alias.name) +
+          statement.bind
+            .slice(index + 1)
+            .reduce(
+              (count, binding) =>
+                count +
+                tableReferenceCount(binding.statement, alias.name),
+              0,
+            );
+        scoped.set(key, references === 1 ? relation : reuse(relation));
       }
     }
     return this.plan(statement.in, parameters, scoped);

@@ -6,6 +6,7 @@ import type {
   IcebergRangeScanOptions,
   IcebergScanTable,
 } from '../../table-source/source.ts';
+import { icebergScanBatchSize } from './scan-policy.ts';
 
 type NativeRow = Readonly<Record<string, unknown>>;
 type ReadRange = (
@@ -83,7 +84,7 @@ async function* rangeBatches(
   for await (const row of records) {
     signal?.throwIfAborted();
     rows.push(row);
-    if (rows.length === 1024) {
+    if (rows.length === icebergScanBatchSize) {
       yield batch();
       rows = [];
     }

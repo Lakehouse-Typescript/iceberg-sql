@@ -8,6 +8,9 @@ import type {
   Expr, SnapshotClause, SnapshotRangeClause,
 } from '../../parser/ast.ts';
 import { timestamp, timestampMillis } from '../../values/timestamp.ts';
+import {
+  millisecondsPerDayBigInt, signed64Bits,
+} from '../../values/constants.ts';
 import { isDate, isTimestamp } from '../../values/values.ts';
 import type { SqlRow } from '../../values/values.ts';
 
@@ -33,14 +36,15 @@ export function snapshotSelection(
       return { snapshotId };
     }
     throw invalidArgument(
-      'VERSION AS OF expects a 64-bit snapshot ID or a branch or tag name',
+      `VERSION AS OF expects a ${signed64Bits}-bit snapshot ID ` +
+        'or a branch or tag name',
     );
   }
   if (isTimestamp(value)) {
     return { asOf: timestampMillis(value) };
   }
   if (isDate(value)) {
-    return { asOf: BigInt(value.day) * 86_400_000n };
+    return { asOf: BigInt(value.day) * millisecondsPerDayBigInt };
   }
   if (typeof value === 'string') {
     const time = /^\d{4}-\d{2}-\d{2}$/.test(value)

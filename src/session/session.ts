@@ -22,6 +22,7 @@ import { analyzePlan, analyzeRelation } from '../runtime/profile.ts';
 import type { AnalyzedPlanStep } from '../runtime/profile.ts';
 import type { SqlRow } from '../values/values.ts';
 import { abortableRows } from './session-relations.ts';
+import { memoryEstimateBytes } from '../runtime/memory-estimates.ts';
 import type { CatalogBinding, TableRegistry } from './session-catalogs.ts';
 import {
   resolveTables,
@@ -37,9 +38,16 @@ import type {
 import { executionSignal, workingMemory } from '../runtime/working-memory.ts';
 import { checkResultRows } from '../runtime/query-limits.ts';
 
-export interface QueryOptions extends SqlOperationOptions {
+export interface ReadOptions extends SqlOperationOptions {
   readonly parameters?: SqlRow;
 }
+
+export interface ExecuteOptions extends ReadOptions {
+  readonly update?: { readonly columnFiles?: boolean };
+}
+
+/** @deprecated Use ReadOptions for reads and ExecuteOptions for execute(). */
+export interface QueryOptions extends ExecuteOptions {}
 
 export interface QueryResult {
   readonly columns: readonly Column[];
@@ -138,7 +146,7 @@ export class SqlSession {
     return this;
   }
 
-  async explain(sql: string, options: QueryOptions = {}): Promise<PlanStep> {
+  async explain(sql: string, options: ReadOptions = {}): Promise<PlanStep> {
     options.signal?.throwIfAborted();
     const statement = this.#readStatement(sql);
     const tables = await resolveTables(
@@ -153,7 +161,7 @@ export class SqlSession {
 
   async explainAnalyze(
     sql: string,
-    options: QueryOptions = {},
+    options: ReadOptions = {},
   ): Promise<AnalyzedPlanStep> {
     options.signal?.throwIfAborted();
     const planningStarted = performance.now();
@@ -185,7 +193,7 @@ export class SqlSession {
 
   async stream(
     sql: string,
-    options: QueryOptions = {},
+    options: ReadOptions = {},
   ): Promise<QueryStream> {
     const signal = executionSignal(options.signal, this.#limits);
     return this.#openStream(sql, options.parameters ?? [], signal);
@@ -218,7 +226,7 @@ export class SqlSession {
     };
   }
 
-  async query(sql: string, options: QueryOptions = {}): Promise<QueryResult> {
+  async query(sql: string, options: ReadOptions = {}): Promise<QueryResult> {
     const signal = executionSignal(options.signal, this.#limits);
     const budget = workingMemory(signal);
     const { columns, rows: stream } = signal === options.signal
@@ -230,7 +238,7 @@ export class SqlSession {
     try {
       for await (const row of stream) {
         checkResultRows(limit, rows.length + 1);
-        memory?.row(row, 8);
+        memory?.row(row, memoryEstimateBytes.rowReference);
         rows.push(row);
       }
       return { columns, rows };
@@ -241,7 +249,7 @@ export class SqlSession {
 
   async execute(
     sql: string,
-    options: QueryOptions = {},
+    options: ExecuteOptions = {},
   ): Promise<ExecuteResult> {
     options.signal?.throwIfAborted();
     if (this.#restricted) {
@@ -283,7 +291,14 @@ export class SqlSession {
     const planner = new SessionPlanner(tables, this.#limits);
     return statement.type === 'insert'
       ? insertRows(statement, target, planner, parameters, signal)
-      : mutateRows(statement, target, planner, parameters, signal);
+      : mutateRows(
+        statement,
+        target,
+        planner,
+        parameters,
+        signal,
+        options.update,
+      );
   }
 
   async #manage(

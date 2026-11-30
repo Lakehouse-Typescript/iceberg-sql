@@ -26,6 +26,7 @@ import { profiled } from '../runtime/profile.ts';
 import { mergeTypes, promoteValue, valueType } from '../values/values.ts';
 import type { SqlRow, SqlType } from '../values/values.ts';
 import { requireValue } from '../shared/require-value.ts';
+import { memoryEstimateBytes } from '../runtime/memory-estimates.ts';
 import type { DrainInput } from './session-plan.ts';
 import {
   decimalTypeName,
@@ -35,8 +36,11 @@ import {
 } from '../values/decimal-type.ts';
 import type { DecimalType } from '../values/decimal-type.ts';
 import { sameIdentifier } from '../parser/identifiers.ts';
-import { workingMemory } from '../runtime/working-memory.ts';
+import { subqueryMemory } from '../runtime/working-memory.ts';
 import { checkResultRows } from '../runtime/query-limits.ts';
+import {
+  cooperativeYield, cooperativeYieldInterval,
+} from '../runtime/cooperative.ts';
 
 export const streamInput = () => false;
 export const drainInput = () => true;
@@ -205,10 +209,14 @@ export function reuse(relation: Relation, retainRankLimit = false): Relation {
     async *rows(signal) {
       cache ??= (async () => {
         const result: SqlRow[] = [];
-        const memory = workingMemory(signal)?.reserve('CommonTable');
+        const memory = subqueryMemory(signal, 'CommonTable');
+        let count = 0;
         try {
           for await (const row of relation.rows(signal)) {
-            memory?.row(row, 8);
+            if (signal && ++count % cooperativeYieldInterval === 0) {
+              await cooperativeYield(signal);
+            }
+            memory?.row(row, memoryEstimateBytes.rowReference);
             result.push(row);
           }
           // CTE references can reuse these rows until the statement ends.
@@ -235,8 +243,11 @@ export async function* abortableRows(
   let emitted = 0;
   for await (const row of source) {
     signal.throwIfAborted();
+    if (++emitted % cooperativeYieldInterval === 0) {
+      await cooperativeYield(signal);
+    }
     if (maxResultRows !== undefined) {
-      checkResultRows(maxResultRows, ++emitted);
+      checkResultRows(maxResultRows, emitted);
     }
     yield row;
   }

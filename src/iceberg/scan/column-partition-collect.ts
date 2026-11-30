@@ -1,8 +1,10 @@
 import { SqlError } from '../../shared/errors.ts';
+import { maximumSigned64, minimumSigned64 } from '../../values/constants.ts';
+import { memoryEstimateBytes } from '../../runtime/memory-estimates.ts';
+import {
+  maxCollectedPartitionBytes, maxCollectedPartitionRows,
+} from './scan-policy.ts';
 import type { IcebergColumnBatch } from '../../table-source/source.ts';
-
-const minimumLong = -(1n << 63n);
-const maximumLong = (1n << 63n) - 1n;
 
 async function countRows(
   input: AsyncIterable<IcebergColumnBatch, unknown, unknown>,
@@ -25,17 +27,19 @@ function packed(
     numbers &&= typeof value === 'number';
     longs &&=
       typeof value === 'bigint' &&
-      value >= minimumLong &&
-      value <= maximumLong;
+      value >= minimumSigned64 &&
+      value <= maximumSigned64;
     if (typeof value === 'string') {
-      bytes += 16 + value.length * 2;
+      bytes +=
+        memoryEstimateBytes.typedArrayView +
+        value.length * memoryEstimateBytes.utf16CodeUnit;
     } else if (
       value === null ||
       typeof value === 'boolean' ||
       typeof value === 'number' ||
       typeof value === 'bigint'
     ) {
-      bytes += 16;
+      bytes += memoryEstimateBytes.typedArrayView;
     } else {
       return;
     }
@@ -51,7 +55,7 @@ function packed(
         }
         return value;
       }),
-      bytes: values.length * 8,
+      bytes: values.length * memoryEstimateBytes.float64Element,
     };
   }
   if (longs) {
@@ -65,7 +69,7 @@ function packed(
         }
         return value;
       }),
-      bytes: values.length * 8,
+      bytes: values.length * memoryEstimateBytes.int64Element,
     };
   }
   return { values, bytes };
@@ -83,7 +87,7 @@ export async function run(
   let rows = 0;
   for await (const batch of input) {
     rows += batch.rowCount;
-    if (rows > 262_144) {
+    if (rows > maxCollectedPartitionRows) {
       return;
     }
     const columns: Record<string, ArrayLike<unknown>> = {};
@@ -94,7 +98,7 @@ export async function run(
         return;
       }
       bytes += vector.bytes;
-      if (bytes > 24 * 1024 * 1024) {
+      if (bytes > maxCollectedPartitionBytes) {
         return;
       }
       columns[name] = vector.values;

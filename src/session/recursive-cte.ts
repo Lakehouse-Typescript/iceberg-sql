@@ -18,6 +18,7 @@ import {
   workingMemory,
 } from '../runtime/working-memory.ts';
 import { inheritScanBudget } from '../runtime/query-limits.ts';
+import { memoryEstimateBytes } from '../runtime/memory-estimates.ts';
 import type { MemoryReservation } from '../runtime/working-memory.ts';
 
 export function recursiveTerms(
@@ -199,7 +200,7 @@ export function recursiveRelation(
                   maxRows,
               );
             }
-            currentMemory?.row(row, 8);
+            currentMemory?.row(row, memoryEstimateBytes.rowReference);
             rows.push(row);
             yield row;
             signal?.throwIfAborted();
