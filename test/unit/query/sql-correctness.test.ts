@@ -436,6 +436,45 @@ test('named join keys bind against both schemas even for projections that omit t
   );
 });
 
+test('keeps later named join keys through earlier ON joins', async () => {
+  const db = new SqlSession()
+    .register(
+      'a',
+      memoryTable(
+        [
+          { name: 'id', type: 'integer' },
+          { name: 'k', type: 'integer' },
+        ],
+        [[1, 10], [2, 20]],
+      ),
+    )
+    .register(
+      'b',
+      memoryTable([{ name: 'x', type: 'integer' }], [[1], [2]]),
+    )
+    .register(
+      'c',
+      memoryTable([{ name: 'k', type: 'integer' }], [[10]]),
+    );
+
+  assert.deepEqual(
+    (
+      await db.query(
+        'SELECT count(*) FROM a JOIN b ON a.id = b.x NATURAL JOIN c',
+      )
+    ).rows,
+    [[1n]],
+  );
+  assert.deepEqual(
+    (
+      await db.query(
+        'SELECT count(*) FROM a JOIN b ON a.id = b.x JOIN c USING (k)',
+      )
+    ).rows,
+    [[1n]],
+  );
+});
+
 test('plans nested derived join inputs once when resolving their schemas', async () => {
   const columns: readonly Column[] = [{ name: 'id', type: 'integer' }];
   const table = memoryTable(columns, [[1]]);

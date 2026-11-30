@@ -321,6 +321,7 @@ function joinInOrder(
               statement,
               [...group.columns, ...next.columns],
               sources,
+              inputs,
               index,
             )
           : undefined;
@@ -358,6 +359,7 @@ function requiredJoinColumns(
   statement: SelectFromStatement,
   columns: readonly ScopeColumn[],
   sources: readonly From[],
+  inputs: readonly Relation[],
   joinIndex: number,
 ): ReadonlySet<ScopeColumn> | undefined {
   if (
@@ -375,9 +377,22 @@ function requiredJoinColumns(
     }
     expressionChildren(expression).forEach(collect);
   };
-  for (const source of sources.slice(joinIndex + 1)) {
-    if (source.join?.on) {
-      collect(source.join.on);
+  for (let index = joinIndex + 1; index < sources.length; index++) {
+    const source = sources[index];
+    const join = source?.join;
+    if (!join) {
+      break;
+    }
+    if (join.on) {
+      collect(join.on);
+    }
+    for (const column of join.using ?? []) {
+      references.push({ type: 'ref', name: column.name });
+    }
+    if (join.natural) {
+      for (const column of inputs[index]?.columns ?? []) {
+        references.push({ type: 'ref', name: column.name });
+      }
     }
   }
   return new Set(
