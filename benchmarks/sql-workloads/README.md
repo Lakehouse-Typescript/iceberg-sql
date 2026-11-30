@@ -113,9 +113,10 @@ for each query pair. This keeps nearby measurements together if machine speed
 changes. The report also shows each engine's median time.
 
 Pass query IDs such as `05 09 15` after the usual arguments to run selected
-queries. Pass `--engine /path/to/index.js` to use a saved build with the Node
-runner. Pass `--baseline /path/to/report.json` to show how that build compares
-with Spark. Pass `--analyze` to collect a query plan in a separate run.
+queries. Add `--allow-subset --expected-workloads 3` to the comparison command
+to compare reports that keep those selected IDs. Use `--engine <path>` to run
+a saved build, or `--baseline <report.json>` to compare it with Spark. Pass
+`--analyze` to collect a query plan in a separate run.
 
 ### Compare runtime and peak memory per workload
 

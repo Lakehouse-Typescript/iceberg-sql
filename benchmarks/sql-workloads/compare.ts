@@ -37,6 +37,7 @@ const {
     baseline: { type: 'string' },
     'require-memory': { type: 'boolean' },
     'paired-speedup': { type: 'boolean' },
+    'allow-subset': { type: 'boolean' },
     'minimum-speedup': { type: 'string', default: '1' },
     'expected-workloads': { type: 'string', default: '0' },
   },
@@ -45,7 +46,7 @@ if (!sqlPath || !sparkPath || extra.length) {
   throw new Error(
     'Usage: compare.ts <iceberg-sql.json> <spark.json> ' +
       '[--baseline <iceberg-sql-baseline.json>] [--require-memory] ' +
-      '[--paired-speedup] [--minimum-speedup 2] ' +
+      '[--paired-speedup] [--allow-subset] [--minimum-speedup 2] ' +
       '[--expected-workloads 100]',
   );
 }
@@ -150,12 +151,24 @@ function summarize(report: Report) {
     a.name.localeCompare(b.name),
   );
   assert(queries.length > 0, `${report.engine} has no workloads`);
-  assert.deepEqual(
-    queries.map(({ name }) => name.split('-', 1)[0]),
-    Array.from({ length: queries.length }, (_, i) =>
-      String(i + 1).padStart(Math.max(2, String(queries.length).length), '0'),
-    ),
-  );
+  const ids = queries.map(({ name }) => name.split('-', 1)[0]);
+  if (values['allow-subset']) {
+    assert(
+      ids.every((id) => id !== undefined && /^\d+$/.test(id)),
+      'Numeric workload IDs',
+    );
+    assert.equal(new Set(ids).size, ids.length, 'Unique workload IDs');
+  } else {
+    assert.deepEqual(
+      ids,
+      Array.from({ length: queries.length }, (_, i) =>
+        String(i + 1).padStart(
+          Math.max(2, String(queries.length).length),
+          '0',
+        ),
+      ),
+    );
+  }
   return queries.map(({ name, samplesMs, peakRssKiB, error }) => {
     assert(error == null, `${report.engine} ${name}: ${error}`);
     assert.equal(

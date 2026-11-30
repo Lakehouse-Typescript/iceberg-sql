@@ -10,11 +10,13 @@ from pathlib import Path
 from urllib.parse import unquote, urlparse
 
 import duckdb
-from random_workloads import generate
+from random_workloads import generate, generate_additional, generate_challenge
 
 
-WORKLOAD_GENERATOR_VERSION = 2
+WORKLOAD_GENERATOR_VERSION = 4
 DEFAULT_WORKLOAD_COUNT = 100
+ADDITIONAL_WORKLOAD_COUNT = 50
+CHALLENGE_WORKLOAD_COUNT = 10
 
 
 def encode(value):
@@ -33,8 +35,37 @@ def local_path(value):
 
 
 def reference_queries(database, seed, count):
+    original_count = min(count, DEFAULT_WORKLOAD_COUNT)
+    definitions = generate(database, seed, original_count)
+    if count > DEFAULT_WORKLOAD_COUNT:
+        additional_count = min(
+            count - DEFAULT_WORKLOAD_COUNT,
+            ADDITIONAL_WORKLOAD_COUNT,
+        )
+        definitions.extend(
+            generate_additional(
+                database,
+                seed,
+                additional_count,
+                DEFAULT_WORKLOAD_COUNT,
+                (sql for _, sql in definitions),
+            ),
+        )
+    if count > DEFAULT_WORKLOAD_COUNT + ADDITIONAL_WORKLOAD_COUNT:
+        challenge_count = (
+            count - DEFAULT_WORKLOAD_COUNT - ADDITIONAL_WORKLOAD_COUNT
+        )
+        definitions.extend(
+            generate_challenge(
+                database,
+                seed,
+                challenge_count,
+                DEFAULT_WORKLOAD_COUNT + ADDITIONAL_WORKLOAD_COUNT,
+                (sql for _, sql in definitions),
+            ),
+        )
     workloads = []
-    for name, sql in generate(database, seed, count):
+    for name, sql in definitions:
         result = database.execute(sql)
         workloads.append({
             'name': name,
@@ -65,8 +96,12 @@ def main():
     parser.add_argument('--query-seed', type=int)
     parser.add_argument('--workloads', type=int, default=DEFAULT_WORKLOAD_COUNT)
     args = parser.parse_args()
-    if args.workloads < 1:
-        parser.error('--workloads must be positive')
+    maximum_workloads = (
+        DEFAULT_WORKLOAD_COUNT + ADDITIONAL_WORKLOAD_COUNT +
+        CHALLENGE_WORKLOAD_COUNT
+    )
+    if not 1 <= args.workloads <= maximum_workloads:
+        parser.error(f'--workloads must be between 1 and {maximum_workloads}')
     directory = args.directory.resolve()
     query_seed = args.query_seed
     if query_seed is None:
