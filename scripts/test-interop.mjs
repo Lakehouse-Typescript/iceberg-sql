@@ -53,7 +53,9 @@ try {
     join(consumer, 'package.json'),
     '{"private":true,"type":"module"}\n',
   );
-  await cp(join(root, 'test', 'interop'), consumer, { recursive: true });
+  await cp(join(root, 'test', 'interoperability'), consumer, {
+    recursive: true,
+  });
 
   const sql = candidate ? resolve(candidate) : packSql();
   run([

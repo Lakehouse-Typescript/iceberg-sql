@@ -97,7 +97,10 @@ jobs:
             "$archive"
           ICEBERG_TABLE_MODULE=$(cd "$deps" && \
             node -p "require.resolve('iceberg-typescript/table')")
+          ICEBERG_TYPESCRIPT_MODULE=$(cd "$deps" && \
+            node -p "require.resolve('iceberg-typescript')")
           export ICEBERG_TABLE_MODULE
+          export ICEBERG_TYPESCRIPT_MODULE
           npm run workflows
 
   iceberg-interop:

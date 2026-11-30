@@ -5,6 +5,7 @@ import { delivery } from './delivery.ts';
 import { createLake } from './lake.ts';
 import type { Lake } from './lake.ts';
 import { snapshots } from './snapshots.ts';
+import { restCatalogV4 } from './catalog-rest-v4.ts';
 import { sqlFeatures } from './sql-features.ts';
 import { writeCorrectness } from './write-correctness.ts';
 
@@ -14,6 +15,7 @@ const workflows = [
   ...delivery,
   ...sqlFeatures,
   ...writeCorrectness,
+  ...restCatalogV4,
 ].sort((a, b) => a.id - b.id);
 assert.deepEqual(
   workflows.map(({ id }) => id),

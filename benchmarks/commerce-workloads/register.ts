@@ -138,7 +138,8 @@ assert(
   'Expected a generated commerce operations fixture',
 );
 const source = fixture;
-const module: unknown = await import('iceberg-typescript/table');
+const moduleName = 'iceberg-typescript/table';
+const module: unknown = await import(moduleName);
 assert(isLocalTableModule(module));
 const { LocalTable } = module;
 const registered: RegisteredTable[] = [];

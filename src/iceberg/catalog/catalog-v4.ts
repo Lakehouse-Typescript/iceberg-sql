@@ -20,7 +20,7 @@ export type SqlConstraintInput = {
 } & (
   | {
       readonly type: 'check';
-      readonly expression: Readonly<Record<string, unknown>>;
+      readonly expression: boolean | Readonly<Record<string, unknown>>;
     }
   | {
       readonly type: 'unique' | 'primary-key';
@@ -30,6 +30,11 @@ export type SqlConstraintInput = {
 
 export type SqlConstraintEdit =
   | { readonly action: 'add'; readonly constraint: SqlConstraintInput }
+  | {
+      readonly action: 'update';
+      readonly name: string;
+      readonly constraint: SqlConstraintInput;
+    }
   | { readonly action: 'remove'; readonly name: string };
 
 interface ConstraintField extends IcebergField {

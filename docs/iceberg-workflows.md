@@ -29,7 +29,12 @@ iceberg_table_module=$(
   cd .benchmark/iceberg-deps &&
     node -p "require.resolve('iceberg-typescript/table')"
 )
+iceberg_runtime_module=$(
+  cd .benchmark/iceberg-deps &&
+    node -p "require.resolve('iceberg-typescript')"
+)
 export ICEBERG_TABLE_MODULE="$iceberg_table_module"
+export ICEBERG_TYPESCRIPT_MODULE="$iceberg_runtime_module"
 npm run workflows
 ```
 
@@ -39,6 +44,7 @@ To use a local checkout, point the runner to its compiled table entry point.
 npm ci
 iceberg_checkout=/path/to/iceberg-typescript
 export ICEBERG_TABLE_MODULE="$iceberg_checkout/dist/entrypoints/table.js"
+export ICEBERG_TYPESCRIPT_MODULE="$iceberg_checkout/dist/index.js"
 npm run workflows
 ```
 
@@ -270,5 +276,8 @@ Source checkout examples are in `test/workflows/sql-features.ts`.
   remove a constraint in SQL.
 - **62 Use v3 and v4 write defaults**
   Use literal defaults, add `CURRENT_TIMESTAMP`, and change a default in SQL.
+- **63 Forward REST v4 constraint updates**
+  Verify constraint updates and metadata location guards through SQL.
 
-Source checkout examples are in `test/workflows/write-correctness.ts`.
+Source checkout examples are in `test/workflows/write-correctness.ts` and
+`test/workflows/catalog-rest-v4.ts`.

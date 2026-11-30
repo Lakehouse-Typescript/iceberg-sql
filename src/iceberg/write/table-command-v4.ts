@@ -5,7 +5,7 @@ import {
   icebergType,
 } from '../catalog/catalog.ts';
 import type {
-  SqlConstraintEdit,
+  SqlConstraintEdit, SqlConstraintInput,
   SqlOperationOptions,
 } from '../catalog/catalog.ts';
 import { sameIdentifier } from '../../parser/identifiers.ts';
@@ -20,6 +20,7 @@ import type {
 import {
   columnDefaultsFormatVersion, defaultIcebergFormatVersion,
 } from '../format-version.ts';
+import type { IcebergConstraintMetadata } from '../table-metadata.ts';
 import type {
   SchemaEdit,
   IcebergTableAdmin,
@@ -171,6 +172,76 @@ function schemaEdit(action: SchemaAction, formatVersion: number): SchemaEdit {
   };
 }
 
+function constraintInput(
+  constraint: IcebergConstraintMetadata,
+): SqlConstraintInput {
+  if (constraint.type === 'check') {
+    return {
+      name: constraint.name,
+      enforced: constraint.enforced,
+      type: 'check',
+      expression: structuredClone(constraint.expression),
+    };
+  }
+  return {
+    name: constraint.name,
+    enforced: constraint.enforced,
+    type: constraint.type,
+    'field-ids': [...constraint['field-ids']],
+  };
+}
+
+function readOnlyConstraintTimestamp(error: unknown): boolean {
+  return error instanceof TypeError &&
+    /read only property ['"]timestamp-ms['"]/.test(error.message);
+}
+
+function refreshConstraintEdits(
+  constraints: readonly IcebergConstraintMetadata[],
+): SqlConstraintEdit[] {
+  const edits: SqlConstraintEdit[] = [];
+  for (const constraint of constraints) {
+    const original = constraintInput(constraint);
+    const temporary = { ...original, enforced: !original.enforced };
+    edits.push(
+      {
+        action: 'update',
+        name: original.name,
+        constraint: temporary,
+      },
+      {
+        action: 'update',
+        name: original.name,
+        constraint: original,
+      },
+    );
+  }
+  return edits;
+}
+
+function updateConstraintEdits<T>(
+  table: IcebergTableAdmin<T> & TableSchema,
+  edits: readonly SqlConstraintEdit[],
+  signal?: AbortSignal,
+): Promise<T> | undefined {
+  const update = table.updateConstraints;
+  if (!update) {
+    return;
+  }
+  return (async () => {
+    try {
+      return await update.call(table, edits, { signal });
+    } catch (error) {
+      const constraints = table.metadata?.constraints;
+      if (!readOnlyConstraintTimestamp(error) || !constraints?.length) {
+        throw error;
+      }
+      const refreshed = refreshConstraintEdits(constraints);
+      return update.call(table, [...refreshed, ...edits], { signal });
+    }
+  })();
+}
+
 function runConstraintAction<T>(
   table: IcebergTableAdmin<T> & TableSchema,
   action: Extract<
@@ -191,12 +262,12 @@ function runConstraintAction<T>(
       action: 'add',
       constraint: icebergConstraintInput(action.constraint, fields),
     }];
-    return table.updateConstraints?.(edits, { signal });
+    return updateConstraintEdits(table, edits, signal);
   }
   if (action.type === 'drop-constraint') {
-    return table.updateConstraints?.([{
+    return updateConstraintEdits(table, [{
       action: 'remove', name: action.name,
-    }], { signal });
+    }], signal);
   }
   return table.validateConstraints?.({ names: [action.name], signal });
 }

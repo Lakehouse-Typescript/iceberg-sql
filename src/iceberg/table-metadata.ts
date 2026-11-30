@@ -9,6 +9,22 @@ import type { SqlValue } from '../values/values.ts';
 
 type Long = number | bigint;
 
+export type IcebergConstraintMetadata = {
+  readonly 'constraint-id': number;
+  readonly name: string;
+  readonly enforced: boolean;
+  readonly 'timestamp-ms': Long;
+} & (
+  | {
+      readonly type: 'check';
+      readonly expression: boolean | Readonly<Record<string, unknown>>;
+    }
+  | {
+      readonly type: 'unique' | 'primary-key';
+      readonly 'field-ids': readonly number[];
+    }
+);
+
 export interface IcebergSchema {
   readonly 'schema-id'?: number;
   readonly fields: readonly IcebergField[];
@@ -25,6 +41,8 @@ export type IcebergPartitionField = (
 
 export interface IcebergSnapshotMetadata {
   readonly 'format-version'?: number;
+  readonly 'last-constraint-id'?: number;
+  readonly constraints?: readonly IcebergConstraintMetadata[];
   readonly 'default-spec-id'?: number;
   readonly 'partition-specs'?: readonly {
     'spec-id': number;
