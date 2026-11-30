@@ -28,7 +28,7 @@ type PublishedTable = Pick<
   IcebergTable,
   'metadata' | 'metadataLocation' | 'schema'
 > & {
-  scan(): AsyncIterable<Readonly<Record<string, unknown>>>;
+  scan(): AsyncIterable<Readonly<Record<string, unknown>>, unknown, unknown>;
 };
 const versions: readonly FormatVersion[] = [1, 2, 3];
 const exactId = 9_007_199_254_740_993n;
