@@ -1,7 +1,7 @@
 {
   "name": "iceberg-sql",
-  "version": "0.1.0-rc.1",
-  "description": "Embedded SQL for Apache Iceberg in TypeScript",
+  "version": "0.1.0-rc.2",
+  "description": "Embedded SQL engine for Iceberg tables and in-memory data",
   "license": "Apache-2.0",
   "type": "module",
   "publishConfig": {

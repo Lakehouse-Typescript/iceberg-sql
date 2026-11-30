@@ -11,7 +11,7 @@ app's directory, run the command below. Replace the example path with the
 path to the downloaded file.
 
 ```sh
-npm install /path/to/iceberg-sql-0.1.0-rc.1.tgz
+npm install /path/to/iceberg-sql-0.1.0-rc.2.tgz
 ```
 
 Save the code below as `example.mjs`. The query passes `2` as the value for
@@ -60,7 +60,7 @@ in `1n` marks the count as a JavaScript `bigint` value.
 Install a compatible version of Iceberg TypeScript with Iceberg SQL.
 
 ```sh
-npm install /path/to/iceberg-sql-0.1.0-rc.1.tgz \
+npm install /path/to/iceberg-sql-0.1.0-rc.2.tgz \
   /path/to/iceberg-typescript-0.1.0-rc.1.tgz
 ```
 

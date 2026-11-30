@@ -11,7 +11,7 @@ includes the Markdown guides in `docs/`.
 ```sh
 npm ci
 npm run test:package
-npm run test:package -- /path/to/iceberg-sql-0.1.0-rc.1.tgz
+npm run test:package -- /path/to/iceberg-sql-0.1.0-rc.2.tgz
 ```
 
 On this page
@@ -33,7 +33,7 @@ specific release candidate.
 npm ci
 npx --no-install playwright-core install chromium firefox webkit
 npm run test:runtime
-npm run test:runtime -- /path/to/iceberg-sql-0.1.0-rc.1.tgz
+npm run test:runtime -- /path/to/iceberg-sql-0.1.0-rc.2.tgz
 ```
 
 On a new Linux machine, add `--with-deps` to the Playwright install command.
@@ -52,7 +52,7 @@ temporary Iceberg table. Pass a second archive to check an existing
 npm ci
 npm run test:interop -- /path/to/iceberg-typescript-0.1.0-rc.1.tgz
 npm run test:interop -- /path/to/iceberg-typescript-0.1.0-rc.1.tgz \
-  /path/to/iceberg-sql-0.1.0-rc.1.tgz
+  /path/to/iceberg-sql-0.1.0-rc.2.tgz
 ```
 
 The suite checks that the SQL and TypeScript APIs can exchange Iceberg v1, v2,
@@ -115,7 +115,7 @@ package archive and the `SHA256SUMS` file.
 
 ```sh
 sha256sum --check SHA256SUMS
-npm install /path/to/iceberg-sql-0.1.0-rc.1.tgz
+npm install /path/to/iceberg-sql-0.1.0-rc.2.tgz
 ```
 
 ## Verify a release candidate in GitHub Actions
@@ -145,5 +145,5 @@ extract the artifact. Use the `next` distribution tag in the publish command.
 
 ```sh
 sha256sum --check SHA256SUMS
-npm publish --access public --tag next ./iceberg-sql-0.1.0-rc.1.tgz
+npm publish --access public --tag next ./iceberg-sql-0.1.0-rc.2.tgz
 ```
