@@ -17,14 +17,12 @@ On this page
 
 ## Run the workflows
 
-From a source checkout, use Node.js 22.15.0 or later. Install the verified
-`iceberg-typescript` 0.1.0-rc.1 package archive in a separate directory for
-these examples.
+From a source checkout, use Node.js 22.15.0 or later. Install
+`iceberg-typescript@0.1.0` from npm in a separate directory for these examples.
 
 ```sh
 npm ci
-npm install --prefix .benchmark/iceberg-deps \
-  /path/to/iceberg-typescript-0.1.0-rc.1.tgz
+npm install --prefix .benchmark/iceberg-deps iceberg-typescript@0.1.0
 iceberg_table_module=$(
   cd .benchmark/iceberg-deps &&
     node -p "require.resolve('iceberg-typescript/table')"

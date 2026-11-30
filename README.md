@@ -6,10 +6,12 @@ commit. You can query the current snapshot or an older one.
 
 ## Quickstart
 
-Use Node.js 22.15.0 or later. Install the package in your app.
+Use Node.js 22.15.0 or later. Install [iceberg-sql from npm](
+https://www.npmjs.com/package/iceberg-sql
+).
 
 ```sh
-npm install iceberg-sql@0.1.0
+npm install iceberg-sql
 ```
 
 Save the code below as `example.mjs`. The query passes `2` as the value for
@@ -58,7 +60,7 @@ in `1n` marks the count as a JavaScript `bigint` value.
 Install a compatible version of Iceberg TypeScript with Iceberg SQL.
 
 ```sh
-npm install iceberg-typescript@0.1.0 iceberg-sql@0.1.0
+npm install iceberg-typescript iceberg-sql
 ```
 
 Save this as `query-orders.mjs` to open an existing local table and count its
