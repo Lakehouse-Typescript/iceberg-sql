@@ -8,6 +8,7 @@ import { build } from 'esbuild';
 import { chromium, firefox, webkit } from 'playwright-core';
 import workerd from 'workerd';
 import { serveRestFixture } from './test-package-rest-fixture.mjs';
+import { runRuntimeChecks } from './runtime-checks.mjs';
 
 const fixture = new URL('../test/package-runtime/query.mjs', import.meta.url);
 const expected = {
@@ -95,9 +96,10 @@ async function checkBrowsers(script, {
   await once(server, 'listening');
   try {
     const origin = `http://127.0.0.1:${server.address().port}`;
-    for (const type of types) {
-      await checkBrowser(type, origin, result);
-    }
+    await runRuntimeChecks(types.map((type) => ({
+      name: type.name(),
+      run: () => checkBrowser(type, origin, result),
+    })));
   } finally {
     const closed = once(server, 'close');
     server.close();
@@ -153,8 +155,10 @@ async function checkWorker(consumer, script, {
 
 export async function testWebPackage(consumer) {
   const script = await buildConsumer(consumer);
-  await checkBrowsers(script);
-  await checkWorker(consumer, script);
+  await runRuntimeChecks([
+    { name: 'Browsers', run: () => checkBrowsers(script) },
+    { name: 'Workerd', run: () => checkWorker(consumer, script) },
+  ]);
 }
 
 export async function testWebRestPackage(consumer) {
@@ -167,8 +171,16 @@ export async function testWebRestPackage(consumer) {
     ]);
     const args = [fixture.origin, fixture.warehouse, fixture.snapshot];
     const result = { historical: ['1'], current: ['1', '2'] };
-    await checkBrowsers(browser, { args, result, types: [chromium] });
-    await checkWorker(consumer, worker, { args, result });
+    await runRuntimeChecks([
+      {
+        name: 'Chromium REST',
+        run: () => checkBrowsers(browser, { args, result, types: [chromium] }),
+      },
+      {
+        name: 'Workerd REST',
+        run: () => checkWorker(consumer, worker, { args, result }),
+      },
+    ]);
     console.log('Verified packaged Iceberg REST snapshot reads.');
   } finally {
     fixture.close();

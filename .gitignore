@@ -4,3 +4,5 @@ node_modules/
 *.tsbuildinfo
 __pycache__/
 *.py[cod]
+
+/review-bundle/
