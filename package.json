@@ -1,6 +1,6 @@
 {
   "name": "iceberg-sql",
-  "version": "0.1.0-rc.2",
+  "version": "0.1.0",
   "description": "Embedded SQL engine for Iceberg tables and in-memory data",
   "license": "Apache-2.0",
   "type": "module",
@@ -51,7 +51,7 @@
     "commerce:compare": "node benchmarks/commerce-workloads/compare.mjs"
   },
   "peerDependencies": {
-    "iceberg-typescript": "0.1.0-rc.1"
+    "iceberg-typescript": "0.1.0"
   },
   "peerDependenciesMeta": {
     "iceberg-typescript": {

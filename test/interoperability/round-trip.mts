@@ -26,8 +26,10 @@ import { Pool } from 'pg';
 type FormatVersion = 1 | 2 | 3;
 type PublishedTable = Pick<
   IcebergTable,
-  'metadata' | 'metadataLocation' | 'schema' | 'scan'
->;
+  'metadata' | 'metadataLocation' | 'schema'
+> & {
+  scan(): AsyncIterable<Readonly<Record<string, unknown>>>;
+};
 const versions: readonly FormatVersion[] = [1, 2, 3];
 const exactId = 9_007_199_254_740_993n;
 const postgresUrl = process.env.ICEBERG_POSTGRES_TEST_URL;
@@ -41,7 +43,7 @@ if (process.env.ICEBERG_INTEROP_REQUIRE_CATALOGS === '1') {
   );
 }
 
-function snapshot(table: PublishedTable): bigint {
+function snapshot(table: Pick<PublishedTable, 'metadata'>): bigint {
   const id = table.metadata['current-snapshot-id'];
   assert(id != null && id !== -1n);
   return id;

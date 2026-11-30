@@ -6,12 +6,10 @@ commit. You can query the current snapshot or an older one.
 
 ## Quickstart
 
-Use Node.js 22.15.0 or later. Download a [release archive][release]. In your
-app's directory, run the command below. Replace the example path with the
-path to the downloaded file.
+Use Node.js 22.15.0 or later. Install the package in your app.
 
 ```sh
-npm install /path/to/iceberg-sql-0.1.0-rc.2.tgz
+npm install iceberg-sql@0.1.0
 ```
 
 Save the code below as `example.mjs`. The query passes `2` as the value for
@@ -60,8 +58,7 @@ in `1n` marks the count as a JavaScript `bigint` value.
 Install a compatible version of Iceberg TypeScript with Iceberg SQL.
 
 ```sh
-npm install /path/to/iceberg-sql-0.1.0-rc.2.tgz \
-  /path/to/iceberg-typescript-0.1.0-rc.1.tgz
+npm install iceberg-typescript@0.1.0 iceberg-sql@0.1.0
 ```
 
 Save this as `query-orders.mjs` to open an existing local table and count its
@@ -116,5 +113,4 @@ retail operations, TPC-H, and TPC-DS workloads.
 
 [Apache License 2.0](LICENSE)
 
-[release]: docs/package-interop.md#download-a-release-candidate-archive
 [iceberg-api]: docs/api.md#work-with-iceberg
