@@ -89,10 +89,10 @@ export function countLeftJoin(
           }
         }
       }
-      function* matchCounts(
+      async function* matchCounts(
         rows: RowBatch,
-      ): Generator<CountedRow, void, unknown> {
-        for (const row of rows) {
+      ): AsyncGenerator<CountedRow, void, unknown> {
+        for await (const row of rows) {
           const key = joinValue(row, leftKey);
           yield {
             row,

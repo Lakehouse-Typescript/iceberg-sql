@@ -1,14 +1,17 @@
 import {
   decimalExpressionType, expressionKey, expressionType,
 } from '../../expression/expression.ts';
+import { maximumDecimalPrecision } from '../../values/constants.ts';
 import type {
   ExpressionContext, ScopeColumn,
 } from '../../expression/expression.ts';
 import type { ColumnBatch, ColumnVector } from '../../table-source/source.ts';
 import type { Expr, ExprCall } from '../../parser/ast.ts';
-import { decimal, rowKey } from '../../values/values.ts';
+import { decimal, decimalAtScale, rowKey } from '../../values/values.ts';
 import { finishDecimalAggregate } from '../../values/values-arithmetic.ts';
 import type { SqlRow, SqlValue } from '../../values/values.ts';
+import { decimalAggregateType } from '../../values/decimal-type.ts';
+import type { DecimalType } from '../../values/decimal-type.ts';
 import {
   coefficient,
   exactArithmetic,
@@ -25,6 +28,11 @@ import {
   prepareOrderedGroups,
 } from './column-aggregate-partitions.ts';
 import { requireValue } from '../../shared/require-value.ts';
+import {
+  maxCompactGroupColumns,
+  maxCompactGroupKeyColumns,
+  maxParallelAggregationEstimate,
+} from './aggregate-policy.ts';
 
 export { compileDecimalColumn } from './column-aggregate-coefficient.ts';
 export { groupingColumnSlots, groupColumnBatches } from './column-groups.ts';
@@ -36,6 +44,7 @@ export type {
 
 interface Total extends Coefficient {
   count: boolean;
+  sumType?: DecimalType;
 }
 
 export interface ColumnAggregateInput {
@@ -95,6 +104,14 @@ function prepareTotals(
     const total = requireValue(totals[index], 'Missing column aggregate');
     const inputType = decimalExpressionType(argument, context);
     const mean = name === 'avg';
+    if (!mean) {
+      total.sumType = decimalAggregateType(
+        'sum', inputType ?? {
+          precision: maximumDecimalPrecision,
+          scale: total.scale,
+        },
+      );
+    }
     if (mean) {
       total.count = true;
     }
@@ -129,7 +146,17 @@ function addAmount(
   group: ColumnGroup,
   index: number,
   value: number | bigint,
+  total: Total,
 ) {
+  if (total.sumType) {
+    const coefficient = BigInt(group.totals[index] ?? 0n) +
+      BigInt(smallAmount(group, index)) + BigInt(value);
+    decimalAtScale(
+      decimal(coefficient, total.scale),
+      total.sumType.precision,
+      total.sumType.scale,
+    );
+  }
   if (typeof value === 'bigint') {
     group.totals[index] = (group.totals[index] ?? 0n) + value;
     return;
@@ -184,7 +211,7 @@ function groupOperations(
       if (value === null) {
         continue;
       }
-      addAmount(group, index, value);
+      addAmount(group, index, value, total);
       if (total.count) {
         group.counts[index] = groupCount(group, index) + 1n;
       }
@@ -202,10 +229,20 @@ function groupOperations(
     target.rows = addExact(target.rows, group.rows);
     for (const [index, amount] of group.totals.entries()) {
       if (amount !== null) {
-        target.totals[index] =
-          (target.totals[index] ?? 0n) +
+        const total = requireValue(totals[index], 'Missing column total');
+        const coefficient = BigInt(target.totals[index] ?? 0n) +
+          BigInt(smallAmount(target, index)) +
           amount +
           BigInt(smallAmount(group, index));
+        if (total.sumType) {
+          decimalAtScale(
+            decimal(coefficient, total.scale),
+            total.sumType.precision,
+            total.sumType.scale,
+          );
+        }
+        target.totals[index] = coefficient;
+        target.small[index] = 0;
       }
       target.counts[index] =
         groupCount(target, index) + groupCount(group, index);
@@ -278,8 +315,8 @@ export function prepareColumnAggregation(
   }, 1);
   const compactCounts =
     !totals.totals.length &&
-    indices.length <= 2 &&
-    context.columns.length <= 4;
+    indices.length <= maxCompactGroupKeyColumns &&
+    context.columns.length <= maxCompactGroupColumns;
   const groupedCounts = compactCounts
     ? prepareGroupedCounts(
         indices,
@@ -309,7 +346,7 @@ export function prepareColumnAggregation(
     merge,
     groupedCounts,
     ordered,
-    parallel: estimate <= 32_768,
+    parallel: estimate <= maxParallelAggregationEstimate,
     async *execute(
       input: AsyncIterable<ColumnBatch, unknown, unknown>,
       signal?: AbortSignal,

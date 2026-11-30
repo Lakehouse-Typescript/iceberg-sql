@@ -18,11 +18,14 @@ import type { NamedJoinColumns } from './join-output.ts';
 import { countLeftJoin } from './join-count.ts';
 import { executeJoin } from './join-execution.ts';
 
+const unpreservedJoinBuildCostRatio = 4;
+
 export function explicitJoin(
   left: Relation,
   right: Relation,
   join: Join,
   parameters: SqlRow,
+  required?: ReadonlySet<ScopeColumn>,
 ): Relation {
   return joinRelations(
     left,
@@ -31,6 +34,7 @@ export function explicitJoin(
     conjunctions(join.on),
     parameters,
     namedJoinColumns(left.columns, right.columns, join),
+    required,
   );
 }
 
@@ -118,10 +122,10 @@ function preferRightBuild(
   preserveRight: boolean,
 ): boolean {
   if (preserveLeft && !preserveRight) {
-    return right <= left * 4;
+    return right <= left * unpreservedJoinBuildCostRatio;
   }
   if (preserveRight && !preserveLeft) {
-    return right * 4 < left;
+    return right * unpreservedJoinBuildCostRatio < left;
   }
   return right <= left;
 }

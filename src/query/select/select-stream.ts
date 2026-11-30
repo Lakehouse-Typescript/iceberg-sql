@@ -3,17 +3,28 @@ import type { ColumnCursor, Evaluate } from '../../expression/expression.ts';
 import { rowKey, truth } from '../../values/values.ts';
 import type { SqlRow } from '../../values/values.ts';
 import type { ColumnBatch, ColumnVector } from '../../table-source/source.ts';
-import { batchesFor, transformBatches } from '../../query-plan/plan.ts';
-import type { PlanStep, Relation, RowBatch } from '../../query-plan/plan.ts';
+import {
+  batchesFor, filterBatch, mapBatch, transformBatches,
+} from '../../query-plan/plan.ts';
+import type { PlanStep, Relation } from '../../query-plan/plan.ts';
 import { measureBatches, measureRows } from '../../runtime/profile.ts';
 import { requireValue } from '../../shared/require-value.ts';
+import { memoryEstimateBytes } from '../../runtime/memory-estimates.ts';
 import { workingMemory } from '../../runtime/working-memory.ts';
+import {
+  cooperativeYield, cooperativeYieldInterval,
+} from '../../runtime/cooperative.ts';
 
 async function* filter(
   input: AsyncIterable<SqlRow, unknown, unknown>,
   predicate: Evaluate,
+  signal?: AbortSignal,
 ): AsyncGenerator<SqlRow, void, unknown> {
+  let count = 0;
   for await (const row of input) {
+    if (signal && ++count % cooperativeYieldInterval === 0) {
+      await cooperativeYield(signal);
+    }
     if (truth(predicate(row)) === true) {
       yield row;
     }
@@ -27,7 +38,9 @@ export function filteredRows(
   signal?: AbortSignal,
 ): SqlRows {
   return step
-    ? measureRows(step, predicate ? filter(input, predicate) : input, signal)
+    ? measureRows(
+        step, predicate ? filter(input, predicate, signal) : input, signal,
+      )
     : input;
 }
 
@@ -39,17 +52,6 @@ export function emptyLimitRows(step?: PlanStep, signal?: AbortSignal): SqlRows {
   );
 }
 
-function* filterBatch(
-  batch: RowBatch,
-  predicate: Evaluate,
-): Generator<SqlRow, void, unknown> {
-  for (const row of batch) {
-    if (truth(predicate(row)) === true) {
-      yield row;
-    }
-  }
-}
-
 export function filteredBatches(
   source: Relation,
   predicate: Evaluate | undefined,
@@ -59,7 +61,13 @@ export function filteredBatches(
 ) {
   const batches = enabled ? batchesFor(source, signal) : undefined;
   const filtered = batches && predicate
-    ? transformBatches(batches, (batch) => filterBatch(batch, predicate))
+    ? transformBatches(
+        batches,
+        (batch) => filterBatch(
+          batch, (row) => truth(predicate(row)) === true, signal,
+        ),
+        signal,
+      )
     : batches;
   return filtered && filterStep
     ? measureBatches(filterStep, filtered, signal)
@@ -78,11 +86,11 @@ export function projectedBatches(
       filteredBatches(source, predicate, true, signal, filterStep),
       'Missing projection batches',
     );
-    const projected = transformBatches(input, function* (batch) {
-      for (const row of batch) {
-        yield project(row);
-      }
-    });
+    const projected = transformBatches(
+      input,
+      (batch) => mapBatch(batch, project, signal),
+      signal,
+    );
     return measureBatches(projectStep, projected, signal);
   };
 }
@@ -107,12 +115,19 @@ export async function* filterColumnBatches(
   predicate: Evaluate<ColumnCursor>,
   signal?: AbortSignal,
 ): AsyncGenerator<ColumnBatch, void, unknown> {
+  let count = 0;
   for await (const batch of input) {
     const { rowCount, vectors } = batch;
     const cursor = { vectors, index: 0 };
     let selected: number[] | undefined;
     for (let index = 0; index < rowCount; index++) {
-      signal?.throwIfAborted();
+      if (
+        signal && ++count % cooperativeYieldInterval === 0
+      ) {
+        await cooperativeYield(signal);
+      } else {
+        signal?.throwIfAborted();
+      }
       cursor.index = index;
       if (truth(predicate(cursor)) === true) {
         selected?.push(index);
@@ -139,13 +154,17 @@ export async function* distinctRows<T>(
 ): AsyncGenerator<T, void, unknown> {
   const seen = new Set<string>();
   const memory = workingMemory(signal)?.reserve('Distinct');
+  let count = 0;
   try {
     for await (const item of input) {
+      if (signal && ++count % cooperativeYieldInterval === 0) {
+        await cooperativeYield(signal);
+      }
       const key = rowKey(row(item));
       if (seen.has(key)) {
         continue;
       }
-      memory?.value(key, 40);
+      memory?.value(key, memoryEstimateBytes.hashEntryKey);
       seen.add(key);
       yield item;
     }

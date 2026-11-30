@@ -11,6 +11,9 @@ import { icebergNestedType } from '../iceberg/scan/read-values.ts';
 import type { Column, IcebergFieldType } from '../table-source/source.ts';
 import type { Expr } from '../parser/ast.ts';
 import { isTimestamp } from '../values/values.ts';
+import {
+  microsecondPrecision, nanosecondsPerMicrosecond,
+} from '../values/constants.ts';
 import type { SqlType, SqlValue } from '../values/values.ts';
 import { decimalType, decimalTypeName } from '../values/decimal-type.ts';
 import {
@@ -26,7 +29,9 @@ export function literalStorageType(
   if (
     (type === 'timestamp' || type === 'timestamptz') &&
     values.some(
-      (value) => isTimestamp(value) && value.epochNanoseconds % 1000n !== 0n,
+      (value) =>
+        isTimestamp(value) &&
+        value.epochNanoseconds % nanosecondsPerMicrosecond !== 0n,
     )
   ) {
     return type + '_ns';
@@ -110,7 +115,9 @@ function castStorageType(
   const { modifiers } = expr.to;
   if (type === 'timestamp' || type === 'timestamptz') {
     if (modifiers) {
-      return (modifiers[0] ?? 0) > 6 ? type + '_ns' : type;
+      return (modifiers[0] ?? 0) > microsecondPrecision
+        ? type + '_ns'
+        : type;
     }
     if (expr.operand.type === 'string') {
       try {

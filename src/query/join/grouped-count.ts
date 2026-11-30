@@ -10,6 +10,7 @@ import type { Expr } from '../../parser/ast.ts';
 import { hashKey, truth } from '../../values/values.ts';
 import type { SqlRow, SqlValue } from '../../values/values.ts';
 import { requireValue } from '../../shared/require-value.ts';
+import { maxGroupedCountMapEntries } from './join-policy.ts';
 
 export const groupedCountWorker = import.meta.url?.startsWith('file:')
   ? new URL(import.meta.url)
@@ -86,7 +87,7 @@ export async function run(
         return;
       }
       counts.set(identity, count);
-      if (counts.size > 524_288) {
+      if (counts.size > maxGroupedCountMapEntries) {
         return;
       }
     }

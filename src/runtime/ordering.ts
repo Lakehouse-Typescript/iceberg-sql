@@ -2,10 +2,12 @@ import { compileExpression } from '../expression/expression.ts';
 import type { Evaluate, ExpressionContext } from '../expression/expression.ts';
 import type { OrderBy } from '../parser/ast.ts';
 import { forEachRow } from '../query-plan/plan.ts';
+import type { RowBatch } from '../query-plan/plan.ts';
 import { compare } from '../values/values.ts';
 import type { SqlRow, SqlValue } from '../values/values.ts';
 import { requireValue } from '../shared/require-value.ts';
 import { rowBytes, workingMemory } from './working-memory.ts';
+import { memoryEstimateBytes } from './memory-estimates.ts';
 import type { MemoryReservation } from './working-memory.ts';
 
 export interface OrderKey {
@@ -130,7 +132,7 @@ function replaceWorst(
 }
 
 function rankedBytes({ row, keys }: RankedRow): number {
-  return rowBytes(row) + rowBytes(keys) + 40;
+  return rowBytes(row) + rowBytes(keys) + memoryEstimateBytes.rankedEntry;
 }
 
 export function rankingHeap(
@@ -172,11 +174,7 @@ async function rankRows<Input>(
   order: readonly OrderKey[],
   capacity: number,
   signal?: AbortSignal,
-  batches?: AsyncIterable<
-    Iterable<Input, unknown, unknown>,
-    unknown,
-    unknown
-  >,
+  batches?: AsyncIterable<RowBatch<Input>, unknown, unknown>,
   memory?: MemoryReservation,
 ): Promise<RankedRow[]> {
   if (!capacity) {
@@ -193,6 +191,7 @@ async function rankRows<Input>(
     () => requireValue(input, 'Missing order input'),
     batches,
     add,
+    signal,
   );
   return ranked.sorted();
 }
@@ -203,11 +202,7 @@ export async function* sortRows<Input>(
   order: readonly OrderKey[],
   capacity: number,
   signal?: AbortSignal,
-  batches?: AsyncIterable<
-    Iterable<Input, unknown, unknown>,
-    unknown,
-    unknown
-  >,
+  batches?: AsyncIterable<RowBatch<Input>, unknown, unknown>,
 ): AsyncGenerator<SqlRow, void, unknown> {
   const memory = workingMemory(signal)?.reserve(
     capacity === Infinity ? 'Sort' : 'TopN',

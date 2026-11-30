@@ -1,4 +1,5 @@
 import { invalidArgument } from '../../shared/errors.ts';
+import { maximumDecimalPrecision } from '../../values/constants.ts';
 import type { Expr, Join } from '../../parser/ast.ts';
 import { columnIndex } from '../../expression/expression.ts';
 import type { ScopeColumn } from '../../expression/expression.ts';
@@ -43,7 +44,9 @@ function fullJoinKey(left: ScopeColumn, right: ScopeColumn): ScopeColumn {
     return {
       name: left.name,
       type,
-      icebergType: `decimal(38,${Math.max(leftScale ?? 0, rightScale ?? 0)})`,
+      icebergType:
+        `decimal(${maximumDecimalPrecision},` +
+        `${Math.max(leftScale ?? 0, rightScale ?? 0)})`,
     };
   }
   const storage =

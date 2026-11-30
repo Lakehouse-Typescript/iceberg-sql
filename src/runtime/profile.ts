@@ -1,4 +1,4 @@
-import type { PlanStep, Relation } from '../query-plan/plan.ts';
+import type { PlanStep, Relation, RowBatch } from '../query-plan/plan.ts';
 import type {
   Column,
   ColumnBatch,
@@ -212,9 +212,9 @@ export function measureColumnBatches(
 
 export function measureBatches<T>(
   plan: PlanStep,
-  batches: AsyncIterable<Iterable<T, unknown, unknown>, unknown, unknown>,
+  batches: AsyncIterable<RowBatch<T>, unknown, unknown>,
   signal?: AbortSignal,
-): AsyncIterable<Iterable<T, unknown, unknown>, unknown, unknown> {
+): AsyncIterable<RowBatch<T>, unknown, unknown> {
   const metrics = operatorProfile(plan, signal);
   if (!metrics) {
     return batches;
@@ -222,14 +222,14 @@ export function measureBatches<T>(
   const input = measureRows(plan, batches, signal, () => 0n);
   return (async function* () {
     for await (const batch of input) {
-      yield {
-        *[Symbol.iterator]() {
-          const iterator = batch[Symbol.iterator]();
+      if (isAsyncIterable(batch)) {
+        yield (async function* () {
+          const iterator = batch[Symbol.asyncIterator]();
           let complete = false;
           try {
             for (;;) {
               const start = performance.now();
-              const next = iterator.next();
+              const next = await iterator.next();
               metrics.elapsedMs += performance.now() - start;
               if (next.done) {
                 complete = true;
@@ -240,13 +240,43 @@ export function measureBatches<T>(
             }
           } finally {
             if (!complete) {
-              iterator.return?.();
+              await iterator.return?.();
             }
           }
-        },
-      };
+        })();
+      } else {
+        yield {
+          *[Symbol.iterator]() {
+            const iterator = batch[Symbol.iterator]();
+            let complete = false;
+            try {
+              for (;;) {
+                const start = performance.now();
+                const next = iterator.next();
+                metrics.elapsedMs += performance.now() - start;
+                if (next.done) {
+                  complete = true;
+                  return;
+                }
+                metrics.rows++;
+                yield next.value;
+              }
+            } finally {
+              if (!complete) {
+                iterator.return?.();
+              }
+            }
+          },
+        };
+      }
     }
   })();
+}
+
+function isAsyncIterable<T>(
+  batch: RowBatch<T>,
+): batch is AsyncIterable<T, unknown, unknown> {
+  return Symbol.asyncIterator in Object(batch);
 }
 
 export async function measureWork<T>(
@@ -289,8 +319,8 @@ export async function analyzePlan(
   maxResultRows?: number,
 ): Promise<AnalyzedPlanStep> {
   const profile = new Map<PlanStep, OperatorProfile>();
-  const own = new AbortController().signal;
-  const scoped = signal ? AbortSignal.any([signal, own]) : own;
+  const localSignal = new AbortController().signal;
+  const scoped = signal ? AbortSignal.any([signal, localSignal]) : localSignal;
   const memory = inheritWorkingMemory(scoped, signal);
   inheritScanBudget(scoped, signal);
   profiles.set(scoped, profile);

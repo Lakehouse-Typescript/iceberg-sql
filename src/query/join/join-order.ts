@@ -3,7 +3,7 @@ import {
   expressionChildren, findColumnIndex,
 } from '../../expression/expression.ts';
 import type { ScopeColumn } from '../../expression/expression.ts';
-import { transformBatches } from '../../query-plan/plan.ts';
+import { mapBatch, transformBatches } from '../../query-plan/plan.ts';
 import type { Relation, RuntimeFilters } from '../../query-plan/plan.ts';
 import type { SqlRow } from '../../values/values.ts';
 import { references } from './join-predicates.ts';
@@ -15,6 +15,8 @@ import {
 } from './join-keys.ts';
 import { joinRelations } from './join-relation.ts';
 import { requireValue } from '../../shared/require-value.ts';
+
+const maxInputsForCostBasedJoinOrder = 8;
 
 type InnerJoinPlan = {
   readonly sources: bigint;
@@ -291,7 +293,7 @@ export function joinInnerInputs(
   const bound = bindJoinConditions(leaves, conditions);
   const keys = bound.flatMap(({ key }) => (key ? [key] : []));
   const result =
-    leaves.length <= 8
+    leaves.length <= maxInputsForCostBasedJoinOrder
       ? lowerInnerJoin(
           costBasedJoin(leaves, keys),
           bound,
@@ -324,11 +326,8 @@ export function joinInnerInputs(
       batches: (signal?: AbortSignal, filter?: RuntimeFilters) =>
         transformBatches(
           batches.call(result, signal, remap(filter)),
-          function* (batch) {
-            for (const row of batch) {
-              yield project(row);
-            }
-          },
+          (batch) => mapBatch(batch, project, signal),
+          signal,
         ),
     }),
     async *rows(signal, filter) {

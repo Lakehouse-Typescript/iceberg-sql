@@ -49,13 +49,14 @@ export class SqlLimitError extends SqlError<'LIMIT_EXCEEDED'> {
 
 const defaultRecursionLevel = 100;
 const defaultRecursionRows = 1_000_000;
+const restrictedWorkingMemoryBytes = 64 * 1024 * 1024;
 const restrictedDefaults: SqlLimits = {
   maxRecursionLevel: defaultRecursionLevel,
   maxSqlLength: 16_384,
   maxSqlTokens: 1_024,
   maxScannedRows: 1_000_000,
   maxResultRows: 10_000,
-  maxWorkingMemoryBytes: 64 * 1024 * 1024,
+  maxWorkingMemoryBytes: restrictedWorkingMemoryBytes,
 };
 
 function validateLimit(

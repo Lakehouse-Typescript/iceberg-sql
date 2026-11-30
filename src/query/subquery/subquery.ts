@@ -1,4 +1,9 @@
 import { workingMemory } from '../../runtime/working-memory.ts';
+import { maxBufferedSubqueryRows } from './subquery-policy.ts';
+import { memoryEstimateBytes } from '../../runtime/memory-estimates.ts';
+import {
+  cooperativeYield, cooperativeYieldInterval,
+} from '../../runtime/cooperative.ts';
 import {
   columnAccess,
   compileExpression,
@@ -223,6 +228,7 @@ function boundSource(
       return;
     }
     let buffered: SqlRow[] = [];
+    let processed = 0;
     const memory = workingMemory(signal)?.reserve('Correlated outer rows');
     try {
       await bindFilters(signal);
@@ -235,10 +241,15 @@ function boundSource(
           yield batch;
           continue;
         }
-        for (const row of batch) {
-          memory?.row(row, 8);
+        for await (const row of batch) {
+          if (signal && ++processed % cooperativeYieldInterval === 0) {
+            await cooperativeYield(signal);
+          } else {
+            signal?.throwIfAborted();
+          }
+          memory?.row(row, memoryEstimateBytes.rowReference);
           buffered.push(row);
-          if (buffered.length === 131_072) {
+          if (buffered.length === maxBufferedSubqueryRows) {
             await bind(signal);
             yield buffered;
             buffered = [];

@@ -1,7 +1,7 @@
 import type { Evaluate } from '../../expression/expression.ts';
 import type { ColumnBatch } from '../../table-source/source.ts';
 import {
-  batchesFor, flattenBatches, forEachRow,
+  batchesFor, flattenBatches, forEachRow, isAsyncIterable, transformBatches,
 } from '../../query-plan/plan.ts';
 import type {
   Relation,
@@ -12,21 +12,28 @@ import type {
 import type { NamedJoinColumns } from './join-output.ts';
 import { joinKey, joinValue } from './join-keys.ts';
 import {
+  factorizedAggregateGroups, factorizedAggregateRows,
+} from './join-factorized-aggregate.ts';
+import {
   addBuildFilters,
   columnProbeKey,
   filteredSize,
   propagatedFilters,
+  smallIndexKeyCap,
 } from './join-runtime-filter.ts';
 import { requireValue } from '../../shared/require-value.ts';
-import { equal, hashKey, truth } from '../../values/values.ts';
+import { memoryEstimateBytes } from '../../runtime/memory-estimates.ts';
+import {
+  equal,
+  hashKey,
+  truth,
+  type ComparisonCoercion,
+  type HashKey,
+  type SqlRow,
+  type SqlValue,
+} from '../../values/values.ts';
 import { valueBytes, workingMemory } from '../../runtime/working-memory.ts';
 import type { MemoryReservation } from '../../runtime/working-memory.ts';
-import type {
-  ComparisonCoercion,
-  HashKey,
-  SqlRow,
-  SqlValue,
-} from '../../values/values.ts';
 
 export interface JoinExecutionPlan {
   readonly left: Relation;
@@ -125,7 +132,7 @@ async function buildIndex(
     if (hasKeys && key === null && !keepBuild) {
       return;
     }
-    memory?.row(row, 64 + valueBytes(key));
+    memory?.row(row, memoryEstimateBytes.joinResultRow + valueBytes(key));
     const entry = { row };
     if (keepBuild || !hasKeys) {
       all.push(entry);
@@ -143,7 +150,9 @@ async function buildIndex(
     }
   }
   const batches = batchesFor(build, signal, buildFilters);
-  await forEachRow(() => build.rows(signal, buildFilters), batches, add);
+  await forEachRow(
+    () => build.rows(signal, buildFilters), batches, add, signal,
+  );
   return { all, index };
 }
 
@@ -224,30 +233,44 @@ function matchesRows(
         return key === null ? undefined : index.get(key);
       }
     : () => all;
-  return function* (rows: RowBatch): Generator<SqlRow, void, unknown> {
-    for (const row of rows) {
-      const candidates = lookup(row);
-      let matched = false;
-      if (Array.isArray(candidates)) {
-        for (const entry of candidates) {
-          const output = match(row, entry);
-          if (output) {
-            matched = true;
-            yield output;
-          }
-        }
-      } else if (candidates) {
-        const output = match(row, candidates);
+  function* matchedRow(row: SqlRow): Generator<SqlRow, void, unknown> {
+    const candidates = lookup(row);
+    let matched = false;
+    if (Array.isArray(candidates)) {
+      for (const entry of candidates) {
+        const output = match(row, entry);
         if (output) {
           matched = true;
           yield output;
         }
       }
-      if (!matched && keepProbe) {
-        yield project(combine(row, nullBuild));
+    } else if (candidates) {
+      const output = match(row, candidates);
+      if (output) {
+        matched = true;
+        yield output;
       }
     }
-  };
+    if (!matched && keepProbe) {
+      yield project(combine(row, nullBuild));
+    }
+  }
+  function* syncRows(
+    rows: Iterable<SqlRow, unknown, unknown>,
+  ): Generator<SqlRow, void, unknown> {
+    for (const row of rows) {
+      yield* matchedRow(row);
+    }
+  }
+  async function* asyncRows(
+    rows: AsyncIterable<SqlRow, unknown, unknown>,
+  ): AsyncGenerator<SqlRow, void, unknown> {
+    for await (const row of rows) {
+      yield* matchedRow(row);
+    }
+  }
+  return (rows: RowBatch): RowBatch =>
+    isAsyncIterable(rows) ? asyncRows(rows) : syncRows(rows);
 }
 
 function* matchColumns(
@@ -313,9 +336,18 @@ async function prepare(
   const { probe, keepProbe } = inputs;
   const { all, index } = await buildIndex(plan, inputs, signal, memory);
   const match = matcher(plan, inputs);
-  const column = columnProbeKey(inputs, index.size);
+  const column = columnProbeKey(
+    inputs,
+    index.size,
+    Boolean(memory) ||
+      !probe.supportsRuntimeFilter ||
+      index.size <= smallIndexKeyCap,
+  );
   if (
-    !memory && probe.supportsRuntimeFilter && !keepProbe && column === undefined
+    !memory &&
+    probe.supportsRuntimeFilter &&
+    !keepProbe &&
+    (column === undefined || index.size <= smallIndexKeyCap)
   ) {
     addBuildFilters(inputs, index);
   }
@@ -333,6 +365,8 @@ async function prepare(
 export function executeJoin(plan: JoinExecutionPlan) {
   const defaultProbe = plan.defaultBuildRight ? plan.left : plan.right;
   const operator = plan.keys.length ? 'HashJoin' : 'NestedLoopJoin';
+  const factorizedRows = factorizedAggregateRows(plan);
+  const factorizedGroups = factorizedAggregateGroups(plan);
   const batches =
     defaultProbe.batches &&
     async function* (
@@ -359,8 +393,11 @@ export function executeJoin(plan: JoinExecutionPlan) {
           }
         } else if (!skipProbe) {
           const scan = requireValue(probe.batches, 'Missing batch scan');
-          for await (const batch of scan.call(probe, signal, probeFilters)) {
-            yield matches(batch);
+          const joined = transformBatches(
+            scan.call(probe, signal, probeFilters), matches, signal,
+          );
+          for await (const batch of joined) {
+            yield batch;
           }
         }
         if (keepBuild) {
@@ -380,7 +417,9 @@ export function executeJoin(plan: JoinExecutionPlan) {
         await prepare(plan, signal, filter, memory);
       if (!skipProbe) {
         for await (const row of probe.rows(signal, probeFilters)) {
-          yield* matches([row]);
+          for await (const joined of matches([row])) {
+            yield joined;
+          }
         }
       }
       yield* unmatched();
@@ -390,9 +429,13 @@ export function executeJoin(plan: JoinExecutionPlan) {
   }
   return {
     ...(batches && { batches }),
+    ...(factorizedRows && { factorizedAggregateRows: factorizedRows }),
+    ...(factorizedGroups && {
+      factorizedAggregateGroups: factorizedGroups,
+    }),
     rows: (signal?: AbortSignal, filter?: RuntimeFilters) =>
       batches
-        ? flattenBatches(batches(signal, filter))
+        ? flattenBatches(batches(signal, filter), signal)
         : rows(signal, filter),
   };
 }

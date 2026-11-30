@@ -1,4 +1,8 @@
 import { SqlError } from '../../shared/errors.ts';
+import {
+  maximumDecimalPrecision,
+  signed64Bits,
+} from '../../values/constants.ts';
 import { eraseAggregateState } from './aggregate-functions.ts';
 import type {
   AggregateKernel,
@@ -9,6 +13,7 @@ import {
   arithmetic,
   compare,
   decimal,
+  decimalAtScale,
   exactInteger,
   isDecimal,
   isInterval,
@@ -20,7 +25,9 @@ import {
   truth,
 } from '../../values/values.ts';
 import type { SqlType, SqlValue } from '../../values/values.ts';
+import { decimalAggregateType } from '../../values/decimal-type.ts';
 import { valueBytes } from '../../runtime/working-memory.ts';
+import { memoryEstimateBytes } from '../../runtime/memory-estimates.ts';
 
 interface CountState {
   count: bigint;
@@ -108,6 +115,22 @@ function decimalSumKernel(
     }
     state.coefficient += coefficient;
   }
+  function checkSumRange(state: DecimalSumState) {
+    if (mean || state.scale === undefined) {
+      return;
+    }
+    const result = decimalAggregateType(
+      'sum', input ?? {
+        precision: maximumDecimalPrecision,
+        scale: state.scale,
+      },
+    );
+    decimalAtScale(
+      decimal(state.coefficient, state.scale),
+      result.precision,
+      result.scale,
+    );
+  }
   return {
     create: () => ({ coefficient: 0n, count: 0n }),
     add(state, value) {
@@ -123,6 +146,7 @@ function decimalSumKernel(
       }
       const { coefficient, scale } = promoted;
       accumulate(state, coefficient, scale);
+      checkSumRange(state);
       if (mean) {
         state.count++;
       }
@@ -133,6 +157,7 @@ function decimalSumKernel(
       }
       const merged = { ...left, count: left.count + right.count };
       accumulate(merged, right.coefficient, right.scale);
+      checkSumRange(merged);
       return merged;
     },
     finish({ coefficient, scale, count }) {
@@ -156,7 +181,9 @@ function integerSumKernel(mean: boolean): AggregateKernel<IntegerSumState> {
     right: IntegerSumState['value'],
   ): IntegerSumState['value'] => {
     if (left === null) {
-      return right;
+      return right === null || mean
+        ? right
+        : signedInteger(BigInt(right), signed64Bits);
     }
     if (right === null) {
       return left;
@@ -167,7 +194,8 @@ function integerSumKernel(mean: boolean): AggregateKernel<IntegerSumState> {
         return sum;
       }
     }
-    return BigInt(left) + BigInt(right);
+    const sum = BigInt(left) + BigInt(right);
+    return mean ? sum : signedInteger(sum, signed64Bits);
   };
   return {
     create: () => ({ value: null, count: 0n }),
@@ -195,7 +223,7 @@ function integerSumKernel(mean: boolean): AggregateKernel<IntegerSumState> {
       if (mean) {
         return Number(value) / Number(count);
       }
-      return signedInteger(BigInt(value), 64);
+      return signedInteger(BigInt(value), signed64Bits);
     },
   };
 }
@@ -308,10 +336,10 @@ function listKernel(distinct: boolean): AggregateKernel<Collection> {
         if (state.seen.has(key)) {
           return;
         }
-        memory?.value(key, 40);
+        memory?.value(key, memoryEstimateBytes.hashEntryKey);
         state.seen.add(key);
       }
-      memory?.value(value, 8);
+      memory?.value(value, memoryEstimateBytes.valueSlot);
       state.items.push(value);
     },
     merge(left, right) {

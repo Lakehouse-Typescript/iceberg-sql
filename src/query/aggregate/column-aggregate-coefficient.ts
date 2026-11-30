@@ -1,5 +1,8 @@
 import { SqlError } from '../../shared/errors.ts';
 import {
+  maximumCompactDecimalPrecision, maximumDecimalPrecision,
+} from '../../values/constants.ts';
+import {
   columnAccess, decimalExpressionType, expressionType,
 } from '../../expression/expression.ts';
 import type {
@@ -86,7 +89,7 @@ export function coefficient(
       }
       return vector.decimalCoefficient(row);
     };
-    if (Number(match[1]) > 15) {
+    if (Number(match[1]) > maximumCompactDecimalPrecision) {
       return { scale: Number(match[2]), read };
     }
     return {
@@ -114,7 +117,11 @@ export function coefficient(
       ? left.scale + right.scale
       : Math.max(left.scale, right.scale);
   const result = decimalExpressionType(expr, context);
-  if (!result || result.scale !== scale || result.precision === 38) {
+  if (
+    !result ||
+    result.scale !== scale ||
+    result.precision === maximumDecimalPrecision
+  ) {
     return;
   }
   const leftRead = scaledReader(left, expr.op === '*' ? left.scale : scale);

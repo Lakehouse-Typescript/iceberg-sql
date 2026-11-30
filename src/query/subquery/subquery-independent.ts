@@ -1,4 +1,7 @@
 import { invalidArgument, SqlError } from '../../shared/errors.ts';
+import {
+  maximumSigned32, minimumSigned32, minimumSigned64, signed64Limit,
+} from '../../values/constants.ts';
 import type { Relation } from '../../query-plan/plan.ts';
 import { requireValue } from '../../shared/require-value.ts';
 import type { PlanQuery, Resolver, Subquery } from './subquery-types.ts';
@@ -17,6 +20,8 @@ import {
 import { groupingExpressions } from '../../parser/ast.ts';
 import type { Expr, SelectStatement } from '../../parser/ast.ts';
 import type { SqlType, SqlValue } from '../../values/values.ts';
+import { maxInlineMembershipValues } from './subquery-policy.ts';
+import { memoryEstimateBytes } from '../../runtime/memory-estimates.ts';
 
 function checkScalar(relation: Relation): void {
   if (relation.columns.length !== 1) {
@@ -62,7 +67,7 @@ function integerFilter(
   values: readonly SqlValue[],
   type: SqlType,
 ): (number | bigint)[] | undefined {
-  if (values.length > 8192) {
+  if (values.length > maxInlineMembershipValues) {
     return;
   }
   const keys = new Set<number | bigint>();
@@ -74,12 +79,12 @@ function integerFilter(
       (type === 'integer' &&
         typeof value === 'number' &&
         Number.isInteger(value) &&
-        value >= -2147483648 &&
-        value <= 2147483647) ||
+        value >= minimumSigned32 &&
+        value <= maximumSigned32) ||
       (type === 'bigint' &&
         typeof value === 'bigint' &&
-        value >= -(1n << 63n) &&
-        value < 1n << 63n)
+        value >= minimumSigned64 &&
+        value < signed64Limit)
     ) {
       keys.add(value);
     } else {
@@ -137,7 +142,7 @@ export function uncorrelated(
       try {
         for await (const [value] of relation.rows(signal)) {
           const item = requireValue(value, 'Missing subquery value');
-          memory?.value(item, 32);
+          memory?.value(item, memoryEstimateBytes.mapEntryKey);
           values.push(item);
           if (subquery.kind === 'scalar' && values.length > 1) {
             throw new SqlError(
@@ -153,7 +158,9 @@ export function uncorrelated(
           integerKeys = integerFilter(values, type);
           if (integerKeys?.length) {
             const filterMemory = subqueryMemory(signal, 'Subquery membership');
-            filterMemory?.adjust(integerKeys.length * 16);
+            filterMemory?.adjust(
+              integerKeys.length * memoryEstimateBytes.integerFilterKey,
+            );
           }
         }
         const negate = subquery.kind === 'NOT IN';
@@ -166,7 +173,8 @@ export function uncorrelated(
           negate,
           operandType !== 'unknown' && type !== 'unknown',
           coercion,
-          lookup && ((value) => lookup.value(value, 32)),
+          lookup && ((value) =>
+            lookup.value(value, memoryEstimateBytes.mapEntryKey)),
         );
         return (row, operand) =>
           includes(requireValue(operand, 'Missing subquery operand')(row));

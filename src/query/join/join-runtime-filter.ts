@@ -6,6 +6,11 @@ import type {
 import type { HashKey } from '../../values/values.ts';
 import { hashKey } from '../../values/values.ts';
 import {
+  maxNarrowScanKeyColumns,
+  maxRuntimeFilterSelectivity,
+} from './join-policy.ts';
+export { smallIndexKeyCap } from './join-policy.ts';
+import {
   filterForKeys,
   filterKeyLimit,
   joinColumn,
@@ -70,26 +75,30 @@ export function filteredSize(
   }
   return filters.reduce((rows, { column, values }) => {
     const distinct = joinColumn(relation.columns, column).distinctValues;
-    return distinct ? rows * Math.min(1, values.length / distinct) : rows;
+    return distinct
+      ? rows * Math.min(maxRuntimeFilterSelectivity, values.length / distinct)
+      : rows;
   }, rowsFor(relation));
 }
 
 export function columnProbeKey(
   input: JoinInputPlan,
   size: number,
+  allowSmallIndex = false,
 ): number | undefined {
   const { build, buildKeys, probe, probeKeys, keepProbe } = input;
   const [probeKey] = probeKeys;
   const [buildKey] = buildKeys;
   if (
     keepProbe ||
+    size === 0 ||
     probeKeys.length !== 1 ||
     probeKey === undefined ||
     buildKey === undefined ||
     !probe.columnBatches ||
     probe.plan.operator !== 'Scan' ||
-    probe.columns.length > 2 ||
-    size <= standardRuntimeFilterKeyCap
+    (!allowSmallIndex && probe.columns.length > maxNarrowScanKeyColumns) ||
+    (!allowSmallIndex && size <= standardRuntimeFilterKeyCap)
   ) {
     return;
   }

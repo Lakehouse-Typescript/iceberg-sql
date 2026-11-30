@@ -19,6 +19,10 @@ import { estimateScanFilterRows } from './filter-estimate.ts';
 import { requireValue } from '../shared/require-value.ts';
 import { workingMemory } from '../runtime/working-memory.ts';
 import { recordScannedRows } from '../runtime/query-limits.ts';
+import { batchValues, visitBatch } from './batch-iteration.ts';
+import {
+  cooperativeYield, cooperativeYieldInterval,
+} from '../runtime/cooperative.ts';
 
 export interface PlanStep {
   readonly operator: string;
@@ -66,17 +70,37 @@ export interface Relation {
       signal?: AbortSignal,
     ): Promise<
       | AsyncIterable<
-          Iterable<CountedRow, unknown, unknown>,
+          RowBatch<CountedRow>,
           unknown,
           unknown
         >
       | undefined
     >;
   };
+  /** Builds weighted input rows for eligible grouped inner joins. */
+  readonly factorizedAggregateRows?: (
+    groupingSlots: readonly number[],
+    distinctSlot: number,
+    signal?: AbortSignal,
+  ) => AsyncIterable<SqlRow, unknown, unknown> | undefined;
+  /** Computes grouped COUNT(*) and COUNT(DISTINCT ...) join summaries. */
+  readonly factorizedAggregateGroups?: (
+    groupingSlots: readonly number[],
+    distinctSlot: number,
+    signal?: AbortSignal,
+  ) => AsyncIterable<FactorizedAggregateGroup, unknown, unknown> | undefined;
   emptyAggregate?(): SqlRow;
 }
 
-export type RowBatch = Iterable<SqlRow, unknown, unknown>;
+export interface FactorizedAggregateGroup {
+  readonly row: SqlRow;
+  readonly rowCount: bigint;
+  readonly distinctCount: bigint;
+}
+
+export type RowBatch<Input = SqlRow> =
+  | Iterable<Input, unknown, unknown>
+  | AsyncIterable<Input, unknown, unknown>;
 export interface CountedRow {
   readonly row: SqlRow;
   readonly count: bigint;
@@ -96,42 +120,128 @@ export function batchesFor(
   return relation.batches?.(signal, runtimeFilters);
 }
 
+export function isAsyncIterable<Input>(
+  batch: RowBatch<Input>,
+): batch is AsyncIterable<Input, unknown, unknown> {
+  return Symbol.asyncIterator in batch;
+}
+
+export function mapBatch<Input, Output>(
+  batch: RowBatch<Input>,
+  map: (row: Input) => Output,
+  signal?: AbortSignal,
+): RowBatch<Output> {
+  if (isAsyncIterable(batch)) {
+    return (async function* () {
+      for await (const row of batch) {
+        signal?.throwIfAborted();
+        yield map(row);
+      }
+    })();
+  }
+  return (function* () {
+    for (const row of batch) {
+      signal?.throwIfAborted();
+      yield map(row);
+    }
+  })();
+}
+
+export function filterBatch<Input>(
+  batch: RowBatch<Input>,
+  keep: (row: Input) => boolean,
+  signal?: AbortSignal,
+): RowBatch<Input> {
+  if (isAsyncIterable(batch)) {
+    return (async function* () {
+      for await (const row of batch) {
+        signal?.throwIfAborted();
+        if (keep(row)) {
+          yield row;
+        }
+      }
+    })();
+  }
+  return (function* () {
+    for (const row of batch) {
+      signal?.throwIfAborted();
+      if (keep(row)) {
+        yield row;
+      }
+    }
+  })();
+}
+
 export async function forEachRow<Input>(
   rows: () => AsyncIterable<Input, unknown, unknown>,
-  batches: AsyncIterable<Iterable<Input, unknown, unknown>, unknown, unknown> |
-    undefined,
+  batches: AsyncIterable<RowBatch<Input>, unknown, unknown> | undefined,
   visit: (row: Input) => void,
+  signal?: AbortSignal,
 ): Promise<void> {
+  let count = 0;
   if (batches) {
     for await (const batch of batches) {
-      for (const row of batch) {
-        visit(row);
-      }
+      count = await visitBatch(batch, visit, signal, count);
     }
   } else {
     for await (const row of rows()) {
       visit(row);
+      if (signal && ++count % cooperativeYieldInterval === 0) {
+        await cooperativeYield(signal);
+      }
     }
   }
 }
 
 export async function* flattenBatches(
   batches: AsyncIterable<RowBatch, unknown, unknown>,
+  signal?: AbortSignal,
 ): AsyncGenerator<SqlRow, void, unknown> {
+  let count = 0;
   for await (const batch of batches) {
-    for (const row of batch) {
-      yield row;
+    if (isAsyncIterable(batch)) {
+      for await (const row of batch) {
+        if (signal && ++count % cooperativeYieldInterval === 0) {
+          await cooperativeYield(signal);
+        }
+        yield row;
+      }
+    } else {
+      for (const row of batch) {
+        if (signal && ++count % cooperativeYieldInterval === 0) {
+          await cooperativeYield(signal);
+        }
+        yield row;
+      }
     }
   }
 }
 
 export async function* transformBatches<Input, Output>(
-  batches: AsyncIterable<Iterable<Input, unknown, unknown>, unknown, unknown>,
-  transform: (batch: Iterable<Input, unknown, unknown>) =>
-    Iterable<Output, unknown, unknown>,
-): AsyncGenerator<Iterable<Output, unknown, unknown>, void, unknown> {
+  batches: AsyncIterable<RowBatch<Input>, unknown, unknown>,
+  transform: (batch: RowBatch<Input>) => RowBatch<Output>,
+  signal?: AbortSignal,
+): AsyncGenerator<RowBatch<Output>, void, unknown> {
   for await (const batch of batches) {
-    yield transform(batch);
+    signal?.throwIfAborted();
+    const transformed = transform(batch);
+    if (signal) {
+      let chunk: Output[] = [];
+      for await (const value of batchValues(transformed)) {
+        signal.throwIfAborted();
+        chunk.push(value);
+        if (chunk.length === cooperativeYieldInterval) {
+          yield chunk;
+          chunk = [];
+          await cooperativeYield(signal);
+        }
+      }
+      if (chunk.length) {
+        yield chunk;
+      }
+    } else {
+      yield transformed;
+    }
   }
 }
 
@@ -152,16 +262,24 @@ export async function* materializeColumnBatches(
     }
     const start = offset;
     const end = Math.min(rowCount, start + limit);
-    yield (function* () {
-      for (let index = start; index < end; index++) {
+    let chunkStart = start;
+    while (chunkStart < end) {
+      const chunkEnd = Math.min(end, chunkStart + cooperativeYieldInterval);
+      const rows: SqlRow[] = [];
+      for (let index = chunkStart; index < chunkEnd; index++) {
         signal?.throwIfAborted();
         const row = new Array<SqlValue>(vectors.length);
         for (const [column, vector] of vectors.entries()) {
           row[column] = vector.get(index);
         }
-        yield row;
+        rows.push(row);
       }
-    })();
+      yield rows;
+      chunkStart = chunkEnd;
+      if (signal && chunkStart < end) {
+        await cooperativeYield(signal);
+      }
+    }
     limit -= end - start;
     if (!limit) {
       return;
@@ -329,7 +447,7 @@ export function lowerScan({
       exposesDecimalCoefficients: provider.exposesDecimalCoefficients,
       plan,
       rows: (signal, runtimeFilters) =>
-        flattenBatches(batches(signal, runtimeFilters)),
+        flattenBatches(batches(signal, runtimeFilters), signal),
       batches,
       columnBatches: (signal, runtimeFilters) =>
         measureColumnBatches(

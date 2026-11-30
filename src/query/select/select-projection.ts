@@ -116,13 +116,15 @@ export function lowerDirectProjection(
         return emptyLimitRows(limitStep, signal);
       }
       if (batches) {
-        return flattenBatches(batches(signal));
+        return flattenBatches(batches(signal), signal);
       }
       if (readColumns) {
         const page = materializeColumnBatches(
           readColumns(signal), signal, offset, limit,
         );
-        const rows = flattenBatches(measureBatches(projectStep, page, signal));
+        const rows = flattenBatches(
+          measureBatches(projectStep, page, signal), signal,
+        );
         return limitStep ? measureRows(limitStep, rows, signal) : rows;
       }
       const input = filteredRows(

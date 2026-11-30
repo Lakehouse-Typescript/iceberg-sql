@@ -1,7 +1,11 @@
 import { SqlLimitError } from './limits.ts';
 import type { ResolvedSqlLimits } from './limits.ts';
 import { setScanBudget } from './query-limits.ts';
-import type { SqlRow, SqlValue } from '../values/values.ts';
+import type { SqlFile, SqlRow, SqlValue } from '../values/values.ts';
+import { memoryEstimateBytes } from './memory-estimates.ts';
+import {
+  hexadecimalDigitsPerByte, hexadecimalRadix,
+} from '../shared/numeric-constants.ts';
 
 const budgets = new WeakMap<AbortSignal, WorkingMemory>();
 const subqueryScopes = new WeakMap<AbortSignal, MemoryReservation[]>();
@@ -17,8 +21,8 @@ export function executionSignal(
   if (maxWorkingMemoryBytes === undefined && maxScannedRows === undefined) {
     return signal;
   }
-  const own = new AbortController().signal;
-  const scoped = signal ? AbortSignal.any([signal, own]) : own;
+  const localSignal = new AbortController().signal;
+  const scoped = signal ? AbortSignal.any([signal, localSignal]) : localSignal;
   if (maxWorkingMemoryBytes !== undefined) {
     budgets.set(scoped, new WorkingMemory(maxWorkingMemoryBytes));
   }
@@ -124,11 +128,24 @@ export class MemoryReservation {
   }
 }
 
-const containerBytes = 32;
-const slotBytes = 8;
+const containerBytes = memoryEstimateBytes.container;
+const slotBytes = memoryEstimateBytes.valueSlot;
 
 function bigintBytes(value: bigint): number {
-  return 16 + Math.ceil(value.toString(16).length / 2);
+  return memoryEstimateBytes.bigintBase +
+    Math.ceil(
+      value.toString(hexadecimalRadix).length / hexadecimalDigitsPerByte,
+    );
+}
+
+function fileBytes(value: SqlFile): number {
+  return containerBytes +
+    (value.uri?.length ?? 0) * memoryEstimateBytes.utf16CodeUnit +
+    (value.content_type?.length ?? 0) * memoryEstimateBytes.utf16CodeUnit +
+    (value.checksum?.length ?? 0) * memoryEstimateBytes.utf16CodeUnit +
+    (value.inline?.bytes.byteLength ?? 0) +
+    (value.offset === null ? 0 : bigintBytes(value.offset)) +
+    (value.size === null ? 0 : bigintBytes(value.size));
 }
 
 export function valueBytes(value: SqlValue): number {
@@ -137,11 +154,12 @@ export function valueBytes(value: SqlValue): number {
   }
   switch (typeof value) {
     case 'string':
-      return 24 + value.length * 2;
+      return memoryEstimateBytes.stringBase +
+        value.length * memoryEstimateBytes.utf16CodeUnit;
     case 'bigint':
       return bigintBytes(value);
     case 'number':
-      return 8;
+      return memoryEstimateBytes.number;
     case 'boolean':
       return 0;
   }
@@ -151,6 +169,8 @@ export function valueBytes(value: SqlValue): number {
     case 'variant':
       return containerBytes +
         value.metadata.byteLength + value.value.byteLength;
+    case 'file':
+      return fileBytes(value);
     case 'decimal':
       return containerBytes + bigintBytes(value.coefficient);
     case 'timestamp':

@@ -1,4 +1,4 @@
-import { invalidArgument } from '../../shared/errors.ts';
+import { invalidArgument, SqlError } from '../../shared/errors.ts';
 import type { Expr, ExprCall } from '../../parser/ast.ts';
 import type {
   Evaluate,
@@ -22,19 +22,117 @@ import { hashKey, keyPart, rowKey, truth } from '../../values/values.ts';
 import type { HashKey, SqlRow, SqlType } from '../../values/values.ts';
 import { isIntervalType } from '../../values/interval.ts';
 import { requireValue } from '../../shared/require-value.ts';
+import { memoryEstimateBytes } from '../../runtime/memory-estimates.ts';
 import type { MemoryReservation } from '../../runtime/working-memory.ts';
 
-export type Accumulator = object & { distinctKeys?: Set<HashKey> };
+export type Accumulator = object & {
+  distinctKeys?: Set<HashKey>;
+  count?: bigint;
+  factorizedDistinctCount?: bigint;
+};
 
 export interface AggregateSpec
   extends Pick<AggregateKernel<Accumulator>, 'create' | 'merge' | 'finish'> {
   readonly vector: VectorAggregate | undefined;
   add(state: Accumulator, row: SqlRow, memory?: MemoryReservation): void;
+  addWeighted(
+    state: Accumulator,
+    row: SqlRow,
+    weight: bigint,
+    memory?: MemoryReservation,
+  ): void;
+  addFactorized?(
+    state: Accumulator,
+    rowCount: bigint,
+    distinctCount: bigint,
+  ): void;
 }
 
 export interface VectorAggregate {
   readonly slot: number | 'rows';
   readonly add: AggregateKernel<object>['add'];
+}
+
+function countValue(state: Accumulator): bigint {
+  return requireValue(state.count, 'Missing count aggregate state');
+}
+
+function aggregateOperations(
+  name: AggregateName,
+  distinct: boolean,
+  star: boolean,
+  read: readonly Evaluate[],
+  vector: VectorAggregate | undefined,
+  filter: Evaluate | undefined,
+  add: AggregateSpec['add'],
+  distinctCount: boolean,
+  kernel: AggregateKernel<Accumulator>,
+): AggregateSpec {
+  return {
+    vector,
+    create() {
+      const state: Accumulator = kernel.create();
+      if (distinct) {
+        state.distinctKeys = new Set();
+      }
+      return state;
+    },
+    add: filter
+      ? (state, row, memory) => {
+          if (truth(filter(row)) === true) {
+            add(state, row, memory);
+          }
+        }
+      : add,
+    addWeighted(state, row, weight, memory) {
+      if (name === 'count' && distinct) {
+        add(state, row, memory);
+        return;
+      }
+      if (name === 'count' && (!filter || truth(filter(row)) === true)) {
+        if (
+          weight === 0n ||
+          !read.every((evaluate) => evaluate(row) !== null)
+        ) {
+          return;
+        }
+        state.count = countValue(state) + weight;
+        return;
+      }
+      if (weight !== 1n) {
+        throw new SqlError(
+          'INTERNAL_ERROR',
+          'Weighted rows require a supported COUNT aggregate',
+        );
+      }
+      add(state, row, memory);
+    },
+    ...(name === 'count' && {
+      addFactorized(
+        state: Accumulator,
+        rowCount: bigint,
+        distinctCount: bigint,
+      ) {
+        if (distinct) {
+          state.factorizedDistinctCount =
+            (state.factorizedDistinctCount ?? 0n) + distinctCount;
+          return;
+        }
+        if (!star) {
+          throw new SqlError(
+            'INTERNAL_ERROR',
+            'Factorized rows require COUNT(*) or COUNT(DISTINCT ...)',
+          );
+        }
+        state.count = countValue(state) + rowCount;
+      },
+    }),
+    merge: kernel.merge,
+    finish: distinctCount
+      ? (state) =>
+          state.factorizedDistinctCount ?? BigInt(distinctKeys(state).size)
+      : kernel.finish,
+  };
 }
 
 function validateArgumentTypes(
@@ -144,7 +242,7 @@ function addDistinctKey(
   if (keys.has(key)) {
     return false;
   }
-  memory?.value(key, 40);
+  memory?.value(key, memoryEstimateBytes.hashEntryKey);
   keys.add(key);
   return true;
 }
@@ -288,25 +386,15 @@ export function specification(
       distinctCount ? addCount : kernel.add,
     );
   }
-  return {
+  return aggregateOperations(
+    name,
+    distinct,
+    star,
+    read,
     vector,
-    create() {
-      const state: Accumulator = kernel.create();
-      if (distinct) {
-        state.distinctKeys = new Set();
-      }
-      return state;
-    },
-    add: filter
-      ? (state, row, memory) => {
-          if (truth(filter(row)) === true) {
-            add(state, row, memory);
-          }
-        }
-      : add,
-    merge: kernel.merge,
-    finish: distinctCount
-      ? (state) => BigInt(distinctKeys(state).size)
-      : kernel.finish,
-  };
+    filter,
+    add,
+    distinctCount,
+    kernel,
+  );
 }

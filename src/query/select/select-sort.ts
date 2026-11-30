@@ -1,7 +1,7 @@
 import { sortRows } from '../../runtime/ordering.ts';
 import type { OrderedRow } from '../../runtime/ordering.ts';
 import type { RowBatch } from '../../query-plan/plan.ts';
-import { transformBatches } from '../../query-plan/plan.ts';
+import { mapBatch, transformBatches } from '../../query-plan/plan.ts';
 import type { SqlRow } from '../../values/values.ts';
 import { measureBatches, measureRows } from '../../runtime/profile.ts';
 import { distinctRows, projectRows } from './select-stream.ts';
@@ -107,11 +107,15 @@ async function* orderedResult(
   });
   const inputBatches = batches?.();
   if (inputBatches) {
-    const projectedBatches = transformBatches(inputBatches, function* (batch) {
-      for (const input of batch) {
-        yield { row: project(input), input };
-      }
-    });
+    const projectedBatches = transformBatches(
+      inputBatches,
+      (batch) => mapBatch(
+        batch,
+        (input) => ({ row: project(input), input }),
+        signal,
+      ),
+      signal,
+    );
     yield* sortRows(
       undefined,
       ({ row, input }) => ordered(row, input),

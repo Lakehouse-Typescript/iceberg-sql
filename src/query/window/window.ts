@@ -31,6 +31,7 @@ import type {
 } from './window-operation.ts';
 import { requireValue } from '../../shared/require-value.ts';
 import { rowBytes, workingMemory } from '../../runtime/working-memory.ts';
+import { memoryEstimateBytes } from '../../runtime/memory-estimates.ts';
 import type { MemoryReservation } from '../../runtime/working-memory.ts';
 
 function partitionKey(
@@ -137,7 +138,7 @@ function boundedRanking({ partition, order }: WindowSpec) {
       const key = partitionKey(partition, row);
       let group = groups.get(key);
       if (!group) {
-        memory?.value(key, 96);
+        memory?.value(key, memoryEstimateBytes.windowKeyEntry);
         groups.set(key, (group = rankingHeap(order, maximum, memory)));
       }
       group.add(
@@ -147,11 +148,14 @@ function boundedRanking({ partition, order }: WindowSpec) {
       );
     };
     try {
-      await forEachRow(() => input, batches, add);
+      await forEachRow(() => input, batches, add, signal);
       const output: { row: SqlRow; position: number }[] = [];
       for (const group of groups.values()) {
         for (const [index, { row, position }] of group.sorted().entries()) {
-          memory?.adjust(88 + row.length * 8);
+          memory?.adjust(
+            memoryEstimateBytes.windowOutputRow +
+              row.length * memoryEstimateBytes.valueSlot,
+          );
           output.push({ row: [...row, index + 1], position });
         }
       }
@@ -170,8 +174,6 @@ interface WindowRow {
   readonly row: SqlRow;
   readonly values: SqlValue[];
 }
-
-const windowRowOverhead = 64;
 
 interface PartitionRow extends Position {
   readonly output: WindowRow;
@@ -193,11 +195,11 @@ function collectPartitions(
       order: order.map((item) => item.evaluate(row)),
     };
     const group = groups.get(key);
-    memory?.row(participant.order, 48);
+    memory?.row(participant.order, memoryEstimateBytes.windowOrderRow);
     if (group) {
       group.push(participant);
     } else {
-      memory?.value(key, 64);
+      memory?.value(key, memoryEstimateBytes.windowValueKey);
       groups.set(key, [participant]);
     }
   }
@@ -232,7 +234,7 @@ function evaluatePartition(
   if (rowNumber) {
     for (const [index, { output }] of group.entries()) {
       signal?.throwIfAborted();
-      outputMemory?.adjust(16);
+      outputMemory?.adjust(memoryEstimateBytes.windowOutputValue);
       output.values.push(index + 1);
     }
     return;
@@ -241,7 +243,10 @@ function evaluatePartition(
     frameEdge(frame.unit, frame.start, true, position, peers, group, order),
     frameEdge(frame.unit, frame.end, false, position, peers, group, order),
   ];
-  partitionMemory?.adjust(group.length * 8 + 32);
+  partitionMemory?.adjust(
+    group.length * memoryEstimateBytes.valueSlot +
+      memoryEstimateBytes.container,
+  );
   const evaluate = operation(
     group.map(({ output }) => output.row),
     edge,
@@ -256,7 +261,7 @@ function evaluatePartition(
       signal?.throwIfAborted();
       const row = requireValue(group[index], 'Missing window partition row');
       const result = evaluate(index, [start, end], denseRank);
-      outputMemory?.value(result, 8);
+      outputMemory?.value(result, memoryEstimateBytes.valueSlot);
       row.output.values.push(result);
     }
     denseRank++;
@@ -330,11 +335,11 @@ export function prepareWindows(
       const rows: WindowRow[] = [];
       const add = (row: SqlRow) => {
         signal?.throwIfAborted();
-        memory?.row(row, windowRowOverhead);
+        memory?.row(row, memoryEstimateBytes.windowRowOverhead);
         rows.push({ row, values: [] });
       };
       try {
-        await forEachRow(() => input, batches, add);
+        await forEachRow(() => input, batches, add, signal);
         for (const spec of specs) {
           evaluateWindow(rows, spec, signal, memory);
         }
@@ -346,7 +351,9 @@ export function prepareWindows(
           );
           output[index] = undefined;
           const result = [...row, ...values];
-          memory?.adjust(-(rowBytes(result) + windowRowOverhead));
+          memory?.adjust(
+            -(rowBytes(result) + memoryEstimateBytes.windowRowOverhead),
+          );
           yield result;
         }
       } finally {

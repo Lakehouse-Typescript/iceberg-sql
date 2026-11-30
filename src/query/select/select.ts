@@ -1,14 +1,52 @@
 import type { Expr, SelectFromStatement } from '../../parser/ast.ts';
 import type { SubqueryExpression } from '../../expression/expression.ts';
 import type { ReadCount, Relation } from '../../query-plan/plan.ts';
+import type { ColumnBatch } from '../../table-source/source.ts';
 import type { SqlRow } from '../../values/values.ts';
-import { profiled } from '../../runtime/profile.ts';
+import { measureColumnBatches, profiled } from '../../runtime/profile.ts';
 import { estimateSqlFilterRows } from '../../query-plan/filter-estimate.ts';
 import { lowerDirectProjection } from './select-projection.ts';
 import type { SelectInput, PreparedSelect } from './select-planner.ts';
 import { prepareSelect, selectStages } from './select-planner.ts';
 import { selectRuntime } from './select-runtime.ts';
 import { estimatePageRows } from './select-shaping.ts';
+
+function projectedColumnBatches(
+  source: Relation,
+  projections: PreparedSelect['projections'],
+  projectStep: NonNullable<ReturnType<typeof selectStages>['projectStep']>,
+) {
+  const read = source.columnBatches;
+  if (!read) {
+    return;
+  }
+  const readBatches = read.bind(source);
+  return (
+    signal?: AbortSignal,
+  ): AsyncIterable<ColumnBatch, unknown, unknown> => {
+    async function* project(): AsyncGenerator<ColumnBatch, void, unknown> {
+      for await (const { rowCount, vectors } of readBatches(signal)) {
+        const cache: (SqlRow | undefined)[] = new Array(rowCount);
+        const at = (index: number) => {
+          let values = cache[index];
+          if (!values) {
+            const row = vectors.map((vector) => vector.get(index));
+            values = projections.map(({ evaluate }) => evaluate(row));
+            cache[index] = values;
+          }
+          return values;
+        };
+        yield {
+          rowCount,
+          vectors: projections.map((_, slot) => ({
+            get: (index) => at(index)[slot] ?? null,
+          })),
+        };
+      }
+    }
+    return measureColumnBatches(projectStep, project(), signal);
+  };
+}
 
 export { expandColumns, selectedName, queryBound } from './select-shaping.ts';
 export type { SelectInput } from './select-planner.ts';
@@ -130,10 +168,31 @@ export function selectRelation(
     );
   }
   const stages = selectStages(selection, input);
-  return selectRuntime(
+  const relation = selectRuntime(
     selection,
     stages,
     estimatedRows,
     includeEmptyAggregate,
   );
+  if (
+    source.columnBatches &&
+    !aggregation &&
+    !windows &&
+    !distinct &&
+    !order.length &&
+    limit === Infinity &&
+    offset === 0 &&
+    !residual.length &&
+    !subqueries.size
+  ) {
+    const columnBatches = projectedColumnBatches(
+      source,
+      projections,
+      stages.projectStep,
+    );
+    if (columnBatches) {
+      return { ...relation, columnBatches };
+    }
+  }
+  return relation;
 }

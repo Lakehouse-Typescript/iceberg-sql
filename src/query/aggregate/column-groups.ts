@@ -1,6 +1,8 @@
-import { columnAccess } from '../../expression/expression.ts';
-import type {
-  ExpressionContext, ScopeColumn,
+import {
+  columnAccess,
+  type Evaluate,
+  type ExpressionContext,
+  type ScopeColumn,
 } from '../../expression/expression.ts';
 import type { ColumnBatch, ColumnVector } from '../../table-source/source.ts';
 import type { Expr } from '../../parser/ast.ts';
@@ -8,6 +10,13 @@ import { hashKey, rowKey } from '../../values/values.ts';
 import type { SqlRow, SqlValue } from '../../values/values.ts';
 import type { ExactCoefficient } from './column-aggregate-coefficient.ts';
 import { requireValue } from '../../shared/require-value.ts';
+import {
+  defaultStringDistinctEstimate,
+  maxCompactGroupKeyColumns,
+} from './aggregate-policy.ts';
+import {
+  cooperativeYield, cooperativeYieldInterval,
+} from '../../runtime/cooperative.ts';
 
 export interface ColumnGroup {
   example: SqlRow;
@@ -36,7 +45,8 @@ export function groupingColumnSlots(
 }
 
 export function estimatedDistinct(column: ScopeColumn): number {
-  return column.distinctValues ?? (column.type === 'string' ? 128 : Infinity);
+  return column.distinctValues ??
+    (column.type === 'string' ? defaultStringDistinctEstimate : Infinity);
 }
 
 type KeyReader = (row: number) => SqlValue;
@@ -59,7 +69,7 @@ function groupKeyReader(
   indices: readonly number[],
   columns: readonly ScopeColumn[],
 ): BindKey {
-  if (indices.length <= 2) {
+  if (indices.length <= maxCompactGroupKeyColumns) {
     const last = indices.at(-1);
     return last === undefined ? () => () => '' : keyReader(last, columns);
   }
@@ -80,7 +90,11 @@ export function groupColumnBatches<Group extends object>(
 ) {
   const [first, second] = indices;
   let leadingIndex: number | undefined;
-  if (first !== undefined && second !== undefined && indices.length === 2) {
+  if (
+    first !== undefined &&
+    second !== undefined &&
+    indices.length === maxCompactGroupKeyColumns
+  ) {
     const left = requireValue(columns[first], 'Missing first group column');
     const right = requireValue(
       columns[second],
@@ -110,6 +124,7 @@ export function groupColumnBatches<Group extends object>(
     if (ungrouped) {
       groups.push(ungrouped);
     }
+    let processed = 0;
     const indexFor = (leadingKey: KeyReader | undefined, row: number) => {
       if (!leadingKey) {
         return byKey;
@@ -133,7 +148,11 @@ export function groupColumnBatches<Group extends object>(
       const readKey = groupKey(vectors);
       const readLeadingKey = leadingKey?.(vectors);
       for (let row = 0; row < rowCount; row++) {
-        signal?.throwIfAborted();
+        if (signal && ++processed % cooperativeYieldInterval === 0) {
+          await cooperativeYield(signal);
+        } else {
+          signal?.throwIfAborted();
+        }
         if (ungrouped) {
           add(ungrouped, vectors, row);
           continue;
@@ -148,6 +167,46 @@ export function groupColumnBatches<Group extends object>(
           if (groups.length > maximumGroups) {
             return;
           }
+        }
+        add(group, vectors, row);
+      }
+    }
+    return groups;
+  };
+}
+
+export function groupExpressionColumnBatches<Group extends object>(
+  keys: readonly Evaluate[],
+  columns: readonly ScopeColumn[],
+  create: (example: SqlRow) => Group,
+  add: (group: Group, vectors: readonly ColumnVector[], row: number) => void,
+) {
+  return async (
+    input: AsyncIterable<ColumnBatch, unknown, unknown>,
+    signal?: AbortSignal,
+  ): Promise<Group[]> => {
+    const groups: Group[] = [];
+    const byKey = new Map<string, Group>();
+    const example = new Array<SqlValue>(columns.length).fill(null);
+    let processed = 0;
+    for await (const { rowCount, vectors } of input) {
+      for (let row = 0; row < rowCount; row++) {
+        if (signal && ++processed % cooperativeYieldInterval === 0) {
+          await cooperativeYield(signal);
+        } else {
+          signal?.throwIfAborted();
+        }
+        for (let column = 0; column < columns.length; column++) {
+          example[column] = requireValue(
+            vectors[column], 'Missing aggregate column vector',
+          ).get(row);
+        }
+        const key = rowKey(keys.map((evaluate) => evaluate(example)));
+        let group = byKey.get(key);
+        if (!group) {
+          group = create(example.slice());
+          byKey.set(key, group);
+          groups.push(group);
         }
         add(group, vectors, row);
       }

@@ -11,6 +11,7 @@ import { compileExpression } from '../../expression/expression.ts';
 import { partitionColumnSource } from '../../iceberg/scan/table-source.ts';
 import type { IcebergScanTable } from '../../table-source/source.ts';
 import type { Expr } from '../../parser/ast.ts';
+import { maxColumnPartitionGroups } from './aggregate-policy.ts';
 
 export interface OrderedColumnInput {
   readonly aggregation: ColumnAggregateInput;
@@ -57,7 +58,7 @@ export async function run(
   return aggregate.accumulate(
     source.scan({ columns: source.columns }),
     undefined,
-    32_768,
+    maxColumnPartitionGroups,
   );
 }
 

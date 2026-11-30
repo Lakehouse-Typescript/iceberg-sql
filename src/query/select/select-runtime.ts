@@ -78,7 +78,7 @@ export function selectRuntime(
       return emptyLimitRows(limitStep, signal);
     }
     if (projectBatches) {
-      return flattenBatches(projectBatches(signal));
+      return flattenBatches(projectBatches(signal), signal);
     }
     const sourceRows =
       maximumInputRank && source.rowNumber

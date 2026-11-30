@@ -9,10 +9,15 @@ import type { Accumulator } from './aggregate-specification.ts';
 import { forEachRow } from '../../query-plan/plan.ts';
 import type { RowBatch } from '../../query-plan/plan.ts';
 import { requireValue } from '../../shared/require-value.ts';
+import { memoryEstimateBytes } from '../../runtime/memory-estimates.ts';
+import { maxCompactGroupKeyColumns } from './aggregate-policy.ts';
 import { hashKey, keyPart, rowKey } from '../../values/values.ts';
 import type { HashKey, SqlRow, SqlValue } from '../../values/values.ts';
 import { workingMemory } from '../../runtime/working-memory.ts';
 import type { MemoryReservation } from '../../runtime/working-memory.ts';
+import {
+  cooperativeYield, cooperativeYieldInterval,
+} from '../../runtime/cooperative.ts';
 
 export interface Group {
   readonly row: SqlRow;
@@ -45,8 +50,12 @@ function reserveGroup(
   if (!memory) {
     return;
   }
-  memory.row(group.row, 64 + group.accumulators.length * 96);
-  memory.value(key, 40);
+  memory.row(
+    group.row,
+    memoryEstimateBytes.aggregateGroupRow +
+      group.accumulators.length * memoryEstimateBytes.aggregateState,
+  );
+  memory.value(key, memoryEstimateBytes.hashEntryKey);
   if (keys) {
     memory.row(keys, 0);
   }
@@ -63,7 +72,10 @@ function prepareLevels(
   const levels: GroupingLevel[] = [];
   for (const mask of sets.masks()) {
     signal?.throwIfAborted();
-    memory?.adjust(160 + 24 * width);
+    memory?.adjust(
+      memoryEstimateBytes.aggregateBase +
+        memoryEstimateBytes.aggregateColumn * width,
+    );
     const positions: number[] = [];
     const omittedColumns: number[] = [];
     for (const [index, slot] of sourceSlots.entries()) {
@@ -126,8 +138,13 @@ export async function* executeGroupingSets(
   const memory = workingMemory(signal)?.reserve('Aggregate');
   try {
     let levels: GroupingLevel[] = [];
+    let count = 0;
     for await (const row of input) {
-      signal?.throwIfAborted();
+      if (signal && ++count % cooperativeYieldInterval === 0) {
+        await cooperativeYield(signal);
+      } else {
+        signal?.throwIfAborted();
+      }
       if (!levels.length) {
         levels = prepareLevels(sets, sourceSlots, signal, memory);
       }
@@ -168,10 +185,14 @@ export async function* executeRowAggregates(
 ): AsyncGenerator<SqlRow, void, unknown> {
   const groups = new Map<HashKey, Group>();
   const pairs =
-    keys.length === 2 ? new Map<HashKey, Map<HashKey, Group>>() : undefined;
+    keys.length === maxCompactGroupKeyColumns
+      ? new Map<HashKey, Map<HashKey, Group>>()
+      : undefined;
   const pairedOrder: Group[] = [];
   const multiple =
-    keys.length > 2 ? new Array<SqlValue>(keys.length) : undefined;
+    keys.length > maxCompactGroupKeyColumns
+      ? new Array<SqlValue>(keys.length)
+      : undefined;
   const single = keys.length === 1;
   const ungrouped = !keys.length ? empty() : undefined;
   const memory = workingMemory(signal)?.reserve('Aggregate');
@@ -194,7 +215,7 @@ export async function* executeRowAggregates(
       if (level) {
         index = level;
       } else {
-        memory?.value(value, 64);
+        memory?.value(value, memoryEstimateBytes.aggregateValue);
         pairs.set(value, (index = new Map<HashKey, Group>()));
       }
       key = hashKey(trailing(row));
@@ -239,7 +260,7 @@ export async function* executeRowAggregates(
       reserveGroup(memory, ungrouped, '');
       groups.set('', ungrouped);
     }
-    await forEachRow(() => input, batches, add);
+    await forEachRow(() => input, batches, add, signal);
     for (const group of pairs ? pairedOrder : groups.values()) {
       signal?.throwIfAborted();
       yield result(group);

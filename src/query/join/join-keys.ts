@@ -3,6 +3,19 @@ import { columnIndex } from '../../expression/expression.ts';
 import type { ScopeColumn } from '../../expression/expression.ts';
 import type { Relation, RuntimeFilter } from '../../query-plan/plan.ts';
 import {
+  defaultEstimatedJoinRows,
+  maxNarrowScanKeyColumns,
+  narrowScanKeyDivisor,
+  narrowScanRuntimeFilterKeyCap,
+  smallIndexKeyCap,
+  smallIndexKeyDivisor,
+  standardFilterKeyDivisor,
+  standardRuntimeFilterKeyCap,
+} from './join-policy.ts';
+import {
+  maximumSigned32, minimumSigned32, minimumSigned64, signed64Limit,
+} from '../../values/constants.ts';
+import {
   hashKey, pairHashKey, promoteValue, rowKey,
 } from '../../values/values.ts';
 import type {
@@ -38,29 +51,39 @@ export function keysFor(
     ) {
       continue;
     }
-    const a = test.left;
-    const b = test.right;
-    const aLeft = usesOnly(a, left.columns);
-    const aRight = usesOnly(a, right.columns);
-    const bLeft = usesOnly(b, left.columns);
-    const bRight = usesOnly(b, right.columns);
-    if (aLeft && bRight && !aRight && !bLeft) {
-      const l = columnIndex(left.columns, a);
-      const r = columnIndex(right.columns, b);
+    const firstExpression = test.left;
+    const secondExpression = test.right;
+    const firstUsesLeftColumns = usesOnly(firstExpression, left.columns);
+    const firstUsesRightColumns = usesOnly(firstExpression, right.columns);
+    const secondUsesLeftColumns = usesOnly(secondExpression, left.columns);
+    const secondUsesRightColumns = usesOnly(secondExpression, right.columns);
+    if (
+      firstUsesLeftColumns &&
+      secondUsesRightColumns &&
+      !firstUsesRightColumns &&
+      !secondUsesLeftColumns
+    ) {
+      const leftColumnIndex = columnIndex(left.columns, firstExpression);
+      const rightColumnIndex = columnIndex(right.columns, secondExpression);
       if (
-        joinColumn(left.columns, l).type !== 'unknown' &&
-        joinColumn(right.columns, r).type !== 'unknown'
+        joinColumn(left.columns, leftColumnIndex).type !== 'unknown' &&
+        joinColumn(right.columns, rightColumnIndex).type !== 'unknown'
       ) {
-        keys.push([l, r]);
+        keys.push([leftColumnIndex, rightColumnIndex]);
       }
-    } else if (aRight && bLeft && !aLeft && !bRight) {
-      const l = columnIndex(left.columns, b);
-      const r = columnIndex(right.columns, a);
+    } else if (
+      firstUsesRightColumns &&
+      secondUsesLeftColumns &&
+      !firstUsesLeftColumns &&
+      !secondUsesRightColumns
+    ) {
+      const leftColumnIndex = columnIndex(left.columns, secondExpression);
+      const rightColumnIndex = columnIndex(right.columns, firstExpression);
       if (
-        joinColumn(left.columns, l).type !== 'unknown' &&
-        joinColumn(right.columns, r).type !== 'unknown'
+        joinColumn(left.columns, leftColumnIndex).type !== 'unknown' &&
+        joinColumn(right.columns, rightColumnIndex).type !== 'unknown'
       ) {
-        keys.push([l, r]);
+        keys.push([leftColumnIndex, rightColumnIndex]);
       }
     }
   }
@@ -99,7 +122,7 @@ export function joinKey(
 }
 
 export function rowsFor(relation: Pick<JoinInput, 'estimatedRows'>): number {
-  return relation.estimatedRows ?? 100_000;
+  return relation.estimatedRows ?? defaultEstimatedJoinRows;
 }
 
 export function joinKeyGroups(
@@ -140,17 +163,24 @@ function distinctKeys(probe: Relation, position: number): number {
   return joinColumn(probe.columns, position).distinctValues ?? rowsFor(probe);
 }
 
-export const standardRuntimeFilterKeyCap = 262_144;
+export { standardRuntimeFilterKeyCap } from './join-policy.ts';
 
 export function filterKeyLimit(probe: Relation, position: number): number {
   const distinct = distinctKeys(probe, position);
   const narrowScan =
-    probe.plan.operator === 'Scan' && probe.columns.length <= 2;
+    probe.plan.operator === 'Scan' &&
+    probe.columns.length <= maxNarrowScanKeyColumns;
   return narrowScan
-    ? Math.min(400_000, distinct / 3)
+    ? Math.min(
+        narrowScanRuntimeFilterKeyCap,
+        distinct / narrowScanKeyDivisor,
+      )
     : Math.max(
-        Math.min(standardRuntimeFilterKeyCap, distinct / 6),
-        Math.min(32_768, distinct / 3),
+        Math.min(
+          standardRuntimeFilterKeyCap,
+          distinct / standardFilterKeyDivisor,
+        ),
+        Math.min(smallIndexKeyCap, distinct / smallIndexKeyDivisor),
       );
 }
 
@@ -171,11 +201,16 @@ export function filterForKeys(
     if (
       typeof key === 'string' ||
       (column.type === 'integer' &&
-        (typeof key !== 'number' || key < -2147483648 || key > 2147483647))
+        (typeof key !== 'number' ||
+          key < minimumSigned32 ||
+          key > maximumSigned32))
     ) {
       return;
     }
-    if (typeof key === 'bigint' && (key < -(1n << 63n) || key >= 1n << 63n)) {
+    if (
+      typeof key === 'bigint' &&
+      (key < minimumSigned64 || key >= signed64Limit)
+    ) {
       return;
     }
     values.push(key);

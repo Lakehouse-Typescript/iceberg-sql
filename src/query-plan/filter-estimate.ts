@@ -5,9 +5,16 @@ import type { ScopeColumn } from '../expression/expression.ts';
 import type { ScanPredicate } from '../table-source/scan-predicate.ts';
 import type { Column } from '../table-source/source.ts';
 import type { Expr } from '../parser/ast.ts';
+import { maximumDecimalPrecision } from '../values/constants.ts';
 import { isDecimal, keyPart } from '../values/values.ts';
 import type { SqlRow } from '../values/values.ts';
 import { requireValue } from '../shared/require-value.ts';
+
+const filterSelectivity = Object.freeze({
+  unknownPredicate: 0.25,
+  likePredicate: 0.1,
+  noHeuristic: 1,
+});
 
 interface PointDomain {
   readonly slot: number;
@@ -139,7 +146,10 @@ export function estimateScanFilterRows(
       if (term.op === 'and' && !useHeuristics) {
         yield* estimates(term.predicates);
       } else {
-        yield point(term) ?? (useHeuristics ? 0.25 : 1);
+        yield point(term) ??
+          (useHeuristics
+            ? filterSelectivity.unknownPredicate
+            : filterSelectivity.noHeuristic);
       }
     }
   }
@@ -220,7 +230,7 @@ export function estimateSqlFilterRows(
         if (
           typeof value !== 'bigint' &&
           typeof value !== 'number' &&
-          !(isDecimal(value) && value.scale <= 38)
+          !(isDecimal(value) && value.scale <= maximumDecimalPrecision)
         ) {
           return;
         }
@@ -245,8 +255,11 @@ export function estimateSqlFilterRows(
           term.type === 'binary' &&
           term.op === 'LIKE' &&
           term.right.type === 'string';
-        const heuristic = like ? 0.1 : 0.25;
-        yield point(term) ?? (useHeuristics ? heuristic : 1);
+        const heuristic = like
+          ? filterSelectivity.likePredicate
+          : filterSelectivity.unknownPredicate;
+        yield point(term) ??
+          (useHeuristics ? heuristic : filterSelectivity.noHeuristic);
       }
     }
   }

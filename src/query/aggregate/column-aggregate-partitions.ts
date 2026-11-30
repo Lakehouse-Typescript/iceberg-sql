@@ -1,4 +1,5 @@
 import { SqlError } from '../../shared/errors.ts';
+import { signed64Bits } from '../../values/constants.ts';
 import type { ScopeColumn, Evaluate } from '../../expression/expression.ts';
 import { columnVector } from '../../table-source/source.ts';
 import type { ColumnBatch, ColumnVector } from '../../table-source/source.ts';
@@ -9,6 +10,10 @@ import type { ColumnGroup } from './column-groups.ts';
 import { compact, exactArithmetic } from './column-aggregate-coefficient.ts';
 import type { ExactCoefficient } from './column-aggregate-coefficient.ts';
 import { requireValue } from '../../shared/require-value.ts';
+import {
+  maxGroupedCountPartitionGroups,
+  maxOrderedGroupsForPartitionResult,
+} from './aggregate-policy.ts';
 
 export interface GroupedRowCounts {
   readonly columns: readonly CountGroupColumn[];
@@ -28,7 +33,8 @@ function packCountColumn(
     type === 'bigint' &&
     values.every(
       (value): value is bigint =>
-        typeof value === 'bigint' && BigInt.asIntN(64, value) === value,
+        typeof value === 'bigint' &&
+        BigInt.asIntN(signed64Bits, value) === value,
     )
   ) {
     return { values: BigInt64Array.from(values) };
@@ -80,7 +86,11 @@ export function prepareGroupedCounts(
     async partial(
       input: AsyncIterable<ColumnBatch, unknown, unknown>,
     ): Promise<GroupedRowCounts | undefined> {
-      const groups = await accumulate(input, undefined, 131_072);
+      const groups = await accumulate(
+        input,
+        undefined,
+        maxGroupedCountPartitionGroups,
+      );
       if (!groups) {
         return;
       }
@@ -218,7 +228,7 @@ export function prepareOrderedGroups(
             }
             previous = next;
             advance(vectors.map((vector) => vector.get(row)));
-            if (passed.length > 32_768) {
+            if (passed.length > maxOrderedGroupsForPartitionResult) {
               return;
             }
           }

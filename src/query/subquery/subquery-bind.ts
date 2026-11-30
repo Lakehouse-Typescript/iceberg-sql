@@ -3,7 +3,7 @@ import {
 } from '../../runtime/working-memory.ts';
 import { SqlError } from '../../shared/errors.ts';
 import type { Evaluate } from '../../expression/expression.ts';
-import { batchesFor } from '../../query-plan/plan.ts';
+import { batchesFor, flattenBatches } from '../../query-plan/plan.ts';
 import type { Relation, RowBatch } from '../../query-plan/plan.ts';
 import { requireValue } from '../../shared/require-value.ts';
 import type { Expr, ExprRef, SelectFromStatement } from '../../parser/ast.ts';
@@ -31,6 +31,15 @@ import type {
   SqlType,
   SqlValue,
 } from '../../values/values.ts';
+import {
+  cooperativeYield, cooperativeYieldInterval,
+} from '../../runtime/cooperative.ts';
+import {
+  maxRestrictedRelationRows,
+  restrictedKeyEstimateDivisor,
+  restrictedRelationEstimateDivisor,
+} from './subquery-policy.ts';
+import { memoryEstimateBytes } from '../../runtime/memory-estimates.ts';
 
 export interface RestrictedKey {
   readonly field: ExprRef;
@@ -145,9 +154,10 @@ function restrictRelation(
     return original;
   }
   const maximum = Math.min(
-    131_072,
-    (original.estimatedRows ?? 131_072) / 8,
-    (restrictedKey.distinct || Infinity) / 2,
+    maxRestrictedRelationRows,
+    (original.estimatedRows ?? maxRestrictedRelationRows) /
+      restrictedRelationEstimateDivisor,
+    (restrictedKey.distinct || Infinity) / restrictedKeyEstimateDivisor,
   );
   const evaluate = requireValue(
     execution.outerKeys[restrictedKey.index],
@@ -178,27 +188,30 @@ async function bindExists(
   const memory = subqueryMemory(signal, 'Correlated EXISTS');
   const addKey = (key: HashKey | null) => {
     if (key !== null && !groups.has(key)) {
-      memory?.value(key, 32);
+      memory?.value(key, memoryEstimateBytes.mapEntryKey);
       groups.add(key);
     }
   };
   if (keys.singleKey && relation.columnBatches) {
+    let count = 0;
     for await (const { rowCount, vectors } of relation.columnBatches(
       signal,
     )) {
-      signal?.throwIfAborted();
       const column = requireValue(vectors[0], 'Missing inner key vector');
       for (let index = 0; index < rowCount; index++) {
+        if (signal && ++count % cooperativeYieldInterval === 0) {
+          await cooperativeYield(signal);
+        } else {
+          signal?.throwIfAborted();
+        }
         const key = scalarKey(column.get(index));
         addKey(key);
       }
     }
   } else {
-    for await (const batch of batches) {
-      for (const row of batch) {
-        const key = keys.inner(row);
-        addKey(key);
-      }
+    for await (const row of flattenBatches(batches, signal)) {
+      const key = keys.inner(row);
+      addKey(key);
     }
   }
   return (row) => {
@@ -218,26 +231,24 @@ async function bindDiffering(
   const different = Symbol();
   const groups = new Map<HashKey, HashKey | typeof different>();
   const memory = subqueryMemory(signal, 'Correlated EXISTS');
-  for await (const batch of batches) {
-    for (const row of batch) {
-      const key = keys.inner(row);
-      const value = row[innerColumn];
-      if (key === null || value === null) {
-        continue;
-      }
-      const previous = groups.get(key);
-      if (previous === different) {
-        continue;
-      }
-      const witness = hashKey(requireValue(value, 'Missing inner witness'));
-      if (previous === undefined) {
-        memory?.value(key, 32);
-        memory?.value(witness, 0);
-        groups.set(key, witness);
-      } else if (previous !== witness) {
-        memory?.adjust(-valueBytes(previous));
-        groups.set(key, different);
-      }
+  for await (const row of flattenBatches(batches, signal)) {
+    const key = keys.inner(row);
+    const value = row[innerColumn];
+    if (key === null || value === null) {
+      continue;
+    }
+    const previous = groups.get(key);
+    if (previous === different) {
+      continue;
+    }
+    const witness = hashKey(requireValue(value, 'Missing inner witness'));
+    if (previous === undefined) {
+      memory?.value(key, memoryEstimateBytes.mapEntryKey);
+      memory?.value(witness, 0);
+      groups.set(key, witness);
+    } else if (previous !== witness) {
+      memory?.adjust(-valueBytes(previous));
+      groups.set(key, different);
     }
   }
   return (row) => {
@@ -268,21 +279,19 @@ async function bindCandidates(
 ): Promise<BoundSubquery> {
   const groups = new Map<HashKey, SqlRow[]>();
   const memory = subqueryMemory(signal, 'Correlated subquery');
-  for await (const batch of batches) {
-    for (const row of batch) {
-      const key = keys.inner(row);
-      if (key === null) {
-        continue;
-      }
-      const values = row.slice(execution.keyCount);
-      memory?.row(values, 8);
-      const bucket = groups.get(key);
-      if (bucket) {
-        bucket.push(values);
-      } else {
-        memory?.value(key, 64);
-        groups.set(key, [values]);
-      }
+  for await (const row of flattenBatches(batches, signal)) {
+    const key = keys.inner(row);
+    if (key === null) {
+      continue;
+    }
+    const values = row.slice(execution.keyCount);
+    memory?.row(values, memoryEstimateBytes.rowReference);
+    const bucket = groups.get(key);
+    if (bucket) {
+      bucket.push(values);
+    } else {
+      memory?.value(key, memoryEstimateBytes.correlatedGroupKey);
+      groups.set(key, [values]);
     }
   }
   const { kind, hasAggregate, keyCount, predicate, outerWidth, project } =
@@ -361,24 +370,22 @@ async function bindScalar(
   const values = new Map<HashKey, SqlValue>();
   const multiple = new Set<HashKey>();
   const memory = subqueryMemory(signal, 'Correlated scalar subquery');
-  for await (const batch of batches) {
-    for (const row of batch) {
-      const key = keys.inner(row);
-      if (key === null) {
-        continue;
-      }
-      if (values.has(key)) {
-        if (!multiple.has(key)) {
-          memory?.value(key, 32);
-          multiple.add(key);
-        }
-        continue;
-      }
-      const value = requireValue(row[keyCount], 'Missing subquery value');
-      memory?.value(key, 32);
-      memory?.value(value, 8);
-      values.set(key, value);
+  for await (const row of flattenBatches(batches, signal)) {
+    const key = keys.inner(row);
+    if (key === null) {
+      continue;
     }
+    if (values.has(key)) {
+      if (!multiple.has(key)) {
+        memory?.value(key, memoryEstimateBytes.mapEntryKey);
+        multiple.add(key);
+      }
+      continue;
+    }
+    const value = requireValue(row[keyCount], 'Missing subquery value');
+    memory?.value(key, memoryEstimateBytes.mapEntryKey);
+    memory?.value(value, memoryEstimateBytes.valueSlot);
+    values.set(key, value);
   }
   return (row) => {
     const key = keys.outer(row);
@@ -408,19 +415,17 @@ async function bindHaving(
 ): Promise<BoundSubquery> {
   const groups = new Map<HashKey, SqlRow>();
   const memory = subqueryMemory(signal, 'Correlated HAVING');
-  for await (const batch of batches) {
-    for (const row of batch) {
-      const key = keys.inner(row);
-      if (key !== null) {
-        const previous = groups.get(key);
-        if (previous) {
-          memory?.adjust(-rowBytes(previous));
-        } else {
-          memory?.value(key, 32);
-        }
-        memory?.row(row, 0);
-        groups.set(key, row);
+  for await (const row of flattenBatches(batches, signal)) {
+    const key = keys.inner(row);
+    if (key !== null) {
+      const previous = groups.get(key);
+      if (previous) {
+        memory?.adjust(-rowBytes(previous));
+      } else {
+        memory?.value(key, memoryEstimateBytes.mapEntryKey);
       }
+      memory?.row(row, 0);
+      groups.set(key, row);
     }
   }
   const { kind, keyCount, comparison } = execution;

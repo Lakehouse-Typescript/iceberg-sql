@@ -1,6 +1,8 @@
 import { SqlError } from '../../shared/errors.ts';
 import type { Expr, ExprCall } from '../../parser/ast.ts';
-import type { ExpressionContext } from '../../expression/expression.ts';
+import type {
+  Evaluate, ExpressionContext,
+} from '../../expression/expression.ts';
 import {
   compileExpression,
   expressionChildren,
@@ -9,13 +11,18 @@ import {
 } from '../../expression/expression.ts';
 import type { SqlRow, SqlValue } from '../../values/values.ts';
 import type { GroupingPlan } from './grouping.ts';
-import type { RowBatch } from '../../query-plan/plan.ts';
-import type { ColumnBatch } from '../../table-source/source.ts';
+import type {
+  FactorizedAggregateGroup,
+  RowBatch,
+} from '../../query-plan/plan.ts';
+import type {
+  ColumnBatch, ColumnVector,
+} from '../../table-source/source.ts';
 import {
-  groupColumnBatches,
-  groupingColumnSlots,
+  groupColumnBatches, groupingColumnSlots,
   prepareColumnAggregation,
 } from './column-aggregate.ts';
+import { groupExpressionColumnBatches } from './column-groups.ts';
 
 import { specification } from './aggregate-specification.ts';
 import type {
@@ -24,6 +31,7 @@ import type {
   VectorAggregate,
 } from './aggregate-specification.ts';
 import { requireValue } from '../../shared/require-value.ts';
+import { memoryEstimateBytes } from '../../runtime/memory-estimates.ts';
 import {
   executeGroupingSets,
   executeRowAggregates,
@@ -130,7 +138,7 @@ export function prepareFrameAggregate(
     while (width < rows.length) {
       width *= 2;
     }
-    memory?.adjust(width * 2 * 96);
+    memory?.adjust(width * 2 * memoryEstimateBytes.aggregateState);
     const tree: Accumulator[] = new Array(width * 2);
     const stateAt = (index: number) =>
       requireValue(tree[index], 'Missing frame aggregate state');
@@ -156,15 +164,17 @@ export function prepareFrameAggregate(
       let left = empty;
       let right = empty;
       for (
-        let lo = start + width, hi = end + width;
-        lo < hi;
-        lo = Math.floor(lo / 2), hi = Math.floor(hi / 2)
+        let leftNodeIndex = start + width,
+          rightNodeIndex = end + width;
+        leftNodeIndex < rightNodeIndex;
+        leftNodeIndex = Math.floor(leftNodeIndex / 2),
+          rightNodeIndex = Math.floor(rightNodeIndex / 2)
       ) {
-        if (lo % 2) {
-          left = spec.merge(left, stateAt(lo++));
+        if (leftNodeIndex % 2) {
+          left = spec.merge(left, stateAt(leftNodeIndex++));
         }
-        if (hi % 2) {
-          right = spec.merge(stateAt(--hi), right);
+        if (rightNodeIndex % 2) {
+          right = spec.merge(stateAt(--rightNodeIndex), right);
         }
       }
       previousStart = start;
@@ -178,13 +188,13 @@ export function prepareFrameAggregate(
 function vectorExecution(
   grouping: GroupingPlan,
   context: ExpressionContext,
+  keys: readonly Evaluate[],
   specs: readonly AggregateSpec[],
   { initial, result }: GroupOperations,
 ) {
   const indices = groupingColumnSlots(grouping.keys, context);
   const vectors = specs.map(({ vector }) => vector);
   if (
-    !indices ||
     !vectors.every(
       (vector): vector is VectorAggregate => vector !== undefined,
     )
@@ -192,7 +202,7 @@ function vectorExecution(
     return;
   }
   if (
-    !indices.length &&
+    indices?.length === 0 &&
     vectors.length &&
     vectors.every(({ slot }) => slot === 'rows')
   ) {
@@ -211,22 +221,24 @@ function vectorExecution(
       ];
     };
   }
-  const collect = groupColumnBatches(
-    indices,
-    context.columns,
-    initial,
-    (group, columns, row) => {
-      for (const [index, { slot, add }] of vectors.entries()) {
-        add(
-          stateAt(group, index),
-          slot === 'rows'
-            ? 1
-            : requireValue(columns[slot], 'Missing aggregate column').get(row),
-          null,
-        );
-      }
-    },
-  );
+  const add = (
+    group: Group,
+    columns: readonly ColumnVector[],
+    row: number,
+  ) => {
+    for (const [index, { slot, add }] of vectors.entries()) {
+      add(
+        stateAt(group, index),
+        slot === 'rows'
+          ? 1
+          : requireValue(columns[slot], 'Missing aggregate column').get(row),
+        null,
+      );
+    }
+  };
+  const collect = indices
+    ? groupColumnBatches(indices, context.columns, initial, add)
+    : groupExpressionColumnBatches(keys, context.columns, initial, add);
   return async function* (
     input: AsyncIterable<ColumnBatch, unknown, unknown>,
     signal?: AbortSignal,
@@ -244,6 +256,47 @@ function vectorExecution(
 
 function stateAt(group: Group, index: number): Accumulator {
   return requireValue(group.accumulators[index], 'Missing aggregate state');
+}
+
+function executeFactorizedAggregation(
+  keys: readonly Evaluate[],
+  specs: readonly AggregateSpec[],
+  operations: GroupOperations,
+  initial: (row: SqlRow) => Group,
+  width: number,
+  input: AsyncIterable<FactorizedAggregateGroup, unknown, unknown>,
+  signal?: AbortSignal,
+) {
+  const factorized: GroupOperations = {
+    ...operations,
+    initial: (row) => initial(row.slice(0, width)),
+    accumulate(group, row) {
+      const rowCount = row[width];
+      const distinctCount = row[width + 1];
+      if (typeof rowCount !== 'bigint' || typeof distinctCount !== 'bigint') {
+        throw new SqlError(
+          'INTERNAL_ERROR',
+          'Expected a factorized aggregate group',
+        );
+      }
+      for (const [index, spec] of specs.entries()) {
+        const add = spec.addFactorized;
+        if (!add) {
+          throw new SqlError(
+            'INTERNAL_ERROR',
+            'Unsupported factorized aggregate',
+          );
+        }
+        add(stateAt(group, index), rowCount, distinctCount);
+      }
+    },
+  };
+  const rows = async function* (): AsyncGenerator<SqlRow, void, unknown> {
+    for await (const { row, rowCount, distinctCount } of input) {
+      yield [...row, rowCount, distinctCount];
+    }
+  };
+  return executeRowAggregates(keys, factorized, rows(), signal);
 }
 
 export function prepareAggregation(
@@ -303,7 +356,7 @@ export function prepareAggregation(
     executeColumns,
     executeVectorColumns:
       bindVectors && !executeColumns
-        ? vectorExecution(grouping, context, specs, operations)
+        ? vectorExecution(grouping, context, keys, specs, operations)
         : undefined,
     execute(
       input: AsyncIterable<SqlRow, unknown, unknown>,
@@ -321,6 +374,43 @@ export function prepareAggregation(
             signal,
           )
         : executeRowAggregates(keys, operations, input, signal, batches);
+    },
+    executeWeighted(
+      input: AsyncIterable<SqlRow, unknown, unknown>,
+      weightSlot: number,
+      signal?: AbortSignal,
+    ) {
+      const weighted: GroupOperations = {
+        ...operations,
+        initial: (row) => initial(row.slice(0, context.columns.length)),
+        accumulate(group, row, memory) {
+          const weight = row[weightSlot];
+          if (typeof weight !== 'bigint') {
+            throw new SqlError(
+              'INTERNAL_ERROR',
+              'Expected a weighted aggregate row',
+            );
+          }
+          for (const [index, spec] of specs.entries()) {
+            spec.addWeighted(stateAt(group, index), row, weight, memory);
+          }
+        },
+      };
+      return executeRowAggregates(keys, weighted, input, signal);
+    },
+    executeFactorized(
+      input: AsyncIterable<FactorizedAggregateGroup, unknown, unknown>,
+      signal?: AbortSignal,
+    ) {
+      return executeFactorizedAggregation(
+        keys,
+        specs,
+        operations,
+        initial,
+        context.columns.length,
+        input,
+        signal,
+      );
     },
   };
 }

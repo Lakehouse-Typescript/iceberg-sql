@@ -34,6 +34,8 @@ import {
 import { bindWhere } from './select-stream.ts';
 import { sameIdentifier } from '../../parser/identifiers.ts';
 
+const maxPartitionedTopNCapacity = 4_096;
+
 export interface SelectInput {
   readonly source: Relation;
   readonly residual: readonly Expr[];
@@ -276,7 +278,7 @@ export function selectStages(selection: PreparedSelect, input: SelectInput) {
     : undefined;
   const partitionSort: TopNPartitionInput | undefined =
     sortStep &&
-    capacity <= 4_096 &&
+    capacity <= maxPartitionedTopNCapacity &&
     !aggregation &&
     !windows &&
     !distinct &&

@@ -12,6 +12,7 @@ import type { SqlRow, SqlValue } from '../../values/values.ts';
 import { integer, search } from './window-frame.ts';
 import { requireValue } from '../../shared/require-value.ts';
 import type { MemoryReservation } from '../../runtime/working-memory.ts';
+import { memoryEstimateBytes } from '../../runtime/memory-estimates.ts';
 
 export type WindowCall = ExprCall & { over: WindowSpecification };
 
@@ -135,7 +136,7 @@ function readValues(
   return rows.map((row) => {
     signal?.throwIfAborted();
     const value = promoteValue(evaluate(row), type);
-    memory?.value(value, 8);
+        memory?.value(value, memoryEstimateBytes.valueSlot);
     return value;
   });
 }
@@ -147,7 +148,7 @@ function nonNullPositions(
   const positions: number[] = [];
   for (const [index, value] of values.entries()) {
     if (value !== null) {
-      memory?.adjust(8);
+        memory?.adjust(memoryEstimateBytes.valueSlot);
       positions.push(index);
     }
   }

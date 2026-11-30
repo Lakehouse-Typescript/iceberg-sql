@@ -17,6 +17,8 @@ import { groupingIndicator } from '../aggregate/grouping.ts';
 import { requireValue } from '../../shared/require-value.ts';
 import { sameIdentifier } from '../../parser/identifiers.ts';
 
+const maxInferredRowNumberBound = 1_024;
+
 export function expandColumns(
   items: readonly SelectedColumn[] | null | undefined,
   columns: readonly ScopeColumn[],
@@ -164,7 +166,11 @@ export function rowNumberLimit(
     return;
   }
   const maximum = Number(filter.right.value) - Number(filter.op === '<');
-  if (Number.isSafeInteger(maximum) && maximum > 0 && maximum <= 1_024) {
+  if (
+    Number.isSafeInteger(maximum) &&
+    maximum > 0 &&
+    maximum <= maxInferredRowNumberBound
+  ) {
     return maximum;
   }
 }

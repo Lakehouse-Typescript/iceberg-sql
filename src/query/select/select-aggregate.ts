@@ -4,7 +4,9 @@ import {
 } from '../../expression/expression.ts';
 import type { ExpressionContext } from '../../expression/expression.ts';
 import { batchesFor } from '../../query-plan/plan.ts';
-import type { CountedRow, PlanStep, Relation } from '../../query-plan/plan.ts';
+import type {
+  CountedRow, PlanStep, Relation, RowBatch,
+} from '../../query-plan/plan.ts';
 import { hashKey, rowKey } from '../../values/values.ts';
 import type { HashKey, SqlRow } from '../../values/values.ts';
 import { measureColumnBatches, measureRows } from '../../runtime/profile.ts';
@@ -25,6 +27,77 @@ import {
 import type { SqlRows } from './select-stream.ts';
 import type { PreparedSelect, SelectStages } from './select-planner.ts';
 import { workingMemory } from '../../runtime/working-memory.ts';
+
+function factorizedJoinSlots(selection: PreparedSelect) {
+  const {
+    source,
+    residual,
+    grouping,
+    calls,
+    context,
+    statement,
+    windows,
+    distinct,
+    subqueries,
+  } = selection;
+  if (
+    (!source.factorizedAggregateGroups && !source.factorizedAggregateRows) ||
+    residual.length ||
+    grouping.sets ||
+    statement.having ||
+    windows ||
+    distinct ||
+    subqueries.size
+  ) {
+    return;
+  }
+  const unique = new Map(calls.map((call) => [JSON.stringify(call), call]));
+  const aggregates = [...unique.values()];
+  if (aggregates.length !== 2) {
+    return;
+  }
+  const rowCount = aggregates.find(
+    ({ function: fn, args, filter, distinct: mode }) =>
+      fn.name === 'count' &&
+      !filter &&
+      !mode &&
+      args.length === 1 &&
+      args[0]?.type === 'ref' &&
+      args[0].name === '*',
+  );
+  const distinctCount = aggregates.find(
+    ({ function: fn, args, filter, distinct: mode }) =>
+      fn.name === 'count' &&
+      !filter &&
+      mode === 'distinct' &&
+      args.length === 1 &&
+      args[0]?.type === 'ref' &&
+      args[0].name !== '*',
+  );
+  const entity = distinctCount?.args[0];
+  if (!rowCount || entity?.type !== 'ref') {
+    return;
+  }
+  const groupSlots: number[] = [];
+  for (const key of grouping.keys) {
+    if (key.type !== 'ref') {
+      return;
+    }
+    const access = columnAccess(context.columns, key);
+    if (access.path.length) {
+      return;
+    }
+    groupSlots.push(access.index);
+  }
+  const entityAccess = columnAccess(context.columns, entity);
+  if (entityAccess.path.length) {
+    return;
+  }
+  return {
+    groupingSlots: groupSlots,
+    distinctSlot: entityAccess.index,
+  };
+}
 
 const columnPartition = import.meta.url?.startsWith('file:')
   ? new URL(
@@ -99,7 +172,7 @@ export function leftJoinCountSlots(
 
 async function* mergeJoinedCounts(
   input: AsyncIterable<
-    Iterable<CountedRow, unknown, unknown>,
+    RowBatch<CountedRow>,
     unknown,
     unknown
   >,
@@ -118,7 +191,7 @@ async function* mergeJoinedCounts(
     groups.set('', { row: empty, matches: 0n, rows: 0n });
   }
   for await (const batch of input) {
-    for (const { row, count } of batch) {
+    for await (const { row, count } of batch) {
       signal?.throwIfAborted();
       let key: HashKey = '';
       const [only] = keys;
@@ -166,6 +239,7 @@ export function aggregateExecutor(
   if (!aggregation || !aggregateStep) {
     return;
   }
+  const factorized = factorizedJoinSlots(selection);
   const { executeColumns: columns, executeVectorColumns: vectorColumns } =
     aggregation;
   const columnPredicate =
@@ -193,7 +267,31 @@ export function aggregateExecutor(
   return (input: SqlRows, signal?: AbortSignal): SqlRows => {
     let output: SqlRows;
     const budgeted = workingMemory(signal) !== undefined;
-    if (columns && !budgeted) {
+    const weighted =
+      !budgeted &&
+      factorized &&
+      source.factorizedAggregateRows?.(
+        factorized.groupingSlots,
+        factorized.distinctSlot,
+        signal,
+      );
+    const factorizedGroups =
+      !budgeted &&
+      factorized &&
+      source.factorizedAggregateGroups?.(
+        factorized.groupingSlots,
+        factorized.distinctSlot,
+        signal,
+      );
+    if (factorizedGroups) {
+      output = aggregation.executeFactorized(factorizedGroups, signal);
+    } else if (weighted) {
+      output = aggregation.executeWeighted(
+        filterStep ? measureRows(filterStep, weighted, signal) : weighted,
+        source.columns.length,
+        signal,
+      );
+    } else if (columns && !budgeted) {
       output = executeColumnAggregation(
         columns,
         source,

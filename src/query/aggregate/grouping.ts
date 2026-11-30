@@ -1,4 +1,6 @@
 import { invalidArgument, SqlError } from '../../shared/errors.ts';
+import { signed64Bits } from '../../values/constants.ts';
+import { maxGroupingExpressions } from './aggregate-policy.ts';
 import {
   expressionChildren,
   expressionKey,
@@ -134,10 +136,11 @@ export function groupingPlan(
   };
   group?.columns?.forEach(add);
   const parts = group?.items.map(compile) ?? [];
-  if (analytics && keys.length > 64) {
+  if (analytics && keys.length > maxGroupingExpressions) {
     throw new SqlError(
       'UNSUPPORTED_FEATURE',
-      'Grouping sets support at most 64 grouping expressions',
+      `Grouping sets support at most ${maxGroupingExpressions} ` +
+        'grouping expressions',
     );
   }
   return { keys, positions, sets: analytics ? product(parts) : undefined };
@@ -211,7 +214,9 @@ export function bindGroupingOutputs(
               'in order',
           );
         }
-        computed.set(expression, (row) => BigInt.asIntN(64, readMask(row)));
+        computed.set(expression, (row) =>
+          BigInt.asIntN(signed64Bits, readMask(row)),
+        );
       }
       return;
     }

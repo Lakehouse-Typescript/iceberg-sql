@@ -5,7 +5,9 @@ import {
   matchesQualifier,
 } from '../../expression/expression.ts';
 import type { ScopeColumn } from '../../expression/expression.ts';
-import { transformBatches } from '../../query-plan/plan.ts';
+import {
+  filterBatch, transformBatches,
+} from '../../query-plan/plan.ts';
 import type { Relation, RuntimeFilters } from '../../query-plan/plan.ts';
 import { profiled } from '../../runtime/profile.ts';
 import { estimateSqlFilterRows } from '../../query-plan/filter-estimate.ts';
@@ -13,6 +15,9 @@ import { truth } from '../../values/values.ts';
 import type { SqlRow } from '../../values/values.ts';
 import { requireValue } from '../../shared/require-value.ts';
 import { sameIdentifier } from '../../parser/identifiers.ts';
+import {
+  cooperativeYield, cooperativeYieldInterval,
+} from '../../runtime/cooperative.ts';
 
 export function conjunctions(expression: Expr | null | undefined): Expr[] {
   if (!expression) {
@@ -248,17 +253,16 @@ export function localFilters(
       batches: (signal?: AbortSignal, runtimeFilters?: RuntimeFilters) =>
         transformBatches(
           batches.call(relation, signal, runtimeFilters),
-          function* (batch) {
-            for (const row of batch) {
-              if (passes(row)) {
-                yield row;
-              }
-            }
-          },
+          (batch) => filterBatch(batch, passes, signal),
+          signal,
         ),
     }),
     async *rows(signal, runtimeFilters) {
+      let count = 0;
       for await (const row of relation.rows(signal, runtimeFilters)) {
+        if (signal && ++count % cooperativeYieldInterval === 0) {
+          await cooperativeYield(signal);
+        }
         if (passes(row)) {
           yield row;
         }
