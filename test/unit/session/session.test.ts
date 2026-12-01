@@ -263,6 +263,27 @@ test('catalog handling preserves provider errors and cancellation reasons', asyn
     (error) => error === reason);
 });
 
+test('CREATE TABLE IF NOT EXISTS skips a status-only conflict', async () => {
+  const conflict = Object.assign(new Error('Table already exists'), {
+    status: 409,
+  });
+  const db = new SqlSession().attachCatalog('lake', {
+    listNamespaces: () => [],
+    listTables: () => [],
+    async loadTable() {
+      throw new Error('Unexpected table load');
+    },
+    async createTable() {
+      throw conflict;
+    },
+  });
+
+  assert.deepEqual(
+    await db.execute('CREATE TABLE IF NOT EXISTS orders (id INT)'),
+    { kind: 'ddl', command: 'create-table', status: 'skipped' },
+  );
+});
+
 test('SHOW NAMESPACES IN an explicit catalog lists its root', async () => {
   const parents: (readonly string[])[] = [];
   const db = new SqlSession().attachCatalog(

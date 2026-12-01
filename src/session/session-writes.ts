@@ -73,13 +73,13 @@ export async function insertRows(
   }
   const names =
     statement.columns?.map(({ name }) => name) ??
-    target.columns.map(({ name }) => name);
+    target.columns.filter(({ hidden }) => !hidden).map(({ name }) => name);
   if (new Set(names.map(identifierKey)).size !== names.length) {
     throw invalidArgument('INSERT target columns must be unique');
   }
   const columns = names.map((name) => {
     const matches = target.columns.filter((candidate) =>
-      sameIdentifier(candidate.name, name),
+      !candidate.hidden && sameIdentifier(candidate.name, name),
     );
     if (matches.length > 1) {
       throw new SqlError(
@@ -97,7 +97,8 @@ export async function insertRows(
     return column;
   });
   const missing = target.columns.find(
-    ({ name, nullable, hasWriteDefault }) =>
+    ({ name, nullable, hasWriteDefault, hidden }) =>
+      !hidden &&
       nullable === false && !hasWriteDefault &&
       !columns.some((column) => column.name === name),
   );

@@ -7,6 +7,7 @@ import { comparable, literal } from './scan-literal.ts';
 import type { Comparison, Literal } from './scan-literal.ts';
 
 export type ScanPredicate =
+  | { op: 'runtime'; evaluate: (row: unknown) => boolean }
   | { op: 'and' | 'or'; predicates: ScanPredicate[] }
   | { op: Comparison; column: readonly string[]; value: Literal }
   | { op: 'in'; column: readonly string[]; values: readonly Literal[] }
@@ -399,6 +400,9 @@ export function translatePredicate(
 }
 
 export function explainPredicate(predicate: ScanPredicate): string {
+  if (predicate.op === 'runtime') {
+    return '<residual predicate>';
+  }
   if ('predicates' in predicate) {
     const join = ` ${predicate.op.toUpperCase()} `;
     return `(${predicate.predicates.map(explainPredicate).join(join)})`;

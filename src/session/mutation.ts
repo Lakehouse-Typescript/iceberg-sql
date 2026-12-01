@@ -272,11 +272,13 @@ export function mutationRequest(
   maxStringLength?: number,
 ): MutationRequest {
   const { alias, schema, name } = statement.target;
-  const target = provider.columns.map((column) => ({
-    ...column,
-    qualifier: alias ?? name,
-    namespace: alias === undefined ? schema : undefined,
-  }));
+  const target = provider.columns
+    .filter(({ hidden }) => !hidden)
+    .map((column) => ({
+      ...column,
+      qualifier: alias ?? name,
+      namespace: alias === undefined ? schema : undefined,
+    }));
   if (statement.type === 'merge') {
     return merge(
       statement,

@@ -96,6 +96,15 @@ function bindMergeKey(
   };
 }
 
+function nativePatch(
+  patch: RowPatch,
+  native: (name: string, value: SqlValue) => IcebergValue,
+): IcebergRow {
+  return Object.fromEntries(
+    Object.entries(patch).map(([name, value]) => [name, native(name, value)]),
+  );
+}
+
 export async function applyMutation(
   table: IcebergMutationTable,
   request: MutationRequest,
@@ -105,13 +114,6 @@ export async function applyMutation(
 ): Promise<IcebergMutationTable> {
   const { signal } = request;
   signal?.throwIfAborted();
-  const nativePatch = (patch: RowPatch): IcebergRow =>
-    Object.fromEntries(
-      Object.entries(patch).map(([name, value]) => [
-        name,
-        native(name, value),
-      ]),
-    );
   if (request.type === 'delete') {
     if (!table.deleteWhere) {
       throw new SqlError(
@@ -130,7 +132,7 @@ export async function applyMutation(
     }
     return table.updateWhere(
       request.where,
-      (row) => nativePatch(request.update(sql(row))),
+      (row) => nativePatch(request.update(sql(row)), native),
       {
         signal,
         ...(request.columnFiles === undefined
@@ -184,7 +186,7 @@ export async function applyMutation(
     }
     return action.type === 'delete'
       ? { action: 'delete' }
-      : { action: 'update', values: nativePatch(action.values) };
+      : { action: 'update', values: nativePatch(action.values, native) };
   };
   const input = (row: NativeRow): SqlRow => {
     const value = row[payload];
@@ -210,7 +212,7 @@ export async function applyMutation(
     whenNotMatched: byTarget
       ? (row) => {
           const patch = byTarget(input(row));
-          return patch && nativePatch(patch);
+          return patch && nativePatch(patch, native);
         }
       : null,
   });

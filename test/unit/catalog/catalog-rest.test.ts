@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
+  icebergSource,
   icebergRestCatalog,
+  SqlSession,
 } from '../../../src/index.ts';
 import type {
   IcebergRestCatalog,
@@ -14,6 +16,7 @@ import type {
 import type {
   IcebergScanOptions,
 } from '../../../src/table-source/source.ts';
+import type { SchemaEdit } from '../../../src/iceberg/write/table-command.ts';
 import type {
   IcebergRow,
 } from '../../../src/iceberg/write/writable-table-source.ts';
@@ -116,6 +119,125 @@ test('pins REST reads to the metadata returned by a write', async () => {
   assert.equal(await published.countRows?.({ snapshotId: 8n }), 8n);
   assert.deepEqual(scanSnapshots, [10n, 8n]);
   assert.deepEqual(countSnapshots, [10n, 8n]);
+});
+
+test('uses the published schema while pinning a post-schema-write snapshot', async () => {
+  const oldSchema = {
+    'schema-id': 0,
+    fields: [{ id: 1, name: 'value', type: 'long' }],
+  };
+  const currentSchema = {
+    'schema-id': 1,
+    fields: [{ id: 2, name: 'value', type: 'long' }],
+  };
+  const publishedMetadata = {
+    'current-schema-id': 1,
+    'current-snapshot-id': 10n,
+    schema: currentSchema,
+    schemas: [oldSchema, currentSchema],
+    snapshots: [{ 'snapshot-id': 10n, 'schema-id': 0 }],
+  };
+  const scanOptions: IcebergScanOptions[] = [];
+  const selections: IcebergScanOptions[] = [];
+  const latest: CatalogTable = {
+    schema: currentSchema,
+    metadata: publishedMetadata,
+    async *scanColumns(settings) {
+      scanOptions.push(settings);
+      selections.push(settings);
+      const fields = settings.useSnapshotSchema === false
+        ? currentSchema.fields
+        : oldSchema.fields;
+      yield {
+        rowCount: 1,
+        columns: Object.fromEntries(settings.columns.map((name) => {
+          const field = fields.find((candidate) => candidate.name === name);
+          return [name, field?.id === 1 ? [42n] : [null]];
+        })),
+      };
+    },
+    async countRows(settings) {
+      selections.push({ columns: [], ...settings });
+      return 1n;
+    },
+    async runLocalColumnPartitions<T>(settings: IcebergScanOptions) {
+      selections.push(settings);
+      return [] satisfies readonly T[];
+    },
+  };
+  const original: CatalogTable = {
+    schema: oldSchema,
+    metadata: {
+      ...publishedMetadata,
+      'current-schema-id': 0,
+      schema: oldSchema,
+      schemas: [oldSchema],
+    },
+    async *scanColumns(settings) {
+      yield {
+        rowCount: 1,
+        columns: Object.fromEntries(
+          settings.columns.map((name) => [name, [42n]]),
+        ),
+      };
+    },
+    async countRows() {
+      return 1n;
+    },
+    async runLocalColumnPartitions<T>() {
+      return [] satisfies readonly T[];
+    },
+  };
+  let loads = 0;
+  const catalog: IcebergRestCatalog = {
+    listNamespaces: () => [],
+    listTables: () => [],
+    async loadTable() {
+      return loads++ === 0 ? original : latest;
+    },
+    async updateSchema() {
+      return { metadata: publishedMetadata };
+    },
+  };
+  const loaded = await icebergRestCatalog(catalog).loadTable(id);
+  function hasSchemaUpdate(
+    table: CatalogTable,
+  ): table is CatalogTable & {
+    updateSchema(edit: SchemaEdit, options?: SqlOperationOptions):
+      Promise<CatalogTable>;
+  } {
+    return 'updateSchema' in table && typeof table.updateSchema === 'function';
+  }
+  assert(hasSchemaUpdate(loaded));
+  const published = await loaded.updateSchema(() => {});
+  const session = new SqlSession()
+    .register('items', icebergSource(published));
+
+  assert.deepEqual(
+    (await session.query('SELECT value FROM items')).rows,
+    [[null]],
+  );
+  assert.deepEqual(
+    scanOptions.map(({ snapshotId, useSnapshotSchema }) => [
+      snapshotId,
+      useSnapshotSchema,
+    ]),
+    [[10n, false]],
+  );
+  assert.equal(await published.countRows?.(), 1n);
+  await published.runLocalColumnPartitions?.(
+    { columns: ['value'] },
+    new URL('file:///partition-program.js'),
+    'input',
+  );
+  assert.deepEqual(
+    selections.map(({ snapshotId, useSnapshotSchema }) => [
+      snapshotId,
+      useSnapshotSchema,
+    ]),
+    [[10n, false], [10n, false], [10n, false]],
+  );
+  assert.equal(original.schema.fields[0]?.id, 1);
 });
 
 test('preserves exact predicates and local partition scans through REST wrapping', async () => {

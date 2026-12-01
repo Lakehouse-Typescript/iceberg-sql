@@ -9,6 +9,7 @@ import {
   icebergDecimalVector,
 } from './read-values.ts';
 import { snapshotRangeTable } from './snapshot-range.ts';
+import { icebergScanMetadataFields } from './scan-metadata-columns.ts';
 import { SqlError } from '../../shared/errors.ts';
 import { requireValue } from '../../shared/require-value.ts';
 import { workingMemory } from '../../runtime/working-memory.ts';
@@ -39,7 +40,11 @@ export function partitionColumnSource(
     }
     return { name, type };
   });
-  return icebergSource({ schema: { fields }, scanColumns: () => batches });
+  const source = icebergSource({
+    schema: { fields },
+    scanColumns: () => batches,
+  });
+  return { ...source, columns };
 }
 
 export function icebergSourceFields(
@@ -83,6 +88,9 @@ function estimatedFraction(
   predicate: ScanPredicate,
   distinct: ReadonlyMap<string, number>,
 ): number {
+  if (predicate.op === 'runtime') {
+    return scanEstimate.maxSelectivity;
+  }
   if ('predicates' in predicate) {
     const estimates = predicate.predicates.map((child) =>
       estimatedFraction(child, distinct),
@@ -324,15 +332,24 @@ export function icebergSource(
     ...snapshot
   } = icebergSourceOptions(options, legacy);
   const available = icebergSourceFields(table, projection);
-  const fields =
+  const tableFields =
     snapshot.snapshotId !== undefined ||
     snapshot.ref !== undefined ||
     snapshot.asOf !== undefined
       ? fieldsAtSnapshot(table, available, snapshot, projection !== undefined)
       : available;
+  const tableFieldNames = new Set(tableFields.map(({ name }) => name));
+  const metadataFields = icebergScanMetadataFields(table).filter(
+    ({ name }) => !tableFieldNames.has(name),
+  );
+  const metadataFieldNames = new Set(metadataFields.map(({ name }) => name));
+  const fields = [...tableFields, ...metadataFields];
   const estimatedRows =
     explicitEstimate ?? snapshotRowEstimate(table.metadata, snapshot);
-  const columns = fields.map(icebergColumn);
+  const columns = fields.map((field) => ({
+    ...icebergColumn(field),
+    ...(metadataFieldNames.has(field.name) && { hidden: true }),
+  }));
   const decimalCount = columns.filter(
     ({ type }) => type === 'decimal',
   ).length;

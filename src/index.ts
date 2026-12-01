@@ -2,6 +2,7 @@ export { SqlSession } from './session/session.ts';
 export type {
   ExecuteResult,
   ExecuteOptions,
+  QueryExecutionOptions,
   QueryOptions,
   QueryResult,
   QueryStream,

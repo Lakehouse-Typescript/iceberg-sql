@@ -25,6 +25,7 @@ import { timestamp } from '../../values/timestamp.ts';
 
 const decimalVectorCacheCapacity = 128;
 const decimalVectorCacheHitLimit = 128;
+const binaryIcebergTypes = new Set(['geometry', 'geography']);
 
 type IcebergFileValue = Record<
   string,
@@ -58,6 +59,9 @@ function icebergColumnType(declared: IcebergFieldType): SqlType {
     return 'decimal';
   }
   if (/^fixed\[\s*[1-9]\d*\s*\]$/.test(type)) {
+    return 'binary';
+  }
+  if (binaryIcebergTypes.has(type)) {
     return 'binary';
   }
   switch (type) {
@@ -139,6 +143,12 @@ function mapEntries(
   }
   if (isArrayValue(value) && value.every(isMapEntry)) {
     return value;
+  }
+  if (
+    typeof value === 'object' && value !== null &&
+    !(value instanceof Uint8Array) && !('kind' in value)
+  ) {
+    return Object.entries(value);
   }
 }
 

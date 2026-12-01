@@ -233,10 +233,13 @@ export async function createCatalogObject(
 ): Promise<DdlResult> {
   const parts = nameParts(statement.target);
   const { signal, parameters } = options;
-  const command =
-    statement.type === 'create-table' && statement.source
-      ? 'create-table-as'
-      : statement.type;
+  let command: Extract<DdlResult, { status: 'skipped' }>['command'] =
+    statement.type;
+  if (statement.type === 'create-table' && statement.source) {
+    command = statement.orReplace
+      ? 'create-or-replace-table-as'
+      : 'create-table-as';
+  }
   try {
     if (statement.type === 'create-namespace') {
       const { catalog, namespace } = catalogFor(catalogs, parts);
@@ -255,10 +258,16 @@ export async function createCatalogObject(
     }
     const { catalog, id } = tableIdentifier(catalogs, parts);
     if (statement.source) {
-      if (!catalog.createTableAs) {
+      const createAs = statement.orReplace
+        ? catalog.createOrReplaceTableAs
+        : catalog.createTableAs;
+      if (!createAs) {
         throw new SqlError(
           'UNSUPPORTED_FEATURE',
-          'The catalog does not support atomic CREATE TABLE AS SELECT',
+          statement.orReplace
+            ? 'The catalog does not support atomic CREATE OR REPLACE ' +
+              'TABLE AS SELECT'
+            : 'The catalog does not support atomic CREATE TABLE AS SELECT',
         );
       }
       const resolved = await resolveTables(
@@ -279,7 +288,7 @@ export async function createCatalogObject(
         definition.schema.fields,
         signal,
       );
-      const { metadataLocation } = await catalog.createTableAs(
+      const { metadataLocation } = await createAs(
         id,
         definition,
         input,
@@ -287,7 +296,9 @@ export async function createCatalogObject(
       );
       return {
         kind: 'ddl',
-        command: 'create-table-as',
+        command: statement.orReplace
+          ? 'create-or-replace-table-as'
+          : 'create-table-as',
         status: 'applied',
         rowsWritten: input.count,
         metadataLocation,

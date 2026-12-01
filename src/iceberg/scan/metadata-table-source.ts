@@ -1,9 +1,11 @@
 import { SqlError } from '../../shared/errors.ts';
 import type {
+  IcebergFieldType,
   IcebergScanTable,
   IcebergSnapshotSelection,
 } from '../../table-source/source.ts';
 import { icebergScanBatchSize } from './scan-policy.ts';
+import { partitionStructType } from './scan-metadata-columns.ts';
 
 const files = {
   content: 'int',
@@ -161,7 +163,21 @@ export function metadataScanTable(
       `Metadata table ${name} describes all retained snapshots`,
     );
   }
-  const schema: Readonly<Record<string, string>> = schemas[name];
+  const schema: Record<string, IcebergFieldType> = { ...schemas[name] };
+  if (name === 'snapshots') {
+    schema.summary = {
+      type: 'map',
+      key: 'string',
+      value: 'string',
+      'value-required': true,
+    };
+  }
+  if (
+    ['files', 'data_files', 'delete_files', 'all_files', 'all_data_files',
+      'all_delete_files'].includes(name)
+  ) {
+    schema.partition = partitionStructType(table);
+  }
   const fields = Object.entries(schema).map(([name, type]) => ({
     name,
     type: type === 'json' ? 'string' : type,

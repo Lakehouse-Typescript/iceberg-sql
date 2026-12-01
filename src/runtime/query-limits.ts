@@ -1,4 +1,4 @@
-import { SqlLimitError } from './limits.ts';
+import { SqlLimitError, validateLimit } from './limits.ts';
 import { requireValue } from '../shared/require-value.ts';
 
 interface ScanBudget {
@@ -47,4 +47,17 @@ export function checkResultRows(limit: number | undefined, actual: number) {
       `Query result exceeded its row limit of ${limit}`,
     );
   }
+}
+
+export function effectiveResultRowsLimit(
+  sessionLimit: number | undefined,
+  requestLimit: number | undefined,
+): number | undefined {
+  const requested = validateLimit('maxResultRows', requestLimit);
+  if (requested === undefined) {
+    return sessionLimit;
+  }
+  return sessionLimit === undefined
+    ? requested
+    : Math.min(sessionLimit, requested);
 }

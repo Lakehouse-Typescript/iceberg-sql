@@ -74,6 +74,11 @@ export interface IcebergTableAdmin<T> {
     options?: SqlOperationOptions & { names?: readonly string[] },
   ): Promise<T>;
   updateSchema?(edit: SchemaEdit, options?: SqlOperationOptions): Promise<T>;
+  updateProperties?(
+    updates: Record<string, string>,
+    removals?: readonly string[],
+    options?: SqlOperationOptions,
+  ): Promise<T>;
   updatePartitionSpec?(
     fields: readonly IcebergPartitionField[],
     options?: SqlOperationOptions,
@@ -256,9 +261,7 @@ export function resolveProcedure(
   const catalog = path.length === 3 ? path[0] : undefined;
   if (catalog) {
     const table = nameParts(target);
-    if (table[0] !== catalog) {
-      table.unshift(catalog);
-    }
+    table.unshift(catalog);
     const name = requireValue(table.pop(), 'Missing table identifier');
     target = { name, schema: table.join('.'), path: table };
   }
@@ -383,6 +386,9 @@ export function runTableAction<T>(
         action.ifNotExists,
         options,
       );
+      break;
+    case 'set-properties':
+      result = table.updateProperties?.(action.properties, [], options);
       break;
     case 'fast-forward':
       result = table.fastForwardBranch?.(action.branch, action.to, options);

@@ -48,6 +48,7 @@ export interface CreateTableStatement {
   type: 'create-table';
   target: QName;
   ifNotExists: boolean;
+  orReplace?: boolean | undefined;
   columns: ColumnDefinition[];
   constraints?: TableConstraintDefinition[] | undefined;
   partitions?: PartitionTransform[];
@@ -88,6 +89,7 @@ export interface AlterTableStatement {
     | { type: 'rename-column'; column: string; name: string }
     | { type: 'drop-column'; column: string }
     | { type: 'set-identifier-fields'; columns: string[] }
+    | { type: 'set-properties'; properties: Record<string, string> }
     | { type: 'add-constraint'; constraint: TableConstraintDefinition }
     | { type: 'drop-constraint'; name: string }
     | { type: 'validate-constraint'; name: string }

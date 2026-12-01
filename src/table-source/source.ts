@@ -17,6 +17,7 @@ const defaultMemoryTableBatchSize = 4_096;
 export interface Column {
   readonly name: string;
   readonly type: SqlType;
+  readonly hidden?: boolean | undefined;
   readonly nullable?: boolean;
   readonly hasWriteDefault?: true;
   readonly distinctValues?: number | undefined;
@@ -187,6 +188,7 @@ export interface IcebergSnapshotSelection {
   readonly snapshotId?: number | bigint;
   readonly ref?: string;
   readonly asOf?: Date | number | bigint;
+  readonly useSnapshotSchema?: boolean;
 }
 
 export interface IcebergCountOptions

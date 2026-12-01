@@ -191,9 +191,23 @@ function constraintInput(
   };
 }
 
-function readOnlyConstraintTimestamp(error: unknown): boolean {
-  return error instanceof TypeError &&
-    /read only property ['"]timestamp-ms['"]/.test(error.message);
+function readOnlyConstraintTimestamp(
+  error: unknown,
+  constraints: readonly IcebergConstraintMetadata[],
+): boolean {
+  if (!(error instanceof TypeError)) {
+    return false;
+  }
+  const readOnlyTimestamp = constraints.some((constraint) => {
+    const timestamp = Object.getOwnPropertyDescriptor(
+      constraint,
+      'timestamp-ms',
+    );
+    return timestamp?.writable === false ||
+      (timestamp !== undefined &&
+        !('writable' in timestamp) && timestamp.set === undefined);
+  });
+  return readOnlyTimestamp || error.message.includes('timestamp-ms');
 }
 
 function refreshConstraintEdits(
@@ -233,7 +247,10 @@ function updateConstraintEdits<T>(
       return await update.call(table, edits, { signal });
     } catch (error) {
       const constraints = table.metadata?.constraints;
-      if (!readOnlyConstraintTimestamp(error) || !constraints?.length) {
+      if (
+        !constraints?.length ||
+        !readOnlyConstraintTimestamp(error, constraints)
+      ) {
         throw error;
       }
       const refreshed = refreshConstraintEdits(constraints);

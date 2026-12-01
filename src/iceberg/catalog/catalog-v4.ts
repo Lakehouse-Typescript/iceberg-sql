@@ -82,6 +82,9 @@ function storedPredicate(
   predicate: ScanPredicate,
   fields: readonly ConstraintField[],
 ): Record<string, unknown> {
+  if (predicate.op === 'runtime') {
+    throw invalidArgument('Runtime predicates cannot define CHECK constraints');
+  }
   if ('predicates' in predicate) {
     const [first, ...rest] = predicate.predicates;
     if (!first) {

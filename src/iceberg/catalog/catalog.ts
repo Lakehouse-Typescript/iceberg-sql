@@ -59,6 +59,12 @@ export interface SqlCatalog {
     rows: AsyncIterable<IcebergRow, unknown, unknown>,
     options?: SqlOperationOptions,
   ): Promise<PublishedTable>;
+  createOrReplaceTableAs?(
+    id: SqlTableIdentifier,
+    definition: SqlTableDefinition,
+    rows: AsyncIterable<IcebergRow, unknown, unknown>,
+    options?: SqlOperationOptions,
+  ): Promise<PublishedTable>;
 }
 
 type LocalDefinition = Omit<SqlTableDefinition, 'schema'> & {
@@ -95,6 +101,13 @@ export interface IcebergLocalCatalog
     definition?: LocalDefinition,
     options?: SqlOperationOptions,
   ): Promise<PublishedTable>;
+  createOrReplaceTransaction?(
+    id: SqlTableIdentifier,
+    schema: SqlTableDefinition['schema'],
+    work: (transaction: { table: AppendDraft }) => Promise<void>,
+    definition?: LocalDefinition,
+    options?: SqlOperationOptions,
+  ): Promise<PublishedTable>;
 }
 
 function localDefinition({
@@ -122,6 +135,8 @@ export function icebergLocalCatalog(
 ): SqlCatalog {
   const createNamespace = catalog.createNamespace?.bind(catalog);
   const createTransaction = catalog.createTransaction?.bind(catalog);
+  const createOrReplaceTransaction =
+    catalog.createOrReplaceTransaction?.bind(catalog);
   return {
     listNamespaces: (parent, options) =>
       catalog.listNamespaces(parent, options),
@@ -148,6 +163,24 @@ export function icebergLocalCatalog(
         options?: SqlOperationOptions,
       ) {
         return createTransaction(
+          id,
+          schema,
+          async (tableTransaction) => {
+            await tableTransaction.table.append(rows, options);
+          },
+          localDefinition(definition),
+          options,
+        );
+      },
+    }),
+    ...(createOrReplaceTransaction && {
+      createOrReplaceTableAs(
+        id: SqlTableIdentifier,
+        { schema, ...definition }: SqlTableDefinition,
+        rows: AsyncIterable<IcebergRow, unknown, unknown>,
+        options?: SqlOperationOptions,
+      ) {
+        return createOrReplaceTransaction(
           id,
           schema,
           async (tableTransaction) => {

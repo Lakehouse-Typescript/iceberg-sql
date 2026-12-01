@@ -36,17 +36,27 @@ import type {
   ResolvedSqlLimits, SqlSessionOptions,
 } from '../runtime/limits.ts';
 import { executionSignal, workingMemory } from '../runtime/working-memory.ts';
-import { checkResultRows } from '../runtime/query-limits.ts';
+import {
+  checkResultRows, effectiveResultRowsLimit,
+} from '../runtime/query-limits.ts';
 
 export interface ReadOptions extends SqlOperationOptions {
   readonly parameters?: SqlRow;
+}
+
+export interface QueryExecutionOptions extends ReadOptions {
+  /** Per-call output ceiling. Exceeding it raises SqlLimitError. */
+  readonly maxResultRows?: number | undefined;
 }
 
 export interface ExecuteOptions extends ReadOptions {
   readonly update?: { readonly columnFiles?: boolean };
 }
 
-/** @deprecated Use ReadOptions for reads and ExecuteOptions for execute(). */
+/**
+ * @deprecated Use QueryExecutionOptions for reads and ExecuteOptions for
+ * execute().
+ */
 export interface QueryOptions extends ExecuteOptions {}
 
 export interface QueryResult {
@@ -63,6 +73,7 @@ type DdlCommand =
   | 'create-namespace'
   | 'create-table'
   | 'create-table-as'
+  | 'create-or-replace-table-as'
   | 'alter-table';
 
 export type DdlResult = {
@@ -71,12 +82,15 @@ export type DdlResult = {
 } & (
   | {
       readonly status: 'applied';
-      readonly command: 'create-table-as';
+      readonly command: 'create-table-as' | 'create-or-replace-table-as';
       readonly rowsWritten: bigint;
     }
   | {
       readonly status: 'applied';
-      readonly command: Exclude<DdlCommand, 'create-table-as'>;
+      readonly command: Exclude<
+        DdlCommand,
+        'create-table-as' | 'create-or-replace-table-as'
+      >;
     }
   | { readonly status: 'skipped'; readonly command: DdlCommand }
 );
@@ -161,9 +175,12 @@ export class SqlSession {
 
   async explainAnalyze(
     sql: string,
-    options: ReadOptions = {},
+    options: QueryExecutionOptions = {},
   ): Promise<AnalyzedPlanStep> {
     options.signal?.throwIfAborted();
+    const maxResultRows = effectiveResultRowsLimit(
+      this.#restrictedResultLimit(), options.maxResultRows,
+    );
     const planningStarted = performance.now();
     const statement = this.#readStatement(sql);
     const query =
@@ -187,24 +204,30 @@ export class SqlSession {
       relation,
       executionSignal(options.signal, this.#limits),
       planningMs,
-      this.#restrictedResultLimit(),
+      maxResultRows,
     );
   }
 
   async stream(
     sql: string,
-    options: ReadOptions = {},
+    options: QueryExecutionOptions = {},
   ): Promise<QueryStream> {
     const signal = executionSignal(options.signal, this.#limits);
-    return this.#openStream(sql, options.parameters ?? [], signal);
+    return this.#openStream(
+      sql, options.parameters ?? [], signal, options.maxResultRows,
+    );
   }
 
   async #openStream(
     sql: string,
     parameters: SqlRow,
     signal?: AbortSignal,
+    requestLimit?: number,
   ): Promise<QueryStream> {
     signal?.throwIfAborted();
+    const resultLimit = effectiveResultRowsLimit(
+      this.#restrictedResultLimit(), requestLimit,
+    );
     const planningStarted = performance.now();
     const statement = this.#readStatement(sql);
     const tables = await resolveTables(
@@ -216,23 +239,31 @@ export class SqlSession {
     signal?.throwIfAborted();
     const relation = this.#queryPlan(
       tables, statement, parameters, planningStarted,
+      resultLimit,
     );
     const rows = relation.rows(signal);
     return {
       columns: relation.columns,
-      rows: signal
-        ? abortableRows(rows, signal, this.#restrictedResultLimit())
+      rows: signal || resultLimit !== undefined
+        ? abortableRows(rows, signal, resultLimit)
         : rows,
     };
   }
 
-  async query(sql: string, options: ReadOptions = {}): Promise<QueryResult> {
+  async query(
+    sql: string,
+    options: QueryExecutionOptions = {},
+  ): Promise<QueryResult> {
     const signal = executionSignal(options.signal, this.#limits);
     const budget = workingMemory(signal);
     const { columns, rows: stream } = signal === options.signal
       ? await this.stream(sql, options)
-      : await this.#openStream(sql, options.parameters ?? [], signal);
-    const limit = this.#restricted ? undefined : this.#limits.maxResultRows;
+      : await this.#openStream(
+        sql, options.parameters ?? [], signal, options.maxResultRows,
+      );
+    const limit = effectiveResultRowsLimit(
+      this.#limits.maxResultRows, options.maxResultRows,
+    );
     const memory = budget?.reserve('Result');
     const rows: SqlRow[] = [];
     try {
@@ -370,6 +401,7 @@ export class SqlSession {
     statement: Statement,
     parameters: SqlRow,
     planningStarted?: number,
+    maxResultRows = this.#restrictedResultLimit(),
   ): Relation {
     const planner = new SessionPlanner(tables, this.#limits, this.#restricted);
 
@@ -381,7 +413,7 @@ export class SqlSession {
       const planningMs = planningStarted === undefined
         ? undefined : performance.now() - planningStarted;
       return analyzeRelation(
-        relation, planningMs, this.#restrictedResultLimit(),
+        relation, planningMs, maxResultRows,
       );
     }
     if (!isQuery(statement)) {
