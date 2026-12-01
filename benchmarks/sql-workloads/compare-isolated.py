@@ -1,7 +1,8 @@
-"""Measure warm SQL latency and whole-process peak RSS per workload on Linux."""
+"""Measure per-workload SQL latency and whole-process peak RSS on Linux."""
 
 import argparse
 import json
+import math
 import os
 from pathlib import Path
 import subprocess
@@ -41,9 +42,27 @@ def main():
         '--engine', type=Path, help='built SQL engine entry point',
     )
     parser.add_argument('--reverse', action='store_true')
+    parser.add_argument('--baseline', type=Path)
+    parser.add_argument('--minimum-baseline-speedup', type=float)
+    parser.add_argument(
+        '--report-only', action='store_true',
+        help='report Spark-relative timing and RSS thresholds as informational',
+    )
     options = parser.parse_args()
     if options.warmup < 0 or options.repeat < 1:
         parser.error('expected nonnegative warmups and positive repetitions')
+    if options.minimum_baseline_speedup is not None:
+        if (
+            not math.isfinite(options.minimum_baseline_speedup)
+            or options.minimum_baseline_speedup <= 0
+        ):
+            parser.error(
+                '--minimum-baseline-speedup must be positive and finite'
+            )
+        if options.baseline is None:
+            parser.error('--minimum-baseline-speedup requires --baseline')
+    if options.baseline is not None and not options.baseline.is_file():
+        parser.error(f'baseline report does not exist: {options.baseline}')
 
     environment = dict(os.environ)
     environment.pop('BENCH_PAIR_DIR', None)
@@ -104,11 +123,21 @@ def main():
         (output / f'{engine}.json').write_text(json.dumps(
             {**metadata, 'queries': queries}, indent=2,
         ) + '\n')
-    return subprocess.run([
+    compare = [
         'node', DIRECTORY / 'compare.ts', output / 'iceberg-sql.json',
         output / 'spark.json', '--require-memory', '--allow-subset',
         '--expected-workloads', str(len(names)),
-    ]).returncode
+    ]
+    if options.baseline:
+        compare.extend(['--baseline', options.baseline])
+    if options.minimum_baseline_speedup is not None:
+        compare.extend([
+            '--minimum-baseline-speedup',
+            str(options.minimum_baseline_speedup),
+        ])
+    if options.report_only:
+        compare.append('--report-only')
+    return subprocess.run(compare).returncode
 
 
 if __name__ == '__main__':

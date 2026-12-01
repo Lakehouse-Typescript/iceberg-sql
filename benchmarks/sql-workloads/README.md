@@ -112,6 +112,17 @@ they repeat the pair. Pass `--paired-speedup` to compare the median speedup
 for each query pair. This keeps nearby measurements together if machine speed
 changes. The report also shows each engine's median time.
 
+The comparison normally enforces the per-query speed target. Pass
+`--report-only` to present Spark-relative speed and RSS results as
+characterization data while keeping report validation and workload errors
+active. If you also set a baseline threshold, the comparison enforces it.
+
+To gate a candidate against a saved Iceberg SQL report, pass
+`--baseline <report.json> --minimum-baseline-speedup 0.95`. The ratio compares
+the baseline median with the candidate median, so `0.95` allows median timing
+within about five percent of the baseline. The isolated runner accepts both
+options too.
+
 Pass query IDs such as `05 09 15` after the usual arguments to run selected
 queries. Add `--allow-subset --expected-workloads 3` to the comparison command
 to compare reports that keep those selected IDs. Use `--engine <path>` to run
@@ -122,7 +133,10 @@ a saved build, or `--baseline <report.json>` to compare it with Spark. Pass
 
 On Linux, run each engine in a new process for every query and measure it with
 GNU `time`. The harness alternates which engine runs first, uses the same CPU
-set, and saves the logs and reports in the output directory.
+set, and saves the logs and reports in the output directory. To measure the
+first query in each fresh engine process, use `--warmup 0 --repeat 1`. This
+captures process startup and first-query behavior; Linux filesystem cache is
+shared across those processes, so record host cache conditions with the report.
 
 ```sh
 npm run build

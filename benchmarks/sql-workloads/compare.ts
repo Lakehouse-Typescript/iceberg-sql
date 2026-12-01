@@ -38,7 +38,9 @@ const {
     'require-memory': { type: 'boolean' },
     'paired-speedup': { type: 'boolean' },
     'allow-subset': { type: 'boolean' },
+    'report-only': { type: 'boolean' },
     'minimum-speedup': { type: 'string', default: '1' },
+    'minimum-baseline-speedup': { type: 'string' },
     'expected-workloads': { type: 'string', default: '0' },
   },
 });
@@ -46,12 +48,17 @@ if (!sqlPath || !sparkPath || extra.length) {
   throw new Error(
     'Usage: compare.ts <iceberg-sql.json> <spark.json> ' +
       '[--baseline <iceberg-sql-baseline.json>] [--require-memory] ' +
-      '[--paired-speedup] [--allow-subset] [--minimum-speedup 2] ' +
+      '[--paired-speedup] [--allow-subset] [--report-only] ' +
+      '[--minimum-speedup 2] [--minimum-baseline-speedup 0.95] ' +
       '[--expected-workloads 100]',
   );
 }
 const minimumSpeedup = Number(values['minimum-speedup']);
 const expectedWorkloads = Number(values['expected-workloads']);
+const minimumBaselineSpeedup = values['minimum-baseline-speedup'] === undefined
+  ? undefined
+  : Number(values['minimum-baseline-speedup']);
+const reportOnly = values['report-only'];
 assert(
   Number.isFinite(minimumSpeedup) && minimumSpeedup > 0,
   'Minimum speedup must be a positive finite number',
@@ -59,6 +66,15 @@ assert(
 assert(
   Number.isSafeInteger(expectedWorkloads) && expectedWorkloads >= 0,
   'Expected workload count must be a nonnegative safe integer',
+);
+assert(
+  minimumBaselineSpeedup === undefined ||
+    (Number.isFinite(minimumBaselineSpeedup) && minimumBaselineSpeedup > 0),
+  'Minimum baseline speedup must be a positive finite number',
+);
+assert(
+  minimumBaselineSpeedup === undefined || values.baseline,
+  'Minimum baseline speedup requires --baseline',
 );
 
 function isQueryReport(value: unknown): value is Report['queries'][number] {
@@ -194,6 +210,7 @@ if (expectedWorkloads) {
   assert.equal(left.length, expectedWorkloads, 'Expected workload count');
 }
 const behind: string[] = [];
+const baselineBehind: string[] = [];
 let fasterMedianCount = 0;
 let targetCount = 0;
 let pairedAboveOneCount = 0;
@@ -229,6 +246,12 @@ for (const [index, current] of left.entries()) {
         return sample / sqlSample;
       }).toSorted((a, b) => a - b))
     : medianSpeedup;
+  if (
+    controlTiming && minimumBaselineSpeedup !== undefined &&
+    controlTiming.median / current.median < minimumBaselineSpeedup
+  ) {
+    baselineBehind.push(current.name);
+  }
   if (pairedSpeedup && speedup > 1) {
     pairedAboveOneCount++;
   }
@@ -296,9 +319,30 @@ if (control) {
       'x after optimization)',
   );
 }
+if (minimumBaselineSpeedup !== undefined) {
+  console.log(
+    `At least ${minimumBaselineSpeedup.toFixed(2)}x baseline speedup in ` +
+      `${left.length - baselineBehind.length}/${left.length} workloads`,
+  );
+  if (baselineBehind.length) {
+    console.log(`Baseline regressions: ${baselineBehind.join(', ')}`);
+    process.exitCode = 1;
+  }
+}
+if (reportOnly) {
+  console.log(
+    'Report-only mode: Spark-relative speed and RSS thresholds ' +
+      'are informational',
+  );
+  if (minimumBaselineSpeedup !== undefined) {
+    console.log('The configured baseline threshold remains enforced');
+  }
+}
 if (behind.length) {
   console.log(`Workloads to improve: ${behind.join(', ')}`);
-  process.exitCode = 1;
+  if (!reportOnly) {
+    process.exitCode = 1;
+  }
 }
 if (compareMemory) {
   console.log(
@@ -307,6 +351,8 @@ if (compareMemory) {
   );
   if (usesMoreMemory.length) {
     console.log(`Workloads to reduce memory: ${usesMoreMemory.join(', ')}`);
-    process.exitCode = 1;
+    if (!reportOnly) {
+      process.exitCode = 1;
+    }
   }
 }
