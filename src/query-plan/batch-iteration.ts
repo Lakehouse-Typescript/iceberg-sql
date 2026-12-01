@@ -1,6 +1,7 @@
 import {
   cooperativeYield,
   cooperativeYieldInterval,
+  cooperativeYieldsEnabled,
 } from '../runtime/cooperative.ts';
 
 type Batch<Input> =
@@ -24,14 +25,18 @@ export async function visitBatch<Input>(
     for await (const row of batch) {
       visit(row);
       if (signal && ++count % cooperativeYieldInterval === 0) {
-        await cooperativeYield(signal);
+        if (cooperativeYieldsEnabled(signal)) {
+          await cooperativeYield(signal);
+        }
       }
     }
   } else {
     for (const row of batch) {
       visit(row);
       if (signal && ++count % cooperativeYieldInterval === 0) {
-        await cooperativeYield(signal);
+        if (cooperativeYieldsEnabled(signal)) {
+          await cooperativeYield(signal);
+        }
       }
     }
   }

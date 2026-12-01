@@ -13,7 +13,6 @@ import {
   arithmetic,
   compare,
   decimal,
-  decimalAtScale,
   exactInteger,
   isDecimal,
   isInterval,
@@ -91,7 +90,7 @@ function valueKernel<Value extends NonNull>(
 interface SumState extends ValueState, CountState {}
 
 interface DecimalSumState extends CountState {
-  coefficient: bigint;
+  coefficient: number | bigint;
   scale?: number;
 }
 
@@ -100,39 +99,78 @@ function decimalSumKernel(
   input: DecimalType | undefined,
 ): AggregateKernel<DecimalSumState> {
   const mean = name === 'avg';
+  const precision = mean
+    ? undefined
+    : decimalAggregateType(
+        'sum',
+        input ?? { precision: maximumDecimalPrecision, scale: 0 },
+      ).precision;
+  const limit = precision === undefined ? undefined : power10(precision);
+  const numberLimit = precision === undefined ? undefined : Number(limit);
   function accumulate(
     state: DecimalSumState,
-    coefficient: bigint,
+    coefficient: number | bigint,
     scale: number,
   ) {
     if (state.scale === undefined) {
       state.scale = scale;
     } else if (state.scale < scale) {
-      state.coefficient *= power10(scale - state.scale);
+      state.coefficient =
+        BigInt(state.coefficient) * power10(scale - state.scale);
       state.scale = scale;
     } else if (state.scale > scale) {
-      coefficient *= power10(state.scale - scale);
+      coefficient = BigInt(coefficient) * power10(state.scale - scale);
     }
-    state.coefficient += coefficient;
+    if (
+      typeof state.coefficient === 'number' &&
+      typeof coefficient === 'number'
+    ) {
+      const sum = state.coefficient + coefficient;
+      state.coefficient = Number.isSafeInteger(sum)
+        ? sum
+        : BigInt(state.coefficient) + BigInt(coefficient);
+    } else {
+      state.coefficient = BigInt(state.coefficient) + BigInt(coefficient);
+    }
   }
   function checkSumRange(state: DecimalSumState) {
-    if (mean || state.scale === undefined) {
+    if (limit === undefined || state.scale === undefined) {
       return;
     }
-    const result = decimalAggregateType(
-      'sum', input ?? {
-        precision: maximumDecimalPrecision,
-        scale: state.scale,
-      },
-    );
-    decimalAtScale(
-      decimal(state.coefficient, state.scale),
-      result.precision,
-      result.scale,
-    );
+    if (typeof state.coefficient === 'number') {
+      if (
+        numberLimit === undefined ||
+        numberLimit > Number.MAX_SAFE_INTEGER
+      ) {
+        return;
+      }
+      if (
+        state.coefficient >= numberLimit ||
+        state.coefficient <= -numberLimit
+      ) {
+        throw new SqlError(
+          'NUMERIC_OUT_OF_RANGE',
+          'Decimal exceeds target precision',
+        );
+      }
+      return;
+    }
+    if (state.coefficient >= limit || state.coefficient <= -limit) {
+      throw new SqlError(
+        'NUMERIC_OUT_OF_RANGE',
+        'Decimal exceeds target precision',
+      );
+    }
   }
   return {
-    create: () => ({ coefficient: 0n, count: 0n }),
+    create: () => ({ coefficient: 0, count: 0n }),
+    addDecimalCoefficient(state, coefficient, scale) {
+      accumulate(state, coefficient, scale);
+      checkSumRange(state);
+      if (mean) {
+        state.count++;
+      }
+    },
     add(state, value) {
       if (value === null) {
         return;
@@ -164,7 +202,7 @@ function decimalSumKernel(
         return null;
       }
       return finishDecimalAggregate(
-        name, decimal(coefficient, scale), count, input,
+        name, decimal(BigInt(coefficient), scale), count, input,
       );
     },
   };

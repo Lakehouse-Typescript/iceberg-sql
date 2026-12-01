@@ -16,7 +16,9 @@ import type { SqlRow } from '../../values/values.ts';
 import { requireValue } from '../../shared/require-value.ts';
 import { sameIdentifier } from '../../parser/identifiers.ts';
 import {
-  cooperativeYield, cooperativeYieldInterval,
+  cooperativeYield,
+  cooperativeYieldInterval,
+  cooperativeYieldsEnabled,
 } from '../../runtime/cooperative.ts';
 
 export function conjunctions(expression: Expr | null | undefined): Expr[] {
@@ -264,7 +266,9 @@ export function localFilters(
       let count = 0;
       for await (const row of relation.rows(signal, runtimeFilters)) {
         if (signal && ++count % cooperativeYieldInterval === 0) {
-          await cooperativeYield(signal);
+          if (cooperativeYieldsEnabled(signal)) {
+            await cooperativeYield(signal);
+          }
         }
         if (passes(row)) {
           yield row;

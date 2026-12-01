@@ -6,6 +6,10 @@ import { memoryEstimateBytes } from './memory-estimates.ts';
 import {
   hexadecimalDigitsPerByte, hexadecimalRadix,
 } from '../shared/numeric-constants.ts';
+import {
+  disableCooperativeYields,
+  inheritCooperativeYields,
+} from './cooperative.ts';
 
 const budgets = new WeakMap<AbortSignal, WorkingMemory>();
 const subqueryScopes = new WeakMap<AbortSignal, MemoryReservation[]>();
@@ -23,6 +27,10 @@ export function executionSignal(
   }
   const localSignal = new AbortController().signal;
   const scoped = signal ? AbortSignal.any([signal, localSignal]) : localSignal;
+  inheritCooperativeYields(scoped, signal);
+  if (!signal) {
+    disableCooperativeYields(scoped);
+  }
   if (maxWorkingMemoryBytes !== undefined) {
     budgets.set(scoped, new WorkingMemory(maxWorkingMemoryBytes));
   }
@@ -36,6 +44,7 @@ export function inheritWorkingMemory(
   signal: AbortSignal,
   parent?: AbortSignal,
 ) {
+  inheritCooperativeYields(signal, parent);
   const budget = workingMemory(parent);
   if (budget) {
     budgets.set(signal, budget);

@@ -21,7 +21,9 @@ import { workingMemory } from '../runtime/working-memory.ts';
 import { recordScannedRows } from '../runtime/query-limits.ts';
 import { batchValues, visitBatch } from './batch-iteration.ts';
 import {
-  cooperativeYield, cooperativeYieldInterval,
+  cooperativeYield,
+  cooperativeYieldInterval,
+  cooperativeYieldsEnabled,
 } from '../runtime/cooperative.ts';
 
 export interface PlanStep {
@@ -32,6 +34,7 @@ export interface PlanStep {
 
 export interface Relation {
   readonly columns: readonly ScopeColumn[];
+  readonly reusableRows?: boolean | undefined;
   readonly estimatedRows?: number | undefined;
   readonly plan: PlanStep;
   readonly supportsRuntimeFilter?: boolean | undefined;
@@ -186,7 +189,11 @@ export async function forEachRow<Input>(
   } else {
     for await (const row of rows()) {
       visit(row);
-      if (signal && ++count % cooperativeYieldInterval === 0) {
+      if (
+        signal &&
+        ++count % cooperativeYieldInterval === 0 &&
+        cooperativeYieldsEnabled(signal)
+      ) {
         await cooperativeYield(signal);
       }
     }
@@ -201,14 +208,22 @@ export async function* flattenBatches(
   for await (const batch of batches) {
     if (isAsyncIterable(batch)) {
       for await (const row of batch) {
-        if (signal && ++count % cooperativeYieldInterval === 0) {
+        if (
+          signal &&
+          ++count % cooperativeYieldInterval === 0 &&
+          cooperativeYieldsEnabled(signal)
+        ) {
           await cooperativeYield(signal);
         }
         yield row;
       }
     } else {
       for (const row of batch) {
-        if (signal && ++count % cooperativeYieldInterval === 0) {
+        if (
+          signal &&
+          ++count % cooperativeYieldInterval === 0 &&
+          cooperativeYieldsEnabled(signal)
+        ) {
           await cooperativeYield(signal);
         }
         yield row;
@@ -230,9 +245,12 @@ export async function* transformBatches<Input, Output>(
       for await (const value of batchValues(transformed)) {
         signal.throwIfAborted();
         chunk.push(value);
-        if (chunk.length === cooperativeYieldInterval) {
+        const full = chunk.length === cooperativeYieldInterval;
+        if (full) {
           yield chunk;
           chunk = [];
+        }
+        if (full && cooperativeYieldsEnabled(signal)) {
           await cooperativeYield(signal);
         }
       }
@@ -276,7 +294,7 @@ export async function* materializeColumnBatches(
       }
       yield rows;
       chunkStart = chunkEnd;
-      if (signal && chunkStart < end) {
+      if (signal && chunkStart < end && cooperativeYieldsEnabled(signal)) {
         await cooperativeYield(signal);
       }
     }

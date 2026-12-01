@@ -12,6 +12,7 @@ import {
   comparisonCoercion,
   equal,
   isDecimal,
+  isDate,
   prepareMembership,
   promoteValue,
   truth,
@@ -287,6 +288,50 @@ function comparisonEvaluator<Input>(
   const rightType = typeOf(expression.right);
   checkComparable(leftType, rightType);
   const target = comparisonCoercion([leftType, rightType]);
+  if (leftType === 'date' && rightType === 'date' && !target) {
+    return (row) => {
+      const leftValue = left(row);
+      const rightValue = right(row);
+      if (leftValue === null || rightValue === null) {
+        return null;
+      }
+      if (isDate(leftValue) && isDate(rightValue)) {
+        const leftDay = leftValue.day;
+        const rightDay = rightValue.day;
+        switch (op) {
+          case '=':
+            return leftDay === rightDay;
+          case '!=':
+            return leftDay !== rightDay;
+          case '<':
+            return leftDay < rightDay;
+          case '<=':
+            return leftDay <= rightDay;
+          case '>':
+            return leftDay > rightDay;
+          case '>=':
+            return leftDay >= rightDay;
+        }
+      }
+      if (op === '=') {
+        return equal(leftValue, rightValue);
+      }
+      if (op === '!=') {
+        return !equal(leftValue, rightValue);
+      }
+      const comparison = compare(leftValue, rightValue);
+      switch (op) {
+        case '<':
+          return comparison < 0;
+        case '<=':
+          return comparison <= 0;
+        case '>':
+          return comparison > 0;
+        case '>=':
+          return comparison >= 0;
+      }
+    };
+  }
   return (row) => {
     const rawLeft = left(row);
     const rawRight = right(row);

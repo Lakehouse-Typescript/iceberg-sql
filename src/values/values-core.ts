@@ -353,7 +353,7 @@ export function sqlString(value: Exclude<SqlValue, null>): string {
     return formatDate(value);
   }
   if (isTimestamp(value)) {
-    return formatTimestamp(value);
+    return formatTimestamp(value).replace('T', ' ');
   }
   if (isInterval(value)) {
     return formatInterval(value);

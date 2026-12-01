@@ -7,7 +7,11 @@ import {
 import type { ColumnBatch, ColumnVector } from '../../table-source/source.ts';
 import type { Expr } from '../../parser/ast.ts';
 import { hashKey, rowKey } from '../../values/values.ts';
-import type { SqlRow, SqlValue } from '../../values/values.ts';
+import type {
+  SqlRow,
+  SqlType,
+  SqlValue,
+} from '../../values/values.ts';
 import type { ExactCoefficient } from './column-aggregate-coefficient.ts';
 import { requireValue } from '../../shared/require-value.ts';
 import {
@@ -15,7 +19,9 @@ import {
   maxCompactGroupKeyColumns,
 } from './aggregate-policy.ts';
 import {
-  cooperativeYield, cooperativeYieldInterval,
+  cooperativeYield,
+  cooperativeYieldInterval,
+  cooperativeYieldsEnabled,
 } from '../../runtime/cooperative.ts';
 
 export interface ColumnGroup {
@@ -24,6 +30,70 @@ export interface ColumnGroup {
   readonly small: Float64Array;
   readonly counts: bigint[];
   rows: ExactCoefficient;
+}
+
+type ExpressionGroupIndex<Group extends object> =
+  Map<SqlValue, Group | ExpressionGroupIndex<Group>>;
+
+function expressionKey(value: SqlValue, type: SqlType | undefined): SqlValue {
+  return type === 'string' ? value : hashKey(value);
+}
+
+function expressionGroupIndex<Group extends object>(
+  index: ExpressionGroupIndex<Group>,
+  key: SqlValue,
+): ExpressionGroupIndex<Group> {
+  const entry = index.get(key);
+  if (entry instanceof Map) {
+    return entry;
+  }
+  const next: ExpressionGroupIndex<Group> = new Map();
+  index.set(key, next);
+  return next;
+}
+
+function expressionLeafGroup<Group extends object>(
+  index: ExpressionGroupIndex<Group>,
+  key: SqlValue,
+  example: SqlRow,
+  create: (example: SqlRow) => Group,
+  groups: Group[],
+): Group {
+  const entry = index.get(key);
+  if (entry && !(entry instanceof Map)) {
+    return entry;
+  }
+  const group = create(example.slice());
+  index.set(key, group);
+  groups.push(group);
+  return group;
+}
+
+function expressionGroupAt<Group extends object>(
+  root: ExpressionGroupIndex<Group>,
+  values: readonly SqlValue[],
+  keyTypes: readonly SqlType[] | undefined,
+  example: SqlRow,
+  create: (example: SqlRow) => Group,
+  groups: Group[],
+): Group {
+  let index = root;
+  for (let position = 0; position < values.length - 1; position++) {
+    const value = requireValue(values[position], 'Missing aggregate group key');
+    index = expressionGroupIndex(
+      index,
+      expressionKey(value, keyTypes?.[position]),
+    );
+  }
+  const position = values.length - 1;
+  const value = requireValue(values[position], 'Missing aggregate group key');
+  return expressionLeafGroup(
+    index,
+    expressionKey(value, keyTypes?.[position]),
+    example,
+    create,
+    groups,
+  );
 }
 
 export function groupingColumnSlots(
@@ -148,7 +218,8 @@ export function groupColumnBatches<Group extends object>(
       const readKey = groupKey(vectors);
       const readLeadingKey = leadingKey?.(vectors);
       for (let row = 0; row < rowCount; row++) {
-        if (signal && ++processed % cooperativeYieldInterval === 0) {
+        if (signal && ++processed % cooperativeYieldInterval === 0 &&
+          cooperativeYieldsEnabled(signal)) {
           await cooperativeYield(signal);
         } else {
           signal?.throwIfAborted();
@@ -180,35 +251,53 @@ export function groupExpressionColumnBatches<Group extends object>(
   columns: readonly ScopeColumn[],
   create: (example: SqlRow) => Group,
   add: (group: Group, vectors: readonly ColumnVector[], row: number) => void,
+  keySlots?: readonly number[] | undefined,
+  keyTypes?: readonly SqlType[],
 ) {
   return async (
     input: AsyncIterable<ColumnBatch, unknown, unknown>,
     signal?: AbortSignal,
   ): Promise<Group[]> => {
     const groups: Group[] = [];
-    const byKey = new Map<string, Group>();
+    const byKey: ExpressionGroupIndex<Group> = new Map();
     const example = new Array<SqlValue>(columns.length).fill(null);
+    const readSlots = keySlots ?? columns.map((_column, index) => index);
     let processed = 0;
     for await (const { rowCount, vectors } of input) {
       for (let row = 0; row < rowCount; row++) {
-        if (signal && ++processed % cooperativeYieldInterval === 0) {
+        if (signal && ++processed % cooperativeYieldInterval === 0 &&
+          cooperativeYieldsEnabled(signal)) {
           await cooperativeYield(signal);
         } else {
           signal?.throwIfAborted();
         }
-        for (let column = 0; column < columns.length; column++) {
+        for (const column of readSlots) {
           example[column] = requireValue(
             vectors[column], 'Missing aggregate column vector',
           ).get(row);
         }
-        const key = rowKey(keys.map((evaluate) => evaluate(example)));
-        let group = byKey.get(key);
-        if (!group) {
+        const values = keys.map((evaluate) => evaluate(example));
+        let group: Group | undefined;
+        if (values.length) {
+          group = expressionGroupAt(
+            byKey,
+            values,
+            keyTypes,
+            example,
+            create,
+            groups,
+          );
+        } else if (!groups.length) {
           group = create(example.slice());
-          byKey.set(key, group);
           groups.push(group);
+        } else {
+          group = groups[0];
         }
-        add(group, vectors, row);
+        add(
+          requireValue(group, 'Missing expression aggregate group'),
+          vectors,
+          row,
+        );
       }
     }
     return groups;

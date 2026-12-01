@@ -23,7 +23,9 @@ import type { ScanPredicate } from '../../table-source/scan-predicate.ts';
 import type {
   IcebergChange,
   IcebergRangeScanOptions,
+  IcebergScanOptions,
   IcebergSnapshotSelection,
+  ScanTelemetry,
 } from '../../table-source/source.ts';
 import { currentSchema } from '../table-metadata.ts';
 import type { UpgradeableIcebergFormatVersion } from '../format-version.ts';
@@ -237,6 +239,9 @@ function wrapRead(
     metadataLocation: published
       ? published.metadataLocation
       : original.metadataLocation,
+    ...(original.exactColumnPredicates !== undefined && {
+      exactColumnPredicates: original.exactColumnPredicates,
+    }),
     async *scanColumns(settings) {
       const selection = publishedSelection(
         settings,
@@ -259,6 +264,28 @@ function wrapRead(
         const table = await read(settings?.signal);
         const count = requireValue(table.countRows, 'Missing REST row count');
         return count.call(table, selection);
+      },
+    }),
+    ...(original.runLocalColumnPartitions && {
+      async runLocalColumnPartitions<T>(
+        settings: IcebergScanOptions,
+        program: URL,
+        input: unknown,
+        observers?: ScanTelemetry,
+      ): Promise<readonly T[] | undefined> {
+        const selection = publishedSelection(
+          settings,
+          hasSnapshot ? snapshotId : undefined,
+        );
+        if (publishedEmpty && !hasSelection(settings)) {
+          return [];
+        }
+        const table = await read(settings.signal);
+        const run = requireValue(
+          table.runLocalColumnPartitions,
+          'Missing REST column partition runner',
+        );
+        return run.bind(table)<T>(selection, program, input, observers);
       },
     }),
     ...(catalog.scanMetadata && {

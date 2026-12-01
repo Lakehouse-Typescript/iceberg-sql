@@ -126,6 +126,11 @@ export interface AggregateKernel<State extends object> {
     other: SqlValue,
     memory?: MemoryReservation,
   ): void;
+  addDecimalCoefficient?(
+    state: State,
+    coefficient: number | bigint,
+    scale: number,
+  ): void;
   merge(left: State, right: State): State;
   finish(state: State): SqlValue;
 }

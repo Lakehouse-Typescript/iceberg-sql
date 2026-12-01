@@ -10,7 +10,11 @@ import type {
 } from '../../query-plan/plan.ts';
 import type { NamedJoinColumns } from './join-output.ts';
 import { joinKey, joinValue } from './join-keys.ts';
-import { matchColumns, matchesRows } from './join-matching.ts';
+import {
+  matchColumns,
+  matchesRows,
+} from './join-matching.ts';
+import type { ColumnJoinMatch } from './join-matching.ts';
 import {
   factorizedAggregateGroups, factorizedAggregateRows,
 } from './join-factorized-aggregate.ts';
@@ -42,6 +46,7 @@ export interface JoinExecutionPlan {
   readonly rightKeys: readonly number[];
   readonly coercions: readonly (ComparisonCoercion | undefined)[] | undefined;
   readonly predicates: readonly Evaluate[];
+  readonly predicateSlots: readonly number[] | undefined;
   readonly named: NamedJoinColumns | undefined;
   readonly kept: readonly number[] | undefined;
   readonly project: (row: SqlRow) => SqlRow;
@@ -155,7 +160,15 @@ async function buildIndex(
   return { all, index };
 }
 
-export type JoinMatch = (row: SqlRow, entry: JoinEntry) => SqlRow | undefined;
+export type JoinMatch = (
+  row: SqlRow,
+  entry: JoinEntry,
+  reuseProbeRow?: boolean,
+) => SqlRow | undefined;
+
+function isMutableSqlRow(row: SqlRow): row is SqlValue[] {
+  return Array.isArray(row);
+}
 
 function exactMatch(
   { kept, left, leftSlots, rightSlots }: JoinExecutionPlan,
@@ -188,12 +201,76 @@ function exactMatch(
 
 function matcher(plan: JoinExecutionPlan, inputs: JoinInputPlan): JoinMatch {
   const { left, named, predicates, project } = plan;
-  const { keepBuild, combine } = inputs;
+  const { buildRight, keepBuild, combine } = inputs;
+  const kept = plan.kept;
+  const predicateSlots = plan.predicateSlots;
   if (!predicates.length && !named && !keepBuild) {
     return exactMatch(plan, inputs);
   }
+  if (
+    kept !== undefined &&
+    predicateSlots !== undefined &&
+    !named
+  ) {
+    const scratch = new Array<SqlValue>(
+      left.columns.length + plan.right.columns.length,
+    );
+    return (row, entry, reuseProbeRow = false) => {
+      const leftRow = buildRight ? row : entry.row;
+      const rightRow = buildRight ? entry.row : row;
+      for (const slot of predicateSlots) {
+        scratch[slot] = slot < left.columns.length
+          ? leftRow[slot] ?? null
+          : rightRow[slot - left.columns.length] ?? null;
+      }
+      if (!predicates.every(
+        (predicate) => truth(predicate(scratch)) === true,
+      )) {
+        return;
+      }
+      if (keepBuild) {
+        entry.matched = true;
+      }
+      if (
+        reuseProbeRow &&
+        buildRight &&
+        !keepBuild &&
+        isMutableSqlRow(row)
+      ) {
+        const result = row;
+        for (let index = 0; index < kept.length; index++) {
+          const slot = requireValue(kept[index], 'Missing projected join slot');
+          result[index] = slot < left.columns.length
+            ? leftRow[slot] ?? null
+            : rightRow[slot - left.columns.length] ?? null;
+        }
+        result.length = kept.length;
+        return result;
+      }
+      return kept.map((slot) => slot < left.columns.length
+        ? leftRow[slot] ?? null
+        : rightRow[slot - left.columns.length] ?? null);
+    };
+  }
+  const scratch = plan.kept !== undefined || named
+    ? new Array<SqlValue>(left.columns.length + plan.right.columns.length)
+    : undefined;
+  const joined = scratch
+    ? (row: SqlRow, buildRow: SqlRow): SqlRow => {
+        const leftRow = buildRight ? row : buildRow;
+        const rightRow = buildRight ? buildRow : row;
+        let slot = 0;
+        for (const value of leftRow) {
+          scratch[slot++] = value;
+        }
+        for (const value of rightRow) {
+          scratch[slot++] = value;
+        }
+        return scratch;
+      }
+    : combine;
   return (row, entry) => {
-    const output = combine(row, entry.row);
+    const output = joined(row, entry.row);
     if (!predicates.every((test) => truth(test(output)) === true)) {
       return;
     }
@@ -213,6 +290,57 @@ function matcher(plan: JoinExecutionPlan, inputs: JoinInputPlan): JoinMatch {
       entry.matched = true;
     }
     return project(output);
+  };
+}
+
+function columnMatcher(
+  plan: JoinExecutionPlan,
+  buildRight: boolean,
+  probe: Relation,
+  probeKey: number | undefined,
+  keepBuild: boolean,
+): ColumnJoinMatch | undefined {
+  if (
+    plan.predicates.length ||
+    plan.named ||
+    keepBuild ||
+    plan.keys.length !== 1 ||
+    probeKey === undefined
+  ) {
+    return;
+  }
+  const leftWidth = plan.left.columns.length;
+  const probeOffset = buildRight ? 0 : leftWidth;
+  const retained = plan.kept ?? Array.from(
+    { length: leftWidth + plan.right.columns.length },
+    (_value, index) => index,
+  );
+  const projection = retained.map((slot) => {
+    const probeSlot = slot - probeOffset;
+    return probeSlot >= 0 && probeSlot < probe.columns.length
+      ? { probeSlot }
+      : { buildSlot: buildRight ? slot - leftWidth : slot };
+  });
+  return (vectors, row, key, entry) => {
+    const result = new Array<SqlValue>(projection.length);
+    for (let index = 0; index < projection.length; index++) {
+      const source = requireValue(projection[index], 'Missing join projection');
+      if (source.probeSlot !== undefined) {
+        if (source.probeSlot === probeKey) {
+          result[index] = key;
+        } else {
+          result[index] = requireValue(
+            vectors[source.probeSlot],
+            'Missing projected join vector',
+          ).get(row);
+        }
+      } else {
+        result[index] = entry.row[
+          requireValue(source.buildSlot, 'Missing build join slot')
+        ] ?? null;
+      }
+    }
+    return result;
   };
 }
 
@@ -288,14 +416,30 @@ export function executeJoin(plan: JoinExecutionPlan) {
           skipProbe,
           probeFilters,
           keepBuild,
+          buildRight,
+          probeKeys,
           column,
           index,
           match,
         } = await prepare(plan, signal, filter, memory);
         if (column !== undefined) {
           const scan = requireValue(probe.columnBatches, 'Missing column scan');
+          const projectColumn = columnMatcher(
+            plan,
+            buildRight,
+            probe,
+            probeKeys[0],
+            keepBuild,
+          );
           for await (const batch of scan.call(probe, signal, probeFilters)) {
-            yield matchColumns(column, batch, index, match, signal);
+            yield matchColumns(
+              column,
+              batch,
+              index,
+              match,
+              signal,
+              projectColumn,
+            );
           }
         } else if (!skipProbe) {
           const scan = requireValue(probe.batches, 'Missing batch scan');

@@ -39,7 +39,9 @@ import { sameIdentifier } from '../parser/identifiers.ts';
 import { subqueryMemory } from '../runtime/working-memory.ts';
 import { checkResultRows } from '../runtime/query-limits.ts';
 import {
-  cooperativeYield, cooperativeYieldInterval,
+  cooperativeYield,
+  cooperativeYieldInterval,
+  cooperativeYieldsEnabled,
 } from '../runtime/cooperative.ts';
 
 export const streamInput = () => false;
@@ -213,7 +215,8 @@ export function reuse(relation: Relation, retainRankLimit = false): Relation {
         let count = 0;
         try {
           for await (const row of relation.rows(signal)) {
-            if (signal && ++count % cooperativeYieldInterval === 0) {
+            if (signal && ++count % cooperativeYieldInterval === 0 &&
+              cooperativeYieldsEnabled(signal)) {
               await cooperativeYield(signal);
             }
             memory?.row(row, memoryEstimateBytes.rowReference);
@@ -243,7 +246,11 @@ export async function* abortableRows(
   let emitted = 0;
   for await (const row of source) {
     signal.throwIfAborted();
-    if (++emitted % cooperativeYieldInterval === 0) {
+    emitted++;
+    if (
+      emitted % cooperativeYieldInterval === 0 &&
+      cooperativeYieldsEnabled(signal)
+    ) {
       await cooperativeYield(signal);
     }
     if (maxResultRows !== undefined) {

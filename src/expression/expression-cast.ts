@@ -238,12 +238,41 @@ export function cast(
     case 'text':
     case 'string':
     case 'varchar':
+      if (input === 'double' && typeof value === 'number') {
+        return sparkDoubleString(value);
+      }
       return sqlString(value);
     case 'boolean':
       return castBoolean(value);
     default:
       throw unsupportedCast(name);
   }
+}
+
+function sparkDoubleString(value: number): string {
+  if (Number.isNaN(value)) {
+    return 'NaN';
+  }
+  if (value === Infinity) {
+    return 'Infinity';
+  }
+  if (value === -Infinity) {
+    return '-Infinity';
+  }
+  if (Object.is(value, -0)) {
+    return '-0.0';
+  }
+  if (value === 0) {
+    return '0.0';
+  }
+  const magnitude = Math.abs(value);
+  if (magnitude >= 1e7 || magnitude < 1e-3) {
+    const [mantissa = '', exponent = '0'] = value.toExponential().split('e');
+    const decimalMantissa = mantissa.includes('.') ? mantissa : `${mantissa}.0`;
+    return `${decimalMantissa}E${Number(exponent)}`;
+  }
+  const text = String(value);
+  return Number.isInteger(value) ? `${text}.0` : text;
 }
 
 function castDouble(value: Exclude<SqlValue, null>): number {

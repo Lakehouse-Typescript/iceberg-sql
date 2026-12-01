@@ -1,5 +1,5 @@
 import { invalidArgument, SqlError } from '../../shared/errors.ts';
-import type { Expr, SelectedColumn } from '../../parser/ast.ts';
+import type { Expr, ExprRef, SelectedColumn } from '../../parser/ast.ts';
 import {
   columnAccess,
   compileExpression,
@@ -19,10 +19,14 @@ import { sameIdentifier } from '../../parser/identifiers.ts';
 
 const maxInferredRowNumberBound = 1_024;
 
+export interface ExpandedSelectedColumn extends SelectedColumn {
+  readonly sourceSlot?: number | undefined;
+}
+
 export function expandColumns(
   items: readonly SelectedColumn[] | null | undefined,
   columns: readonly ScopeColumn[],
-): SelectedColumn[] {
+): ExpandedSelectedColumn[] {
   return (items ?? []).flatMap((item) => {
     const { expr } = item;
     if (expr.type !== 'ref' || expr.name !== '*') {
@@ -38,15 +42,24 @@ export function expandColumns(
         `No columns for wildcard${qualifier ? ` ${qualifier}.*` : ''}`,
       );
     }
-    return matching.map(({ name, qualifier, namespace }) => ({
-      expr: {
+    return columns.flatMap((column, sourceSlot) => {
+      if (!matchesQualifier(column, expr.table)) {
+        return [];
+      }
+      const reference: ExprRef = {
         type: 'ref',
-        name,
-        ...(qualifier
-          ? { table: { name: qualifier, schema: namespace } }
+        name: column.name,
+        ...(column.qualifier
+          ? {
+              table: {
+                name: column.qualifier,
+                schema: column.namespace,
+              },
+            }
           : {}),
-      },
-    }));
+      };
+      return [{ expr: reference, sourceSlot }];
+    });
   });
 }
 

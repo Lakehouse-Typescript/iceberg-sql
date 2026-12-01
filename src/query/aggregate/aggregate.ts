@@ -6,10 +6,10 @@ import type {
 import {
   compileExpression,
   expressionChildren,
-  expressionKey,
+  expressionType,
   isAggregate,
 } from '../../expression/expression.ts';
-import type { SqlRow, SqlValue } from '../../values/values.ts';
+import type { SqlRow, SqlType, SqlValue } from '../../values/values.ts';
 import type { GroupingPlan } from './grouping.ts';
 import type {
   FactorizedAggregateGroup,
@@ -23,12 +23,19 @@ import {
   prepareColumnAggregation,
 } from './column-aggregate.ts';
 import { groupExpressionColumnBatches } from './column-groups.ts';
+import {
+  expressionColumnSlots,
+  shareArithmetic,
+} from './aggregate-expression.ts';
 
-import { specification } from './aggregate-specification.ts';
 import type {
   Accumulator,
   AggregateSpec,
   VectorAggregate,
+} from './aggregate-specification.ts';
+import {
+  prepareAggregateSpecifications,
+  specification,
 } from './aggregate-specification.ts';
 import { requireValue } from '../../shared/require-value.ts';
 import { memoryEstimateBytes } from '../../runtime/memory-estimates.ts';
@@ -50,71 +57,6 @@ export function collectAggregates(expressions: readonly Expr[]): ExprCall[] {
   }
   expressions.forEach(visit);
   return result;
-}
-
-function shareArithmetic(
-  calls: readonly ExprCall[],
-  context: ExpressionContext,
-): ExpressionContext {
-  const expressions = new Map<string, Expr[]>();
-  function visit(expr: Expr): boolean {
-    if (context.computed?.has(expr) || context.subqueries?.has(expr)) {
-      return false;
-    }
-    let pure = true;
-    for (const child of expressionChildren(expr)) {
-      if (!visit(child)) {
-        pure = false;
-      }
-    }
-    if (
-      expr.type === 'binary' &&
-      (expr.op === '+' || expr.op === '-' || expr.op === '*') &&
-      pure
-    ) {
-      const key = expressionKey(expr, context.columns);
-      const known = expressions.get(key);
-      if (known) {
-        known.push(expr);
-      } else {
-        expressions.set(key, [expr]);
-      }
-      return true;
-    }
-    return (
-      expr.type === 'ref' ||
-      expr.type === 'integer' ||
-      expr.type === 'numeric' ||
-      expr.type === 'parameter'
-    );
-  }
-  for (const call of calls) {
-    for (const arg of call.args) {
-      visit(arg);
-    }
-  }
-  const computed = new Map(context.computed);
-  const shared = { ...context, computed };
-  for (const matches of expressions.values()) {
-    const [first, second] = matches;
-    if (!first || !second) {
-      continue;
-    }
-    const read = compileExpression(first, shared);
-    let previous: SqlRow | undefined;
-    let value: SqlValue = null;
-    const memoize = (row: SqlRow) => {
-      if (row !== previous) {
-        value = read(row);
-        previous = row;
-      }
-      return value;
-    };
-    for (const match of matches) {
-      computed.set(match, memoize);
-    }
-  }
-  return shared;
 }
 
 export function prepareFrameAggregate(
@@ -239,6 +181,7 @@ function vectorExecution(
   grouping: GroupingPlan,
   context: ExpressionContext,
   keys: readonly Evaluate[],
+  keyTypes: readonly SqlType[],
   specs: readonly AggregateSpec[],
   { initial, result }: GroupOperations,
 ) {
@@ -288,7 +231,14 @@ function vectorExecution(
   };
   const collect = indices
     ? groupColumnBatches(indices, context.columns, initial, add)
-    : groupExpressionColumnBatches(keys, context.columns, initial, add);
+    : groupExpressionColumnBatches(
+        keys,
+        context.columns,
+        initial,
+        add,
+        expressionColumnSlots(grouping.keys, context),
+        keyTypes,
+      );
   return async function* (
     input: AsyncIterable<ColumnBatch, unknown, unknown>,
     signal?: AbortSignal,
@@ -310,6 +260,7 @@ function stateAt(group: Group, index: number): Accumulator {
 
 function executeFactorizedAggregation(
   keys: readonly Evaluate[],
+  keyTypes: readonly SqlType[],
   specs: readonly AggregateSpec[],
   operations: GroupOperations,
   initial: (row: SqlRow) => Group,
@@ -346,7 +297,14 @@ function executeFactorizedAggregation(
       yield [...row, rowCount, distinctCount];
     }
   };
-  return executeRowAggregates(keys, factorized, rows(), signal);
+  return executeRowAggregates(
+    keys,
+    factorized,
+    rows(),
+    signal,
+    undefined,
+    keyTypes,
+  );
 }
 
 export function prepareAggregation(
@@ -356,26 +314,15 @@ export function prepareAggregation(
   columnInput?: { decimalCoefficients?: boolean },
 ) {
   const keys = grouping.keys.map((expr) => compileExpression(expr, context));
-  const aggregateContext = shareArithmetic(calls, context);
+  const keyTypes = grouping.keys.map((expr) => expressionType(expr, context));
+  const sharedContext = shareArithmetic(calls, context);
   const bindVectors = Boolean(columnInput && !grouping.sets);
-  const computed = new Map(context.computed);
-  const signatures = new Map<string, number>();
-  const specs: AggregateSpec[] = [];
-  const uniqueCalls: ExprCall[] = [];
-  for (const call of calls) {
-    const signature = JSON.stringify(call);
-    let index = signatures.get(signature);
-    if (index === undefined) {
-      index = specs.length;
-      signatures.set(signature, index);
-      specs.push(specification(call, aggregateContext, bindVectors));
-      uniqueCalls.push(call);
-    }
-    const slot = context.columns.length + index;
-    computed.set(call, (row) =>
-      requireValue(row[slot], 'Missing aggregate output'),
-    );
-  }
+  const { computed, specs, uniqueCalls } = prepareAggregateSpecifications(
+    calls,
+    context,
+    sharedContext,
+    bindVectors,
+  );
   const initial = (row: SqlRow): Group => ({
     row,
     accumulators: specs.map((spec) => spec.create()),
@@ -406,7 +353,7 @@ export function prepareAggregation(
     executeColumns,
     executeVectorColumns:
       bindVectors && !executeColumns
-        ? vectorExecution(grouping, context, keys, specs, operations)
+        ? vectorExecution(grouping, context, keys, keyTypes, specs, operations)
         : undefined,
     execute(
       input: AsyncIterable<SqlRow, unknown, unknown>,
@@ -423,7 +370,14 @@ export function prepareAggregation(
             input,
             signal,
           )
-        : executeRowAggregates(keys, operations, input, signal, batches);
+        : executeRowAggregates(
+            keys,
+            operations,
+            input,
+            signal,
+            batches,
+            keyTypes,
+          );
     },
     executeWeighted(
       input: AsyncIterable<SqlRow, unknown, unknown>,
@@ -446,7 +400,14 @@ export function prepareAggregation(
           }
         },
       };
-      return executeRowAggregates(keys, weighted, input, signal);
+      return executeRowAggregates(
+        keys,
+        weighted,
+        input,
+        signal,
+        undefined,
+        keyTypes,
+      );
     },
     executeFactorized(
       input: AsyncIterable<FactorizedAggregateGroup, unknown, unknown>,
@@ -454,6 +415,7 @@ export function prepareAggregation(
     ) {
       return executeFactorizedAggregation(
         keys,
+        keyTypes,
         specs,
         operations,
         initial,

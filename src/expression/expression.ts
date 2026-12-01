@@ -295,7 +295,8 @@ function bindCast<Input>(
   const operand = compile(expression.operand);
   const type = expression.to;
   const tolerant = expression.onError === 'null';
-  const input = tolerant || isIntervalType(type.name)
+  const stringify = ['string', 'text', 'varchar'].includes(type.name);
+  const input = tolerant || isIntervalType(type.name) || stringify
     ? typeOf(expression.operand)
     : 'unknown';
   const convert = tolerant

@@ -106,7 +106,8 @@ def main():
         ) + '\n')
     return subprocess.run([
         'node', DIRECTORY / 'compare.ts', output / 'iceberg-sql.json',
-        output / 'spark.json', '--require-memory',
+        output / 'spark.json', '--require-memory', '--allow-subset',
+        '--expected-workloads', str(len(names)),
     ]).returncode
 
 

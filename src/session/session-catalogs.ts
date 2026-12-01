@@ -187,8 +187,11 @@ export function showCatalog(
   { namespace: name, objects }: ShowStatement,
 ): Relation {
   const parts = name ? nameParts(name) : [];
+  const explicitCatalog =
+    parts.length === 1 && catalogs.has(identifierKey(parts[0] ?? ''));
   const { catalog, namespace } = catalogFor(catalogs, parts);
-  const parent = !name && objects === 'namespaces' ? [] : namespace;
+  const parent =
+    objects === 'namespaces' && (!name || explicitCatalog) ? [] : namespace;
   const columns: Column[] =
     objects === 'tables'
       ? [

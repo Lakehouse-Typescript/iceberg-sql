@@ -81,12 +81,16 @@ function prepareInput(
   }));
   const distinct = statement.distinct === 'distinct';
   if (distinct) {
-    const selected = new Set(
-      items.map(({ expr }) => expressionKey(expr, context.columns)),
-    );
+    const selectedKey = (expression: Expr) => {
+      const item = items.find((candidate) => candidate.expr === expression);
+      return item?.sourceSlot !== undefined
+        ? JSON.stringify({ column: item.sourceSlot, path: [] })
+        : expressionKey(expression, context.columns);
+    };
+    const selected = new Set(items.map(({ expr }) => selectedKey(expr)));
     if (
       orderItems.some(
-        ({ by }) => !selected.has(expressionKey(by, context.columns)),
+        ({ by }) => !selected.has(selectedKey(by)),
       )
     ) {
       throw invalidArgument(
@@ -185,7 +189,15 @@ export function prepareSelect(
   const having = statement.having
     ? compilePredicate(statement.having, aggregateContext)
     : undefined;
-  const projections = items.map(({ expr }) => {
+  const projections = items.map((item) => {
+    const { expr } = item;
+    if (item.sourceSlot !== undefined && !aggregation) {
+      const slot = item.sourceSlot;
+      return {
+        evaluate: (row: SqlRow) => row[slot] ?? null,
+        slot,
+      };
+    }
     if (!aggregation && !windows && expr.type === 'ref') {
       const access = columnAccess(resultContext.columns, expr);
       return {
@@ -205,9 +217,33 @@ export function prepareSelect(
   const limit = queryBound(statement.limit?.limit, context, Infinity);
   const offset = queryBound(statement.limit?.offset, context, 0);
   const capacity = orderCapacity(limit, offset);
-  const columns = items.map((item) =>
-    outputColumn(selectedName(item), item.expr, context),
-  );
+  const columns = items.map((item) => {
+    const name = selectedName(item);
+    const sourceColumn =
+      item.sourceSlot === undefined
+        ? undefined
+        : source.columns[item.sourceSlot];
+    if (!sourceColumn) {
+      return outputColumn(name, item.expr, context);
+    }
+    const {
+      type,
+      nullable,
+      hasWriteDefault,
+      distinctValues,
+      icebergType,
+      icebergFieldType,
+    } = sourceColumn;
+    return {
+      name,
+      type,
+      ...(nullable !== undefined && { nullable }),
+      ...(hasWriteDefault && { hasWriteDefault }),
+      ...(distinctValues !== undefined && { distinctValues }),
+      ...(icebergType !== undefined && { icebergType }),
+      ...(icebergFieldType !== undefined && { icebergFieldType }),
+    };
+  });
   return {
     ...input,
     predicate,

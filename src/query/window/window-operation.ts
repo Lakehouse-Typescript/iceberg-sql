@@ -275,13 +275,12 @@ export function operation(
 ): WindowOperation {
   const name = call.function.name;
   validateWindowFrame(name, ordered, frame);
-  const firstValuePrefix =
+  const firstValueFullPartition =
     name === 'first_value' &&
-    (!frame ||
-      (frame.start.type === 'unbounded-preceding' &&
-        (frame.end.type === 'current' ||
-          frame.end.type === 'unbounded-following')));
-  if (firstValuePrefix) {
+    ((!ordered && !frame) ||
+      (frame?.start.type === 'unbounded-preceding' &&
+        frame.end.type === 'unbounded-following'));
+  if (firstValueFullPartition) {
     const aggregate = specification(call, context);
     return (rows, _frame, signal, memory) => {
       const state = aggregate.create();

@@ -351,10 +351,10 @@ export function prepareWindows(
     const evaluate = operation(
       call, context, order.length > 0, specification.frame,
     );
-    const firstValuePrefix =
+    const firstValueFullPartition =
       call.function.name === 'first_value' &&
       frame.start.type === 'unbounded-preceding' &&
-      ['current', 'unbounded-following'].includes(frame.end.type);
+      frame.end.type === 'unbounded-following';
     const prepared: WindowSpec = {
       partition,
       order,
@@ -362,7 +362,7 @@ export function prepareWindows(
       operation: evaluate,
       slot: index,
       peerSensitive:
-        !firstValuePrefix &&
+        !firstValueFullPartition &&
         (frame.unit === 'range' ||
           peerSensitiveFunctions.has(call.function.name)),
       rowNumber: call.function.name === 'row_number',

@@ -1,5 +1,7 @@
 import { invalidArgument, SqlError } from '../../shared/errors.ts';
 import type { Expr, ExprCall } from '../../parser/ast.ts';
+import { rowCoefficient } from './column-aggregate-coefficient.ts';
+import type { RowCoefficient } from './column-aggregate-coefficient.ts';
 import type {
   Evaluate,
   ExpressionContext,
@@ -318,6 +320,7 @@ export function specification(
   call: ExprCall,
   context: ExpressionContext,
   bindVectors = false,
+  decimalCoefficient?: RowCoefficient,
 ): AggregateSpec {
   const label = call.function.name.toUpperCase();
   const name = requireValue(
@@ -365,13 +368,31 @@ export function specification(
       }
     }
   };
-  const add = rowAccumulator(
-    read,
-    kernel,
-    name === 'count',
-    distinct,
-    addCount,
-  );
+  const directDecimalSum =
+    name === 'sum' &&
+    input === 'decimal' &&
+    !distinct &&
+    !call.filter &&
+    decimalCoefficient &&
+    kernel.addDecimalCoefficient;
+  const add = directDecimalSum
+    ? (state: Accumulator, row: SqlRow) => {
+        const coefficient = decimalCoefficient.read(row);
+        if (coefficient !== null) {
+          kernel.addDecimalCoefficient?.(
+            state,
+            coefficient,
+            decimalCoefficient.scale,
+          );
+        }
+      }
+    : rowAccumulator(
+        read,
+        kernel,
+        name === 'count',
+        distinct,
+        addCount,
+      );
   let vector: VectorAggregate | undefined;
   if (
     bindVectors &&
@@ -397,4 +418,56 @@ export function specification(
     distinctCount,
     kernel,
   );
+}
+
+export function prepareAggregateSpecifications(
+  calls: readonly ExprCall[],
+  context: ExpressionContext,
+  aggregateContext: ExpressionContext,
+  bindVectors: boolean,
+) {
+  const decimalCoefficients = new Map<ExprCall, RowCoefficient>();
+  for (const call of calls) {
+    if (
+      call.function.name !== 'sum' ||
+      call.distinct ||
+      call.filter
+    ) {
+      continue;
+    }
+    const [argument] = call.args;
+    if (!argument || argument.type !== 'binary') {
+      continue;
+    }
+    const coefficient = rowCoefficient(argument, context);
+    if (coefficient) {
+      decimalCoefficients.set(call, coefficient);
+    }
+  }
+  const computed = new Map(context.computed);
+  const signatures = new Map<string, number>();
+  const specs: AggregateSpec[] = [];
+  const uniqueCalls: ExprCall[] = [];
+  for (const call of calls) {
+    const signature = JSON.stringify(call);
+    let index = signatures.get(signature);
+    if (index === undefined) {
+      index = specs.length;
+      signatures.set(signature, index);
+      specs.push(
+        specification(
+          call,
+          aggregateContext,
+          bindVectors,
+          decimalCoefficients.get(call),
+        ),
+      );
+      uniqueCalls.push(call);
+    }
+    const slot = context.columns.length + index;
+    computed.set(call, (row) =>
+      requireValue(row[slot], 'Missing aggregate output'),
+    );
+  }
+  return { computed, specs, uniqueCalls };
 }

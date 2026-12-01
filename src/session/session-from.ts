@@ -10,7 +10,7 @@ import type {
 import {
   compilePredicate,
   expressionChildren,
-  findColumnIndex,
+  findColumnAccess,
 } from '../expression/expression.ts';
 import type { ScopeColumn } from '../expression/expression.ts';
 import {
@@ -46,6 +46,7 @@ import { requireValue } from '../shared/require-value.ts';
 import { referencedColumns } from '../query/subquery/subquery.ts';
 import type { BindSource } from './session-scan.ts';
 import { createBinding } from './session-scan.ts';
+import { applyOuterDimensionBeforeFanout } from './session-from-optimizer.ts';
 
 const maxJoinColumnsForRequiredProjection = 8;
 
@@ -329,6 +330,16 @@ function joinInOrder(
   statement: SelectFromStatement,
   maxStringLength: number,
 ): Relation {
+  const reordered = applyOuterDimensionBeforeFanout(
+    sources,
+    inputs,
+    parameters,
+    statement,
+    maxStringLength,
+  );
+  if (reordered) {
+    return reordered;
+  }
   const groups: Relation[] = [];
   let group = requireValue(inputs[0], 'Expected a join input');
   for (let index = 1; index < inputs.length; index++) {
@@ -424,11 +435,20 @@ function requiredJoinColumns(
       }
     }
   }
-  return new Set(
-    columns.filter((column) =>
-      references.some((reference) =>
-        findColumnIndex([column], reference) === 0,
-      ),
-    ),
-  );
+  const required = new Set<ScopeColumn>();
+  for (const reference of references) {
+    try {
+      const access = findColumnAccess(columns, reference);
+      const column = access && columns[access.index];
+      if (column) {
+        required.add(column);
+      }
+    } catch (error) {
+      if (error instanceof SqlError && error.sqlCode === 'AMBIGUOUS_COLUMN') {
+        return new Set(columns);
+      }
+      throw error;
+    }
+  }
+  return required;
 }

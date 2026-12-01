@@ -2,4 +2,4 @@
 export const maximumSqlNestingDepth = 256;
 
 /** Maximum number of wrappers or infix operators in one expression. */
-export const maximumSqlExpressionChainLength = maximumSqlNestingDepth;
+export const maximumSqlExpressionChainLength = 1_024;

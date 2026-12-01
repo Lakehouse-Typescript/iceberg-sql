@@ -7,7 +7,12 @@ import type {
 } from '../../expression/expression.ts';
 import type { ColumnBatch, ColumnVector } from '../../table-source/source.ts';
 import type { Expr, ExprCall } from '../../parser/ast.ts';
-import { decimal, decimalAtScale, rowKey } from '../../values/values.ts';
+import {
+  decimal,
+  decimalAtScale,
+  power10,
+  rowKey,
+} from '../../values/values.ts';
 import { finishDecimalAggregate } from '../../values/values-arithmetic.ts';
 import type { SqlRow, SqlValue } from '../../values/values.ts';
 import { decimalAggregateType } from '../../values/decimal-type.ts';
@@ -45,6 +50,8 @@ export type {
 interface Total extends Coefficient {
   count: boolean;
   sumType?: DecimalType;
+  sumLimit?: bigint;
+  sumNumberLimit?: number;
 }
 
 export interface ColumnAggregateInput {
@@ -111,6 +118,8 @@ function prepareTotals(
           scale: total.scale,
         },
       );
+      total.sumLimit = power10(total.sumType.precision);
+      total.sumNumberLimit = Number(total.sumLimit);
     }
     if (mean) {
       total.count = true;
@@ -149,13 +158,47 @@ function addAmount(
   total: Total,
 ) {
   if (total.sumType) {
-    const coefficient = BigInt(group.totals[index] ?? 0n) +
-      BigInt(smallAmount(group, index)) + BigInt(value);
-    decimalAtScale(
-      decimal(coefficient, total.scale),
-      total.sumType.precision,
-      total.sumType.scale,
-    );
+    const previous = smallAmount(group, index);
+    const bigPart = group.totals[index] ?? 0n;
+    if (typeof value === 'bigint' || bigPart !== 0n) {
+      const coefficient = bigPart + BigInt(previous) + BigInt(value);
+      const limit = requireValue(total.sumLimit, 'Missing decimal sum limit');
+      if (coefficient >= limit || coefficient <= -limit) {
+        decimalAtScale(
+          decimal(coefficient, total.scale),
+          total.sumType.precision,
+          total.sumType.scale,
+        );
+      }
+    } else if (typeof value === 'number') {
+      const next = previous + value;
+      if (!Number.isSafeInteger(next)) {
+        const coefficient = BigInt(previous) + BigInt(value);
+        const limit = requireValue(total.sumLimit, 'Missing decimal sum limit');
+        if (coefficient >= limit || coefficient <= -limit) {
+          decimalAtScale(
+            decimal(coefficient, total.scale),
+            total.sumType.precision,
+            total.sumType.scale,
+          );
+        }
+      } else {
+        const numberLimit = requireValue(
+          total.sumNumberLimit,
+          'Missing decimal sum limit',
+        );
+        if (
+          numberLimit <= Number.MAX_SAFE_INTEGER &&
+          (next >= numberLimit || next <= -numberLimit)
+        ) {
+          decimalAtScale(
+            decimal(BigInt(next), total.scale),
+            total.sumType.precision,
+            total.sumType.scale,
+          );
+        }
+      }
+    }
   }
   if (typeof value === 'bigint') {
     group.totals[index] = (group.totals[index] ?? 0n) + value;

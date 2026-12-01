@@ -2,7 +2,9 @@ import { workingMemory } from '../../runtime/working-memory.ts';
 import { maxBufferedSubqueryRows } from './subquery-policy.ts';
 import { memoryEstimateBytes } from '../../runtime/memory-estimates.ts';
 import {
-  cooperativeYield, cooperativeYieldInterval,
+  cooperativeYield,
+  cooperativeYieldInterval,
+  cooperativeYieldsEnabled,
 } from '../../runtime/cooperative.ts';
 import {
   columnAccess,
@@ -248,7 +250,8 @@ function boundSource(
           continue;
         }
         for await (const row of batch) {
-          if (signal && ++processed % cooperativeYieldInterval === 0) {
+          if (signal && ++processed % cooperativeYieldInterval === 0 &&
+            cooperativeYieldsEnabled(signal)) {
             await cooperativeYield(signal);
           } else {
             signal?.throwIfAborted();
@@ -312,7 +315,8 @@ function boundSource(
             yield row;
             continue;
           }
-          if (signal && ++processed % cooperativeYieldInterval === 0) {
+          if (signal && ++processed % cooperativeYieldInterval === 0 &&
+            cooperativeYieldsEnabled(signal)) {
             await cooperativeYield(signal);
           } else {
             signal?.throwIfAborted();

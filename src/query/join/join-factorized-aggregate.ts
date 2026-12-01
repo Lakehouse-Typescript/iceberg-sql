@@ -19,7 +19,9 @@ import type {
 import { workingMemory } from '../../runtime/working-memory.ts';
 import type { MemoryReservation } from '../../runtime/working-memory.ts';
 import {
-  cooperativeYield, cooperativeYieldInterval,
+  cooperativeYield,
+  cooperativeYieldInterval,
+  cooperativeYieldsEnabled,
 } from '../../runtime/cooperative.ts';
 
 interface FactorizedGroup {
@@ -239,7 +241,8 @@ async function summarizeJoinSide(
     )) {
       const row = new Array<SqlValue>(relation.columns.length).fill(null);
       for (let index = 0; index < rowCount; index++) {
-        if (signal && ++scanned % cooperativeYieldInterval === 0) {
+        if (signal && ++scanned % cooperativeYieldInterval === 0 &&
+          cooperativeYieldsEnabled(signal)) {
           await cooperativeYield(signal);
         } else {
           signal?.throwIfAborted();
@@ -256,7 +259,8 @@ async function summarizeJoinSide(
     }
   } else {
     for await (const row of relation.rows(signal)) {
-      if (signal && ++scanned % cooperativeYieldInterval === 0) {
+      if (signal && ++scanned % cooperativeYieldInterval === 0 &&
+        cooperativeYieldsEnabled(signal)) {
         await cooperativeYield(signal);
       } else {
         signal?.throwIfAborted();
@@ -373,7 +377,8 @@ export function factorizedAggregateRows(plan: JoinExecutionPlan) {
         for (const pair of matchingGroups(summaries.left, summaries.right)) {
           for (const row of expandedRows(layout, pair)) {
             yield row;
-            if (signal && ++emitted % cooperativeYieldInterval === 0) {
+            if (signal && ++emitted % cooperativeYieldInterval === 0 &&
+              cooperativeYieldsEnabled(signal)) {
               await cooperativeYield(signal);
             }
           }
@@ -445,7 +450,8 @@ export function factorizedAggregateGroups(plan: JoinExecutionPlan) {
         let visited = 0;
         for (const pair of matchingGroups(summaries.left, summaries.right)) {
           addResultPair(results, layout, pair, memory);
-          if (signal && ++visited % cooperativeYieldInterval === 0) {
+          if (signal && ++visited % cooperativeYieldInterval === 0 &&
+            cooperativeYieldsEnabled(signal)) {
             await cooperativeYield(signal);
           }
         }

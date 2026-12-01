@@ -26,7 +26,9 @@ import {
 } from '../runtime/profile.ts';
 import { valueBytes, workingMemory } from '../runtime/working-memory.ts';
 import {
-  cooperativeYield, cooperativeYieldInterval,
+  cooperativeYield,
+  cooperativeYieldInterval,
+  cooperativeYieldsEnabled,
 } from '../runtime/cooperative.ts';
 
 const setOperators = {
@@ -104,7 +106,8 @@ function setReader<Input>(
       let count = 0;
       for await (const batch of batches(right, signal)) {
         for await (const value of batch) {
-          if (signal && ++count % cooperativeYieldInterval === 0) {
+          if (signal && ++count % cooperativeYieldInterval === 0 &&
+            cooperativeYieldsEnabled(signal)) {
             await cooperativeYield(signal);
           } else {
             signal?.throwIfAborted();

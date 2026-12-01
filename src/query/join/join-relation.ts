@@ -1,5 +1,9 @@
 import type { Expr, Join, JoinType } from '../../parser/ast.ts';
-import { compilePredicate } from '../../expression/expression.ts';
+import {
+  compilePredicate,
+  expressionChildren,
+  findColumnIndex,
+} from '../../expression/expression.ts';
 import type { ScopeColumn } from '../../expression/expression.ts';
 import { comparisonCoercion } from '../../values/values.ts';
 import type { SqlRow } from '../../values/values.ts';
@@ -92,6 +96,28 @@ function joinConditions(
   };
 }
 
+function predicateInputSlots(
+  expressions: readonly Expr[],
+  columns: readonly ScopeColumn[],
+): number[] | undefined {
+  const slots = new Set<number>();
+  let complete = true;
+  function visit(expression: Expr): void {
+    if (expression.type === 'ref') {
+      const slot = findColumnIndex(columns, expression);
+      if (slot < 0) {
+        complete = false;
+      } else {
+        slots.add(slot);
+      }
+      return;
+    }
+    expressionChildren(expression).forEach(visit);
+  }
+  expressions.forEach(visit);
+  return complete ? [...slots] : undefined;
+}
+
 function projection(
   leftWidth: number,
   columns: readonly ScopeColumn[],
@@ -170,6 +196,11 @@ export function joinRelations(
     preserveLeft,
     preserveRight,
   );
+  const reusableRows = !named && (
+    !kept ||
+    (kept.some((slot) => slot < left.columns.length) &&
+      kept.some((slot) => slot >= left.columns.length))
+  );
   const canPropagate =
     (type === 'INNER JOIN' || type === 'CROSS JOIN') &&
     !named &&
@@ -189,6 +220,7 @@ export function joinRelations(
     rightKeys: keys.map(([, index]) => index),
     coercions,
     predicates,
+    predicateSlots: predicateInputSlots(residual, input),
     named,
     kept,
     project,
@@ -201,6 +233,7 @@ export function joinRelations(
   });
   return profiled({
     columns: named?.columns ?? visible,
+    reusableRows,
     estimatedRows: Math.max(
       estimateJoin(left, right, keys),
       preserveLeft ? leftSize : 0,

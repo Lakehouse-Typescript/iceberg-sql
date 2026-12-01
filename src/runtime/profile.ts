@@ -8,6 +8,7 @@ import type { SqlRow } from '../values/values.ts';
 import { requireValue } from '../shared/require-value.ts';
 import { inheritWorkingMemory } from './working-memory.ts';
 import { checkResultRows, inheritScanBudget } from './query-limits.ts';
+import { disableCooperativeYields } from './cooperative.ts';
 
 interface ScanProfile {
   bytesRead: bigint;
@@ -321,6 +322,9 @@ export async function analyzePlan(
   const profile = new Map<PlanStep, OperatorProfile>();
   const localSignal = new AbortController().signal;
   const scoped = signal ? AbortSignal.any([signal, localSignal]) : localSignal;
+  if (!signal) {
+    disableCooperativeYields(scoped);
+  }
   const memory = inheritWorkingMemory(scoped, signal);
   inheritScanBudget(scoped, signal);
   profiles.set(scoped, profile);

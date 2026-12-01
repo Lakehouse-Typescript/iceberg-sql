@@ -1,4 +1,7 @@
-import type { ColumnBatch } from '../../table-source/source.ts';
+import type {
+  ColumnBatch,
+  ColumnVector,
+} from '../../table-source/source.ts';
 import {
   isAsyncIterable,
 } from '../../query-plan/plan.ts';
@@ -6,12 +9,15 @@ import type {
   RowBatch,
 } from '../../query-plan/plan.ts';
 import {
-  cooperativeYield, cooperativeYieldInterval,
+  cooperativeYield,
+  cooperativeYieldInterval,
+  cooperativeYieldsEnabled,
 } from '../../runtime/cooperative.ts';
 import { requireValue } from '../../shared/require-value.ts';
 import {
   hashKey,
   type SqlRow,
+  type SqlValue,
 } from '../../values/values.ts';
 import { joinKey } from './join-keys.ts';
 import type {
@@ -22,6 +28,13 @@ import type {
   JoinMatch,
 } from './join-execution.ts';
 
+export type ColumnJoinMatch = (
+  vectors: readonly ColumnVector[],
+  row: number,
+  key: SqlValue,
+  entry: JoinEntry,
+) => SqlRow;
+
 export function matchesRows(
   plan: JoinExecutionPlan,
   inputs: JoinInputPlan,
@@ -30,7 +43,7 @@ export function matchesRows(
   match: JoinMatch,
   signal?: AbortSignal,
 ) {
-  const { probeKeys, keepProbe, combine, build } = inputs;
+  const { probe, probeKeys, keepProbe, combine, build } = inputs;
   const { project, keys, coercions } = plan;
   const nullBuild = build.columns.map(() => null);
   const lookup = keys.length
@@ -52,7 +65,7 @@ export function matchesRows(
         }
       }
     } else if (candidates) {
-      const output = match(row, candidates);
+      const output = match(row, candidates, probe.reusableRows);
       if (output) {
         matched = true;
         yield output;
@@ -77,7 +90,9 @@ export function matchesRows(
     if (Array.isArray(candidates)) {
       for (const entry of candidates) {
         if (signal && ++visited % cooperativeYieldInterval === 0) {
-          await cooperativeYield(signal);
+          if (cooperativeYieldsEnabled(signal)) {
+            await cooperativeYield(signal);
+          }
         }
         signal?.throwIfAborted();
         const output = match(row, entry);
@@ -88,10 +103,12 @@ export function matchesRows(
       }
     } else if (candidates) {
       if (signal && ++visited % cooperativeYieldInterval === 0) {
-        await cooperativeYield(signal);
+        if (cooperativeYieldsEnabled(signal)) {
+          await cooperativeYield(signal);
+        }
       }
       signal?.throwIfAborted();
-      const output = match(row, candidates);
+      const output = match(row, candidates, probe.reusableRows);
       if (output) {
         matched = true;
         yield output;
@@ -106,7 +123,9 @@ export function matchesRows(
   ): AsyncGenerator<SqlRow, void, unknown> {
     for await (const row of rows) {
       if (signal && ++visited % cooperativeYieldInterval === 0) {
-        await cooperativeYield(signal);
+        if (cooperativeYieldsEnabled(signal)) {
+          await cooperativeYield(signal);
+        }
       }
       signal?.throwIfAborted();
       yield* matchedRow(row);
@@ -126,10 +145,11 @@ export function matchColumns(
   index: BuildIndex,
   match: JoinMatch,
   signal?: AbortSignal,
+  columnMatch?: ColumnJoinMatch,
 ): RowBatch {
   return signal
-    ? asyncMatchColumns(slot, batch, index, match, signal)
-    : syncMatchColumns(slot, batch, index, match);
+    ? asyncMatchColumns(slot, batch, index, match, signal, columnMatch)
+    : syncMatchColumns(slot, batch, index, match, columnMatch);
 }
 
 function* syncMatchColumns(
@@ -137,6 +157,7 @@ function* syncMatchColumns(
   { rowCount, vectors }: ColumnBatch,
   index: BuildIndex,
   match: JoinMatch,
+  columnMatch?: ColumnJoinMatch,
 ): Generator<SqlRow, void, unknown> {
   const key = requireValue(vectors[slot], 'Missing join probe key vector');
   for (let row = 0; row < rowCount; row++) {
@@ -148,18 +169,29 @@ function* syncMatchColumns(
     if (!candidates) {
       continue;
     }
-    const probeRow = vectors.map((vector, position) =>
-      position === slot ? value : vector.get(row),
-    );
     if (Array.isArray(candidates)) {
       for (const entry of candidates) {
-        const output = match(probeRow, entry);
+        const output = columnMatch
+          ? columnMatch(vectors, row, value, entry)
+          : match(
+              vectors.map((vector, position) =>
+                position === slot ? value : vector.get(row),
+              ),
+              entry,
+            );
         if (output) {
           yield output;
         }
       }
     } else {
-      const output = match(probeRow, candidates);
+      const output = columnMatch
+        ? columnMatch(vectors, row, value, candidates)
+        : match(
+            vectors.map((vector, position) =>
+              position === slot ? value : vector.get(row),
+            ),
+            candidates,
+          );
       if (output) {
         yield output;
       }
@@ -173,11 +205,13 @@ async function* asyncMatchColumns(
   index: BuildIndex,
   match: JoinMatch,
   signal: AbortSignal,
+  columnMatch?: ColumnJoinMatch,
 ): AsyncGenerator<SqlRow, void, unknown> {
   const key = requireValue(vectors[slot], 'Missing join probe key vector');
   let visited = 0;
   for (let row = 0; row < rowCount; row++) {
-    if (++visited % cooperativeYieldInterval === 0) {
+    if (++visited % cooperativeYieldInterval === 0 &&
+      cooperativeYieldsEnabled(signal)) {
       await cooperativeYield(signal);
     }
     signal.throwIfAborted();
@@ -189,22 +223,34 @@ async function* asyncMatchColumns(
     if (!candidates) {
       continue;
     }
-    const probeRow = vectors.map((vector, position) =>
-      position === slot ? value : vector.get(row),
-    );
     if (Array.isArray(candidates)) {
       for (const entry of candidates) {
-        if (++visited % cooperativeYieldInterval === 0) {
+        if (++visited % cooperativeYieldInterval === 0 &&
+          cooperativeYieldsEnabled(signal)) {
           await cooperativeYield(signal);
         }
         signal.throwIfAborted();
-        const output = match(probeRow, entry);
+        const output = columnMatch
+          ? columnMatch(vectors, row, value, entry)
+          : match(
+              vectors.map((vector, position) =>
+                position === slot ? value : vector.get(row),
+              ),
+              entry,
+            );
         if (output) {
           yield output;
         }
       }
     } else {
-      const output = match(probeRow, candidates);
+      const output = columnMatch
+        ? columnMatch(vectors, row, value, candidates)
+        : match(
+            vectors.map((vector, position) =>
+              position === slot ? value : vector.get(row),
+            ),
+            candidates,
+          );
       if (output) {
         yield output;
       }

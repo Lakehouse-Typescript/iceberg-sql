@@ -118,6 +118,40 @@ test('pins REST reads to the metadata returned by a write', async () => {
   assert.deepEqual(countSnapshots, [10n, 8n]);
 });
 
+test('preserves exact predicates and local partition scans through REST wrapping', async () => {
+  const scanOptions: IcebergScanOptions[] = [];
+  const original: CatalogTable = {
+    ...table('items', 9n, [], []),
+    exactColumnPredicates: true,
+    async runLocalColumnPartitions<T>(
+      options: IcebergScanOptions,
+    ): Promise<readonly T[] | undefined> {
+      scanOptions.push(options);
+      return [];
+    },
+  };
+  const catalog: IcebergRestCatalog = {
+    listNamespaces: () => [],
+    listTables: () => [],
+    async loadTable() {
+      return original;
+    },
+  };
+  const wrapped = await icebergRestCatalog(catalog).loadTable(id);
+  assert.equal(wrapped.exactColumnPredicates, true);
+  assert.deepEqual(
+    await wrapped.runLocalColumnPartitions?.<bigint>(
+      { columns: ['id'], snapshotId: 5n },
+      new URL('file:///partition-program.js'), 'input',
+    ),
+    [],
+  );
+  assert.deepEqual(
+    scanOptions.map(({ columns, snapshotId }) => [columns, snapshotId]),
+    [[['id'], 5n]],
+  );
+});
+
 test('keeps published empty-table reads empty after a later write', async () => {
   const scanSnapshots: (number | bigint | undefined)[] = [];
   const countSnapshots: (number | bigint | undefined)[] = [];

@@ -357,6 +357,47 @@ test('explicit joins bind within each comma-separated FROM item', async () => {
   assert.match(plan, /"operator":"HashJoin","detail":"LEFT JOIN"/);
 });
 
+test('SELECT * preserves duplicate names from a derived relation', async () => {
+  const { columns, rows } = await new SqlSession().query(
+    'SELECT * FROM (SELECT l.id AS id, r.id AS id ' +
+      'FROM (VALUES (1)) l(id) JOIN (VALUES (2)) r(id) ON TRUE) d',
+  );
+  assert.deepEqual(columns.map(({ name }) => name), ['id', 'id']);
+  assert.deepEqual(rows, [[1, 2]]);
+  assert.deepEqual(
+    (
+      await new SqlSession().query(
+        'SELECT DISTINCT * FROM (SELECT l.id AS id, r.id AS id ' +
+          'FROM (VALUES (1)) l(id) JOIN (VALUES (2)) r(id) ON TRUE) d',
+      )
+    ).rows,
+    [[1, 2]],
+  );
+});
+
+test('projects nested join references from their root columns', async () => {
+  const columns: readonly Column[] = [
+    { name: 'id', type: 'integer' },
+    {
+      name: 'addr',
+      type: 'struct',
+      icebergFieldType: {
+        type: 'struct',
+        fields: [{ name: 'city', type: 'string' }],
+      },
+    },
+  ];
+  const db = new SqlSession().register(
+    'people',
+    memoryTable(columns, [[1, { kind: 'struct', fields: { city: 'Paris' } }]]),
+  );
+  const result = await db.query(
+    'SELECT o.addr.city FROM people o JOIN (VALUES (1)) i(id) ' +
+      'ON o.id = i.id',
+  );
+  assert.deepEqual(result.rows, [['Paris']]);
+});
+
 test('named joins expose shared keys first and keep each qualified key through outer joins', async () => {
   const db = new SqlSession();
   const source = `WITH a(l, id) AS (VALUES ('L1', 1), ('L2', 2), ('LN', NULL)),

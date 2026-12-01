@@ -12,11 +12,17 @@ import { requireValue } from '../../shared/require-value.ts';
 import { memoryEstimateBytes } from '../../runtime/memory-estimates.ts';
 import { maxCompactGroupKeyColumns } from './aggregate-policy.ts';
 import { hashKey, keyPart, rowKey } from '../../values/values.ts';
-import type { HashKey, SqlRow, SqlValue } from '../../values/values.ts';
+import type {
+  SqlRow,
+  SqlType,
+  SqlValue,
+} from '../../values/values.ts';
 import { workingMemory } from '../../runtime/working-memory.ts';
 import type { MemoryReservation } from '../../runtime/working-memory.ts';
 import {
-  cooperativeYield, cooperativeYieldInterval,
+  cooperativeYield,
+  cooperativeYieldInterval,
+  cooperativeYieldsEnabled,
 } from '../../runtime/cooperative.ts';
 
 export interface Group {
@@ -44,7 +50,7 @@ export interface GroupOperations {
 function reserveGroup(
   memory: MemoryReservation | undefined,
   group: Group,
-  key: HashKey,
+  key: SqlValue,
   keys?: SqlRow,
 ): void {
   if (!memory) {
@@ -141,7 +147,9 @@ export async function* executeGroupingSets(
     let count = 0;
     for await (const row of input) {
       if (signal && ++count % cooperativeYieldInterval === 0) {
-        await cooperativeYield(signal);
+        if (cooperativeYieldsEnabled(signal)) {
+          await cooperativeYield(signal);
+        }
       } else {
         signal?.throwIfAborted();
       }
@@ -182,11 +190,12 @@ export async function* executeRowAggregates(
   input: AsyncIterable<SqlRow, unknown, unknown>,
   signal?: AbortSignal,
   batches?: AsyncIterable<RowBatch, unknown, unknown>,
+  keyTypes?: readonly SqlType[],
 ): AsyncGenerator<SqlRow, void, unknown> {
-  const groups = new Map<HashKey, Group>();
+  const groups = new Map<SqlValue, Group>();
   const pairs =
     keys.length === maxCompactGroupKeyColumns
-      ? new Map<HashKey, Map<HashKey, Group>>()
+      ? new Map<SqlValue, Map<SqlValue, Group>>()
       : undefined;
   const pairedOrder: Group[] = [];
   const multiple =
@@ -206,19 +215,25 @@ export async function* executeRowAggregates(
       return;
     }
     let index = groups;
-    let key: HashKey;
+    let key: SqlValue;
     if (pairs) {
       const leading = requireValue(first, 'Missing first grouping key');
       const trailing = requireValue(second, 'Missing second grouping key');
-      const value = hashKey(leading(row));
+      const leadingValue = leading(row);
+      const value = keyTypes?.[0] === 'string'
+        ? leadingValue
+        : hashKey(leadingValue);
       const level = pairs.get(value);
       if (level) {
         index = level;
       } else {
         memory?.value(value, memoryEstimateBytes.aggregateValue);
-        pairs.set(value, (index = new Map<HashKey, Group>()));
+        pairs.set(value, (index = new Map<SqlValue, Group>()));
       }
-      key = hashKey(trailing(row));
+      const trailingValue = trailing(row);
+      key = keyTypes?.[1] === 'string'
+        ? trailingValue
+        : hashKey(trailingValue);
     } else if (multiple) {
       let repeated = previousGroup !== undefined;
       let slot = 0;
@@ -239,7 +254,7 @@ export async function* executeRowAggregates(
         return;
       }
       previousValue = value;
-      key = hashKey(value);
+      key = keyTypes?.[0] === 'string' ? value : hashKey(value);
     }
     let group = index.get(key);
     if (!group) {

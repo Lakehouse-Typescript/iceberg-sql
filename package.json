@@ -51,7 +51,7 @@
     "commerce:compare": "node benchmarks/commerce-workloads/compare.mjs"
   },
   "peerDependencies": {
-    "iceberg-typescript": "0.1.0"
+    "iceberg-typescript": ">=0.1.1 <1"
   },
   "peerDependenciesMeta": {
     "iceberg-typescript": {

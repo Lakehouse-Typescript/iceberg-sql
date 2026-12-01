@@ -335,14 +335,14 @@ test('covers the original spelling, Unicode characters and end of input', async 
   });
 });
 
-test('bounds flat expression chains at the parser nesting limit', async () => {
+test('accepts long flat expression chains within their separate limit', async () => {
   const db = new SqlSession();
-  const maxOperators = 256;
+  const maxOperators = 1_024;
   const acceptedOr = Array(maxOperators + 1).fill('TRUE').join(' OR ');
   const acceptedAdd = Array(maxOperators + 1).fill('1').join(' + ');
   assert.deepEqual(
     (await db.query(`SELECT ${acceptedOr}, ${acceptedAdd}`)).rows,
-    [[true, 257]],
+    [[true, 1_025]],
   );
 
   const rejectedOr = Array(maxOperators + 2).fill('TRUE').join(' OR ');
@@ -350,14 +350,13 @@ test('bounds flat expression chains at the parser nesting limit', async () => {
   for (const expression of [rejectedOr, rejectedAdd]) {
     await assert.rejects(db.query(`SELECT ${expression}`), {
       sqlCode: 'SYNTAX_ERROR',
-      message: /SQL expression exceeds 256 operators or wrappers/,
+      message: /SQL expression exceeds 1024 operators or wrappers/,
     });
   }
 
-  const inner = Array(129).fill('1').join(' + ');
-  const combinedDepth = `(${inner}) + ` + Array(129).fill('1').join(' + ');
-  await assert.rejects(db.query(`SELECT ${combinedDepth}`), {
+  const nested = '('.repeat(257) + '1' + ')'.repeat(257);
+  await assert.rejects(db.query(`SELECT ${nested}`), {
     sqlCode: 'SYNTAX_ERROR',
-    message: /SQL expression exceeds 256 operators or wrappers/,
+    message: /SQL nesting exceeds 256 levels/,
   });
 });

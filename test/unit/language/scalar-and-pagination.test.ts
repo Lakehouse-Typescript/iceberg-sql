@@ -154,6 +154,17 @@ test('casts lists, structs and maps to readable SQL strings', async () => {
   );
 });
 
+test('casts doubles and timestamps to Spark-compatible strings', async () => {
+  const result = await new SqlSession().query(
+    "SELECT CAST(1.0D AS STRING), CAST(-0.0D AS STRING), " +
+      "CAST(0.0001D AS STRING), CAST(10000000.0D AS STRING), " +
+      "CAST(TIMESTAMP '2024-02-29T12:34:56' AS STRING)",
+  );
+  assert.deepEqual(result.rows, [[
+    '1.0', '-0.0', '1.0E-4', '1.0E7', '2024-02-29 12:34:56',
+  ]]);
+});
+
 test('preserves common decimal precision and scale for LEAST and GREATEST', async () => {
   const sql = new SqlSession();
   const result = await sql.query(

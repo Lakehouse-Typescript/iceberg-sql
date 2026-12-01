@@ -12,7 +12,9 @@ import { requireValue } from '../../shared/require-value.ts';
 import { memoryEstimateBytes } from '../../runtime/memory-estimates.ts';
 import { workingMemory } from '../../runtime/working-memory.ts';
 import {
-  cooperativeYield, cooperativeYieldInterval,
+  cooperativeYield,
+  cooperativeYieldInterval,
+  cooperativeYieldsEnabled,
 } from '../../runtime/cooperative.ts';
 
 async function* filter(
@@ -22,7 +24,8 @@ async function* filter(
 ): AsyncGenerator<SqlRow, void, unknown> {
   let count = 0;
   for await (const row of input) {
-    if (signal && ++count % cooperativeYieldInterval === 0) {
+    if (signal && ++count % cooperativeYieldInterval === 0 &&
+      cooperativeYieldsEnabled(signal)) {
       await cooperativeYield(signal);
     }
     if (truth(predicate(row)) === true) {
@@ -122,7 +125,8 @@ export async function* filterColumnBatches(
     let selected: number[] | undefined;
     for (let index = 0; index < rowCount; index++) {
       if (
-        signal && ++count % cooperativeYieldInterval === 0
+        signal && ++count % cooperativeYieldInterval === 0 &&
+          cooperativeYieldsEnabled(signal)
       ) {
         await cooperativeYield(signal);
       } else {
@@ -157,7 +161,8 @@ export async function* distinctRows<T>(
   let count = 0;
   try {
     for await (const item of input) {
-      if (signal && ++count % cooperativeYieldInterval === 0) {
+      if (signal && ++count % cooperativeYieldInterval === 0 &&
+        cooperativeYieldsEnabled(signal)) {
         await cooperativeYield(signal);
       }
       const key = rowKey(row(item));

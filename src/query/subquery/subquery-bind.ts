@@ -32,7 +32,9 @@ import type {
   SqlValue,
 } from '../../values/values.ts';
 import {
-  cooperativeYield, cooperativeYieldInterval,
+  cooperativeYield,
+  cooperativeYieldInterval,
+  cooperativeYieldsEnabled,
 } from '../../runtime/cooperative.ts';
 import {
   maxRestrictedRelationRows,
@@ -199,7 +201,8 @@ async function bindExists(
     )) {
       const column = requireValue(vectors[0], 'Missing inner key vector');
       for (let index = 0; index < rowCount; index++) {
-        if (signal && ++count % cooperativeYieldInterval === 0) {
+        if (signal && ++count % cooperativeYieldInterval === 0 &&
+          cooperativeYieldsEnabled(signal)) {
           await cooperativeYield(signal);
         } else {
           signal?.throwIfAborted();

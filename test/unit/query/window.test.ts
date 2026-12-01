@@ -23,6 +23,22 @@ test('requires ordering for ranking windows and accepts aggregate filters', asyn
   assert.deepEqual(result.rows, [[1n], [1n]]);
 });
 
+test('first_value respects its ordered prefix frame with filters and nulls', async () => {
+  const sql = new SqlSession();
+  const result = await sql.query(
+    'SELECT id, first_value(v) IGNORE NULLS OVER (ORDER BY id), ' +
+      'first_value(v) FILTER (WHERE id >= 3) OVER (ORDER BY id) ' +
+      'FROM (VALUES (1, NULL), (2, NULL), (3, 7), (4, 9)) t(id, v) ' +
+      'ORDER BY id',
+  );
+  assert.deepEqual(result.rows, [
+    [1, null, null],
+    [2, null, null],
+    [3, 7, 7],
+    [4, 7, 7],
+  ]);
+});
+
 test('compares RANGE and ROWS frames across descending peers and NULLs', async () => {
   const db = new SqlSession().register(
     'scores',

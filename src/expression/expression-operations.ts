@@ -63,6 +63,9 @@ export function bindUnary<Input>(
         : undefined;
       return (row) => {
         const operand = value(row);
+        if (type === 'double' && typeof operand === 'number') {
+          return -operand;
+        }
         return isInterval(operand)
           ? interval(-operand.value, operand.type)
           : arithmetic('-', 0, operand, type, decimalType);

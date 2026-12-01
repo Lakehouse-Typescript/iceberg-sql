@@ -263,6 +263,28 @@ test('catalog handling preserves provider errors and cancellation reasons', asyn
     (error) => error === reason);
 });
 
+test('SHOW NAMESPACES IN an explicit catalog lists its root', async () => {
+  const parents: (readonly string[])[] = [];
+  const db = new SqlSession().attachCatalog(
+    'lake',
+    {
+      listNamespaces(parent) {
+        parents.push(parent);
+        return [['reporting']];
+      },
+      listTables: () => [],
+      async loadTable() {
+        throw new Error('Unexpected table lookup');
+      },
+    },
+    ['bound'],
+  );
+  assert.deepEqual((await db.query('SHOW NAMESPACES IN lake')).rows, [
+    ['reporting'],
+  ]);
+  assert.deepEqual(parents, [[]]);
+});
+
 test('projects, filters, and stops a parameterized streaming scan', async () => {
   const db = session();
   const sql = 'SELECT id FROM orders WHERE id > $1 LIMIT 2';
