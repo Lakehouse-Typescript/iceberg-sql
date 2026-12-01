@@ -22,6 +22,12 @@ export interface NamedJoinColumns {
 }
 
 function fullJoinKey(left: ScopeColumn, right: ScopeColumn): ScopeColumn {
+  let nullable: boolean | undefined;
+  if (left.nullable === false && right.nullable === false) {
+    nullable = false;
+  } else if (left.nullable === true || right.nullable === true) {
+    nullable = true;
+  }
   const type =
     comparisonCoercion([left.type, right.type]) ??
     mergeTypes(left.type, right.type);
@@ -29,6 +35,7 @@ function fullJoinKey(left: ScopeColumn, right: ScopeColumn): ScopeColumn {
     return {
       name: left.name,
       type,
+      ...(nullable !== undefined && { nullable }),
       icebergType:
         left.icebergType === 'float' && right.icebergType === 'float'
           ? 'float'
@@ -44,6 +51,7 @@ function fullJoinKey(left: ScopeColumn, right: ScopeColumn): ScopeColumn {
     return {
       name: left.name,
       type,
+      ...(nullable !== undefined && { nullable }),
       icebergType:
         `decimal(${maximumDecimalPrecision},` +
         `${Math.max(leftScale ?? 0, rightScale ?? 0)})`,
@@ -57,6 +65,7 @@ function fullJoinKey(left: ScopeColumn, right: ScopeColumn): ScopeColumn {
   return {
     name: left.name,
     type,
+    ...(nullable !== undefined && { nullable }),
     icebergType: storage.icebergType,
     icebergFieldType: storage.icebergFieldType,
   };
@@ -107,6 +116,19 @@ export function namedJoinColumns(
   const full = join.type === 'FULL JOIN';
   const fromRight = join.type === 'RIGHT JOIN';
   const sources = [...left, ...right];
+  const nullExtend = (slot: number, column: ScopeColumn): ScopeColumn => {
+    const rightSide = slot >= left.length;
+    const nullable = rightSide
+      ? join.type === 'LEFT JOIN' || join.type === 'FULL JOIN'
+      : join.type === 'RIGHT JOIN' || join.type === 'FULL JOIN';
+    return nullable
+      ? {
+          ...column,
+          nullable: true,
+          joinInputNullable: column.joinInputNullable ?? column.nullable,
+        }
+      : column;
+  };
   const slots = pairs.map(([a, b]): [number, number] => [a, left.length + b]);
   const keySlots = new Set(slots.flat());
   const retained = [
@@ -129,9 +151,10 @@ export function namedJoinColumns(
       ...keys,
       ...retained.map((slot) => {
         const column = joinColumn(sources, slot);
+        const output = nullExtend(slot, column);
         return keySlots.has(slot)
-          ? { ...column, qualifiedOnly: true }
-          : column;
+          ? { ...output, qualifiedOnly: true }
+          : output;
       }),
     ],
     project: (row) => [

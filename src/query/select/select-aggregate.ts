@@ -152,7 +152,9 @@ export function leftJoinCountSlots(
   }
   if (
     column === undefined ||
-    (outputs.includes('rows') && context.columns[column]?.nullable !== false)
+    (outputs.includes('rows') &&
+      (context.columns[column]?.joinInputNullable ??
+        context.columns[column]?.nullable) !== false)
   ) {
     return;
   }

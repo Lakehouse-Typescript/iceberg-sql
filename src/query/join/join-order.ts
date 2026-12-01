@@ -77,17 +77,17 @@ function bindJoinConditions(
     if (!bind(expression) || (sources & (sources - 1n)) === 0n) {
       continue;
     }
-    const [a, b] = columns;
+    const [leftColumn, rightColumn] = columns;
     const key: JoinKey | undefined =
       expression.type === 'binary' &&
       expression.op === '=' &&
       expression.left.type === 'ref' &&
       expression.right.type === 'ref' &&
-      a &&
-      b &&
-      a.column.type !== 'unknown' &&
-      b.column.type !== 'unknown'
-        ? [a, b]
+      leftColumn &&
+      rightColumn &&
+      leftColumn.column.type !== 'unknown' &&
+      rightColumn.column.type !== 'unknown'
+        ? [leftColumn, rightColumn]
         : undefined;
     bound.push({ expression, sources, columns, key });
   }
@@ -106,17 +106,19 @@ function estimateBoundJoin(
   const rightRows = rowsFor(right);
   let groups = 1;
   let hasKeys = false;
-  for (const [a, b] of keys) {
-    if (a.source & left.sources && b.source & right.sources) {
+  for (const [leftKey, rightKey] of keys) {
+    if (leftKey.source & left.sources && rightKey.source & right.sources) {
       groups = Math.max(
         groups,
-        joinKeyGroups(a.column, b.column, leftRows, rightRows),
+        joinKeyGroups(leftKey.column, rightKey.column, leftRows, rightRows),
       );
       hasKeys = true;
-    } else if (b.source & left.sources && a.source & right.sources) {
+    } else if (
+      rightKey.source & left.sources && leftKey.source & right.sources
+    ) {
       groups = Math.max(
         groups,
-        joinKeyGroups(b.column, a.column, leftRows, rightRows),
+        joinKeyGroups(rightKey.column, leftKey.column, leftRows, rightRows),
       );
       hasKeys = true;
     }
@@ -197,7 +199,9 @@ function greedyJoin(
   inputs: readonly InnerJoinInput[],
   keys: readonly JoinKey[],
 ): InnerJoinPlan {
-  const remaining = [...inputs].sort((a, b) => rowsFor(a) - rowsFor(b));
+  const remaining = [...inputs].sort(
+    (leftInput, rightInput) => rowsFor(leftInput) - rowsFor(rightInput),
+  );
   let result: InnerJoinPlan = requireValue(
     remaining.shift(),
     'Missing join input',

@@ -64,6 +64,55 @@ test('hash joins preserve exact integral keys across numeric types', async () =>
   assert.deepEqual(rows, [[7n], [9007199254740993n]]);
 });
 
+test('outer joins mark null-extended output columns nullable', async () => {
+  const left = memoryTable(
+    [{ name: 'id', type: 'integer', nullable: false }],
+    [[1], [2]],
+  );
+  const right = memoryTable(
+    [
+      { name: 'id', type: 'integer', nullable: false },
+      { name: 'label', type: 'string', nullable: false },
+    ],
+    [[1, 'ok'], [3, 'extra']],
+  );
+  const sql = new SqlSession()
+    .register('a', left)
+    .register('b', right);
+
+  const leftJoin = await sql.query(
+    'SELECT * FROM a LEFT JOIN b USING (id)',
+  );
+  assert.deepEqual(leftJoin.rows, [[1, 'ok'], [2, null]]);
+  assert.equal(
+    leftJoin.columns.find(({ name }) => name === 'label')?.nullable,
+    true,
+  );
+
+  const rightJoin = await sql.query(
+    'SELECT a.*, b.* FROM a RIGHT JOIN b USING (id)',
+  );
+  assert.equal(rightJoin.columns[0]?.nullable, true);
+  assert.equal(rightJoin.columns[1]?.nullable, false);
+  assert.equal(rightJoin.columns[2]?.nullable, false);
+
+  const fullJoin = await sql.query(
+    'SELECT a.*, b.* FROM a FULL JOIN b USING (id)',
+  );
+  assert.equal(fullJoin.columns[0]?.nullable, true);
+  assert.equal(fullJoin.columns[1]?.nullable, true);
+  assert.equal(fullJoin.columns[2]?.nullable, true);
+
+  const fullKey = await sql.query('SELECT * FROM a FULL JOIN b USING (id)');
+  assert.equal(fullKey.columns[0]?.nullable, false);
+  assert.deepEqual(fullKey.rows.toSorted((first, second) =>
+    String(first[0]).localeCompare(String(second[0]))), [
+    [1, 'ok'], [2, null], [3, 'extra'],
+  ]);
+  assert.equal(left.columns[0]?.nullable, false);
+  assert.equal(right.columns[1]?.nullable, false);
+});
+
 test('uses small subqueries as hash join build inputs without column stats', async () => {
   const columns: readonly Column[] = [{ name: 'id', type: 'integer' }];
   const rows = Array.from({ length: 256 }, (_, index) => [index + 1]);
@@ -282,6 +331,47 @@ test('evaluates correlated scalar and IN projections after filtering non-equalit
   );
 });
 
+test('preserves declared decimal precision in correlated expressions', async () => {
+  const sql = new SqlSession();
+  const ordinary = await sql.query(`
+    WITH
+      o(k, x) AS (SELECT 2, CAST(1 AS DECIMAL(5,2))),
+      i(k, x) AS (SELECT 1, CAST(3 AS DECIMAL(5,2)))
+    SELECT o.x / i.x AS q
+    FROM o CROSS JOIN i
+    WHERE i.k < o.k
+  `);
+  const correlated = await sql.query(`
+    WITH
+      o(k, x) AS (SELECT 2, CAST(1 AS DECIMAL(5,2))),
+      i(k, x) AS (SELECT 1, CAST(3 AS DECIMAL(5,2)))
+    SELECT (
+      SELECT o.x / i.x
+      FROM i
+      WHERE i.k < o.k
+    ) AS q
+    FROM o
+  `);
+  const exists = await sql.query(`
+    WITH
+      o(k, x) AS (SELECT 2, CAST(1 AS DECIMAL(5,2))),
+      i(k, x) AS (SELECT 1, CAST(3 AS DECIMAL(5,2)))
+    SELECT o.k
+    FROM o
+    WHERE EXISTS (
+      SELECT 1
+      FROM i
+      WHERE i.k < o.k AND o.x / i.x > 0.3333332
+    )
+  `);
+
+  assert.deepEqual(ordinary.rows, [[decimal('0.33333333')]]);
+  assert.deepEqual(correlated.rows, ordinary.rows);
+  assert.equal(ordinary.columns[0]?.icebergType, 'decimal(13,8)');
+  assert.equal(correlated.columns[0]?.icebergType, 'decimal(13,8)');
+  assert.deepEqual(exists.rows, [[2]]);
+});
+
 test('correlated scalar aggregates project the empty group only for absent keys', async () => {
   const { columns, rows } = await session().query(
     '\n' +
@@ -449,6 +539,24 @@ test('named joins expose shared keys first and keep each qualified key through o
       'BY a.id',
   );
   assert.deepEqual(inner.rows, [[2, 1n]]);
+});
+
+test('join reordering preserves original ON-clause name bindings', async () => {
+  const sql = new SqlSession();
+  const valid = await sql.query(`
+    SELECT a.i, b.k, c.i
+    FROM (VALUES (1)) a(i)
+    JOIN (VALUES (1)) b(k) ON i = b.k
+    LEFT JOIN (VALUES (1)) c(i) ON a.i = c.i
+  `);
+  assert.deepEqual(valid.rows, [[1, 1, 1]]);
+
+  await assert.rejects(sql.query(`
+    SELECT a.i, b.i, c.k
+    FROM (VALUES (1)) a(i)
+    JOIN (VALUES (2)) b(i) ON 1 = 1
+    LEFT JOIN (VALUES (1)) c(k) ON i = c.k
+  `), { sqlCode: 'AMBIGUOUS_COLUMN' });
 });
 
 test('named join keys bind against both schemas even for projections that omit them', async () => {
@@ -1099,6 +1207,51 @@ test('uses snapshot summary row estimates for the selected Iceberg version', asy
         .query('SELECT count(*) FROM items')
     ).rows,
     [[65n]],
+  );
+});
+
+test('uses the first snapshot-log entry when timestamps tie', () => {
+  const fields: readonly IcebergField[] = [
+    { id: 1, name: 'id', type: 'long' },
+  ];
+  const first = 1n;
+  const tied = 2n;
+  const later = 3n;
+  const table = {
+    metadata: {
+      'current-snapshot-id': later,
+      snapshots: [
+        { 'snapshot-id': first, summary: { 'total-records': '12' } },
+        { 'snapshot-id': tied, summary: { 'total-records': '70' } },
+        { 'snapshot-id': later, summary: { 'total-records': '90' } },
+      ],
+      'snapshot-log': [
+        { 'snapshot-id': first, 'timestamp-ms': 1000 },
+        { 'snapshot-id': tied, 'timestamp-ms': 1000 },
+        { 'snapshot-id': later, 'timestamp-ms': 2000 },
+      ],
+    } satisfies IcebergSnapshotMetadata,
+    scanColumns() {
+      assert.fail('Snapshot summary estimates require no scan');
+    },
+  };
+  const provider = icebergSource(table, fields);
+  assert(provider.atSnapshot);
+  assert.equal(
+    provider.atSnapshot({ asOf: new Date(1000) }).estimatedRows,
+    12,
+  );
+  assert.equal(
+    provider.atSnapshot({ asOf: new Date(1500) }).estimatedRows,
+    12,
+  );
+  assert.equal(
+    provider.atSnapshot({ asOf: new Date(2000) }).estimatedRows,
+    90,
+  );
+  assert.throws(
+    () => icebergSource(table, fields, { asOf: new Date(999) }),
+    { sqlCode: 'SNAPSHOT_NOT_FOUND' },
   );
 });
 

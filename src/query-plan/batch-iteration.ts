@@ -3,6 +3,22 @@ import {
   cooperativeYieldInterval,
   cooperativeYieldsEnabled,
 } from '../runtime/cooperative.ts';
+import type { ColumnVector } from '../table-source/source.ts';
+import type { SqlRow, SqlValue } from '../values/values.ts';
+import { requireValue } from '../shared/require-value.ts';
+
+export function materializeColumnRow(
+  vectors: readonly ColumnVector[],
+  index: number,
+): SqlRow {
+  const row = new Array<SqlValue>(vectors.length);
+  for (let column = 0; column < vectors.length; column++) {
+    row[column] = requireValue(
+      vectors[column], 'Missing column vector',
+    ).get(index);
+  }
+  return row;
+}
 
 type Batch<Input> =
   | Iterable<Input, unknown, unknown>

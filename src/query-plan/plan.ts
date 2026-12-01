@@ -5,7 +5,7 @@ import type {
   TableProvider,
 } from '../table-source/source.ts';
 import type { ScopeColumn } from '../expression/expression.ts';
-import type { SqlRow, SqlValue } from '../values/values.ts';
+import type { SqlRow } from '../values/values.ts';
 import { explainPredicate } from '../table-source/scan-predicate.ts';
 import type { ScanPredicate } from '../table-source/scan-predicate.ts';
 import {
@@ -19,7 +19,11 @@ import { estimateScanFilterRows } from './filter-estimate.ts';
 import { requireValue } from '../shared/require-value.ts';
 import { workingMemory } from '../runtime/working-memory.ts';
 import { recordScannedRows } from '../runtime/query-limits.ts';
-import { batchValues, visitBatch } from './batch-iteration.ts';
+import {
+  batchValues,
+  materializeColumnRow,
+  visitBatch,
+} from './batch-iteration.ts';
 import {
   cooperativeYield,
   cooperativeYieldInterval,
@@ -286,11 +290,7 @@ export async function* materializeColumnBatches(
       const rows: SqlRow[] = [];
       for (let index = chunkStart; index < chunkEnd; index++) {
         signal?.throwIfAborted();
-        const row = new Array<SqlValue>(vectors.length);
-        for (const [column, vector] of vectors.entries()) {
-          row[column] = vector.get(index);
-        }
-        rows.push(row);
+        rows.push(materializeColumnRow(vectors, index));
       }
       yield rows;
       chunkStart = chunkEnd;

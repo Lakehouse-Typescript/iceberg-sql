@@ -303,8 +303,11 @@ async function bindCandidates(
   const matches =
     comparison === undefined
       ? equal
-      : (a: SqlValue, b: SqlValue) =>
-          equal(promoteValue(a, comparison), promoteValue(b, comparison));
+      : (leftValue: SqlValue, rightValue: SqlValue) =>
+          equal(
+            promoteValue(leftValue, comparison),
+            promoteValue(rightValue, comparison),
+          );
   const membership = isMembership(kind);
   const negate = kind === 'NOT IN';
   return (row, operand) => {

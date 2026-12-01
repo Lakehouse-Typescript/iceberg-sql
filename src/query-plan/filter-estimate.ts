@@ -107,6 +107,9 @@ export function estimateScanFilterRows(
     return rows;
   }
   function point(predicate: ScanPredicate): PointDomain | undefined {
+    if (predicate.op === 'runtime') {
+      return;
+    }
     if ('predicates' in predicate) {
       const [first, ...rest] = predicate.predicates;
       let domain = first && point(first);

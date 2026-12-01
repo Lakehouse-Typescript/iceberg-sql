@@ -119,6 +119,7 @@ function predicateInputSlots(
 }
 
 function projection(
+  type: JoinType,
   leftWidth: number,
   columns: readonly ScopeColumn[],
   named: NamedJoinColumns | undefined,
@@ -137,12 +138,25 @@ function projection(
       .map((slot) => slot - leftWidth) ?? [];
   const visible =
     kept?.map((position) => joinColumn(columns, position)) ?? columns;
+  const nullable = visible.map((column, index) => {
+    const position = kept?.[index] ?? index;
+    const nullExtended = position < leftWidth
+      ? type === 'RIGHT JOIN' || type === 'FULL JOIN'
+      : type === 'LEFT JOIN' || type === 'FULL JOIN';
+    return nullExtended
+      ? {
+          ...column,
+          nullable: true,
+          joinInputNullable: column.joinInputNullable ?? column.nullable,
+        }
+      : column;
+  });
   const project =
     named?.project ??
     (kept
       ? (row: SqlRow) => kept.map((position) => joinValue(row, position))
       : (row: SqlRow) => row);
-  return { kept, leftSlots, rightSlots, visible, project };
+  return { kept, leftSlots, rightSlots, visible: nullable, project };
 }
 
 function preferRightBuild(
@@ -181,6 +195,7 @@ export function joinRelations(
     maxStringLength,
   );
   const { kept, leftSlots, rightSlots, visible, project } = projection(
+    type,
     left.columns.length,
     input,
     named,

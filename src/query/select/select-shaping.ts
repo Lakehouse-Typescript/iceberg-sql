@@ -34,7 +34,7 @@ export function expandColumns(
     }
     const qualifier = expr.table?.name;
     const matching = columns.filter((column) =>
-      matchesQualifier(column, expr.table),
+      !column.hidden && matchesQualifier(column, expr.table),
     );
     if (!matching.length) {
       throw new SqlError(
@@ -43,7 +43,7 @@ export function expandColumns(
       );
     }
     return columns.flatMap((column, sourceSlot) => {
-      if (!matchesQualifier(column, expr.table)) {
+      if (column.hidden || !matchesQualifier(column, expr.table)) {
         return [];
       }
       const reference: ExprRef = {

@@ -59,14 +59,20 @@ export function recursiveTerms(
   return { anchor: surround(query.left), step };
 }
 
-function sameFieldType(a: IcebergFieldType, b: IcebergFieldType): boolean {
-  const left = icebergNestedType(a);
-  const right = icebergNestedType(b);
-  if (left?.type === 'struct' && right?.type === 'struct') {
+function sameFieldType(
+  leftType: IcebergFieldType,
+  rightType: IcebergFieldType,
+): boolean {
+  const leftNestedType = icebergNestedType(leftType);
+  const rightNestedType = icebergNestedType(rightType);
+  if (
+    leftNestedType?.type === 'struct' &&
+    rightNestedType?.type === 'struct'
+  ) {
     return (
-      left.fields.length === right.fields.length &&
-      left.fields.every((field, index) => {
-        const other = right.fields[index];
+      leftNestedType.fields.length === rightNestedType.fields.length &&
+      leftNestedType.fields.every((field, index) => {
+        const other = rightNestedType.fields[index];
         return (
           other !== undefined &&
           field.name === other.name &&
@@ -75,20 +81,26 @@ function sameFieldType(a: IcebergFieldType, b: IcebergFieldType): boolean {
       })
     );
   }
-  if (left?.type === 'list' && right?.type === 'list') {
-    return sameFieldType(left.element, right.element);
+  if (
+    leftNestedType?.type === 'list' &&
+    rightNestedType?.type === 'list'
+  ) {
+    return sameFieldType(leftNestedType.element, rightNestedType.element);
   }
-  if (left?.type === 'map' && right?.type === 'map') {
+  if (
+    leftNestedType?.type === 'map' &&
+    rightNestedType?.type === 'map'
+  ) {
     return (
-      sameFieldType(left.key, right.key) &&
-      sameFieldType(left.value, right.value)
+      sameFieldType(leftNestedType.key, rightNestedType.key) &&
+      sameFieldType(leftNestedType.value, rightNestedType.value)
     );
   }
   return (
-    !left &&
-    !right &&
-    (typeof a === 'string' ? a : a.type) ===
-      (typeof b === 'string' ? b : b.type)
+    !leftNestedType &&
+    !rightNestedType &&
+    (typeof leftType === 'string' ? leftType : leftType.type) ===
+      (typeof rightType === 'string' ? rightType : rightType.type)
   );
 }
 

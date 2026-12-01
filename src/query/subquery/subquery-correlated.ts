@@ -15,6 +15,7 @@ import type {
 import { requireValue } from '../../shared/require-value.ts';
 import type { Relation } from '../../query-plan/plan.ts';
 import type { Expr, SelectFromStatement } from '../../parser/ast.ts';
+import type { IcebergFieldType } from '../../table-source/source.ts';
 import { bindCorrelated } from './subquery-bind.ts';
 import type {
   CorrelatedExecution,
@@ -113,6 +114,7 @@ function residualScope(
   const scope: ScopeColumn[] = [];
   const computed = new Map<Expr, Evaluate>();
   const referenceTypes = new Map<Expr, SqlType>();
+  const referenceFieldTypes = new Map<Expr, IcebergFieldType>();
   const projectedRefs: Expr[] = [];
   const outerExpressions = matches.map(({ outer }) => outer);
   for (const expression of [...residual, ...(deferred ? [deferred] : [])]) {
@@ -130,10 +132,19 @@ function residualScope(
           requireValue(row[index], 'Missing correlated column'),
         );
         referenceTypes.set(reference, column.type);
+        const fieldType = column.icebergFieldType ?? column.icebergType;
+        if (fieldType !== undefined) {
+          referenceFieldTypes.set(reference, fieldType);
+        }
       } else {
         const access = columnAccess(outer, reference);
         computed.set(reference, readColumn(access));
         referenceTypes.set(reference, access.column.type);
+        const fieldType =
+          access.column.icebergFieldType ?? access.column.icebergType;
+        if (fieldType !== undefined) {
+          referenceFieldTypes.set(reference, fieldType);
+        }
         outerExpressions.push(reference);
       }
     }
@@ -143,6 +154,7 @@ function residualScope(
     parameters,
     computed,
     referenceTypes,
+    referenceFieldTypes,
   };
   return { context, projectedRefs, outerExpressions };
 }

@@ -29,6 +29,7 @@ interface DirectProjectionPlan {
   readonly estimatedRows?: number | undefined;
   readonly residual: readonly Expr[];
   readonly parameters: SqlRow;
+  readonly maxStringLength: number;
   readonly filterPlan?: { readonly detail?: string | undefined } | undefined;
   readonly limit: number;
   readonly offset: number;
@@ -42,6 +43,7 @@ export function lowerDirectProjection(
     estimatedRows,
     residual,
     parameters,
+    maxStringLength,
     filterPlan,
     limit,
     offset,
@@ -54,7 +56,11 @@ export function lowerDirectProjection(
     predicate = undefined;
   }
   predicate ??= bindWhere(residual, (term) =>
-    compileExpression(term, { columns: source.columns, parameters }),
+    compileExpression(term, {
+      columns: source.columns,
+      parameters,
+      maxStringLength,
+    }),
   );
   const filterStep = filterPlan && {
     operator: 'Filter',
@@ -106,6 +112,7 @@ export function lowerDirectProjection(
           estimatedRows,
           residual,
           parameters,
+          maxStringLength,
           filterPlan,
           limit,
           offset,

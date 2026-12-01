@@ -315,30 +315,37 @@ function columnMatcher(
     { length: leftWidth + plan.right.columns.length },
     (_value, index) => index,
   );
-  const projection = retained.map((slot) => {
+  const keySlots: number[] = [];
+  const probeSlots: { index: number; vectorSlot: number }[] = [];
+  const buildSlots: { index: number; slot: number }[] = [];
+  for (let index = 0; index < retained.length; index++) {
+    const slot = requireValue(retained[index], 'Missing projected join slot');
     const probeSlot = slot - probeOffset;
-    return probeSlot >= 0 && probeSlot < probe.columns.length
-      ? { probeSlot }
-      : { buildSlot: buildRight ? slot - leftWidth : slot };
-  });
-  return (vectors, row, key, entry) => {
-    const result = new Array<SqlValue>(projection.length);
-    for (let index = 0; index < projection.length; index++) {
-      const source = requireValue(projection[index], 'Missing join projection');
-      if (source.probeSlot !== undefined) {
-        if (source.probeSlot === probeKey) {
-          result[index] = key;
-        } else {
-          result[index] = requireValue(
-            vectors[source.probeSlot],
-            'Missing projected join vector',
-          ).get(row);
-        }
+    if (probeSlot >= 0 && probeSlot < probe.columns.length) {
+      if (probeSlot === probeKey) {
+        keySlots.push(index);
       } else {
-        result[index] = entry.row[
-          requireValue(source.buildSlot, 'Missing build join slot')
-        ] ?? null;
+        probeSlots.push({ index, vectorSlot: probeSlot });
       }
+    } else {
+      buildSlots.push({
+        index,
+        slot: buildRight ? slot - leftWidth : slot,
+      });
+    }
+  }
+  return (vectors, row, key, entry) => {
+    const result = new Array<SqlValue>(retained.length);
+    for (const index of keySlots) {
+      result[index] = key;
+    }
+    for (const { index, vectorSlot } of probeSlots) {
+      result[index] = requireValue(
+        vectors[vectorSlot], 'Missing projected join vector',
+      ).get(row);
+    }
+    for (const { index, slot } of buildSlots) {
+      result[index] = entry.row[slot] ?? null;
     }
     return result;
   };

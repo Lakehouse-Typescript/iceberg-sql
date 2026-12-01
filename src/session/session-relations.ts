@@ -239,16 +239,16 @@ export function reuse(relation: Relation, retainRankLimit = false): Relation {
 
 export async function* abortableRows(
   source: AsyncIterable<SqlRow, unknown, unknown>,
-  signal: AbortSignal,
+  signal: AbortSignal | undefined,
   maxResultRows?: number,
 ): AsyncGenerator<SqlRow, void, unknown> {
-  signal.throwIfAborted();
+  signal?.throwIfAborted();
   let emitted = 0;
   for await (const row of source) {
-    signal.throwIfAborted();
+    signal?.throwIfAborted();
     emitted++;
     if (
-      emitted % cooperativeYieldInterval === 0 &&
+      signal && emitted % cooperativeYieldInterval === 0 &&
       cooperativeYieldsEnabled(signal)
     ) {
       await cooperativeYield(signal);
@@ -258,7 +258,7 @@ export async function* abortableRows(
     }
     yield row;
   }
-  signal.throwIfAborted();
+  signal?.throwIfAborted();
 }
 
 export function valuesRelation(

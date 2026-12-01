@@ -206,6 +206,17 @@ export async function* executeRowAggregates(
   const ungrouped = !keys.length ? empty() : undefined;
   const memory = workingMemory(signal)?.reserve('Aggregate');
   const [first, second] = keys;
+  const pairKeys = pairs && {
+    index: pairs,
+    leading: requireValue(first, 'Missing first grouping key'),
+    trailing: requireValue(second, 'Missing second grouping key'),
+    leadingString: keyTypes?.[0] === 'string',
+    trailingString: keyTypes?.[1] === 'string',
+  };
+  const singleKey = single
+    ? requireValue(first, 'Missing grouping key')
+    : undefined;
+  const singleString = keyTypes?.[0] === 'string';
   let previousValue: SqlValue;
   let previousGroup: Group | undefined;
   const add = (row: SqlRow) => {
@@ -216,22 +227,20 @@ export async function* executeRowAggregates(
     }
     let index = groups;
     let key: SqlValue;
-    if (pairs) {
-      const leading = requireValue(first, 'Missing first grouping key');
-      const trailing = requireValue(second, 'Missing second grouping key');
-      const leadingValue = leading(row);
-      const value = keyTypes?.[0] === 'string'
+    if (pairKeys) {
+      const leadingValue = pairKeys.leading(row);
+      const value = pairKeys.leadingString
         ? leadingValue
         : hashKey(leadingValue);
-      const level = pairs.get(value);
+      const level = pairKeys.index.get(value);
       if (level) {
         index = level;
       } else {
         memory?.value(value, memoryEstimateBytes.aggregateValue);
-        pairs.set(value, (index = new Map<SqlValue, Group>()));
+        pairKeys.index.set(value, (index = new Map<SqlValue, Group>()));
       }
-      const trailingValue = trailing(row);
-      key = keyTypes?.[1] === 'string'
+      const trailingValue = pairKeys.trailing(row);
+      key = pairKeys.trailingString
         ? trailingValue
         : hashKey(trailingValue);
     } else if (multiple) {
@@ -248,20 +257,21 @@ export async function* executeRowAggregates(
       }
       key = rowKey(multiple);
     } else {
-      const value = requireValue(first, 'Missing grouping key')(row);
+      const evaluate = requireValue(singleKey, 'Missing grouping key');
+      const value = evaluate(row);
       if (previousGroup && previousValue === value) {
         accumulate(previousGroup, row, memory);
         return;
       }
       previousValue = value;
-      key = keyTypes?.[0] === 'string' ? value : hashKey(value);
+      key = singleString ? value : hashKey(value);
     }
     let group = index.get(key);
     if (!group) {
       group = initial(row);
       reserveGroup(memory, group, key);
       index.set(key, group);
-      if (pairs) {
+      if (pairKeys) {
         pairedOrder.push(group);
       }
     }
@@ -276,7 +286,7 @@ export async function* executeRowAggregates(
       groups.set('', ungrouped);
     }
     await forEachRow(() => input, batches, add, signal);
-    for (const group of pairs ? pairedOrder : groups.values()) {
+    for (const group of pairKeys ? pairedOrder : groups.values()) {
       signal?.throwIfAborted();
       yield result(group);
     }

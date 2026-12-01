@@ -160,6 +160,7 @@ export function selectRelation(
         estimatedRows,
         residual,
         parameters,
+        maxStringLength,
         limit,
         offset,
         filterPlan: statement.where
