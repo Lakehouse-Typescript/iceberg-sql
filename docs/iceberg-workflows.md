@@ -1,9 +1,9 @@
 # Iceberg workflows
 
 Use these examples to read and write Iceberg tables with SQL. A SQL session
-runs the query. A table provider connects the session to the table data. The
-examples create temporary tables and check results against Iceberg snapshots,
-Parquet files, and table metadata.
+runs each query. A table provider connects SQL to a table's data. A snapshot
+is a saved table version. The examples create temporary tables and check their
+results against snapshots, Parquet files, and metadata.
 
 On this page
 
@@ -17,8 +17,8 @@ On this page
 
 ## Run the workflows
 
-From a source checkout, use Node.js 22.15.0 or later. Install
-`iceberg-typescript@0.1.0` from npm in a separate directory for these examples.
+Use Node.js 22.15.0 or later. From a local copy of the repository, install
+`iceberg-typescript@0.1.0` in a separate folder before running these examples.
 
 ```sh
 npm ci

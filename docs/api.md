@@ -1,7 +1,7 @@
 # API
 
 Use the [quickstart](../README.md#quickstart) to run your first query. This
-guide explains queries, session settings, and Iceberg tables.
+guide shows how to run queries, connect tables, set limits, and handle errors.
 
 On this page
 
@@ -26,14 +26,29 @@ catalog.
 Each row is an array. Its values follow the order of the output columns.
 `COUNT(*)` returns a JavaScript `bigint` value.
 
-Read methods accept `ReadOptions`, which contains `parameters` and `signal`.
-`execute()` accepts `ExecuteOptions` with the same fields and an `update`
+`explain()` accepts `ReadOptions`, which contains `parameters` and `signal`.
+`query()`, `stream()`, and `explainAnalyze()` accept
+`QueryExecutionOptions`, which adds a per-call `maxResultRows` ceiling.
+`execute()` accepts `ExecuteOptions` with the same read fields and an `update`
 setting for write behavior.
 
 Pass a `parameters` array with the query. The first value fills `$1`, the
 second fills `$2`, and so on. Use `decimal('19.95')`, `date('2026-01-01')`,
 `timestamp('2026-01-01T00:00:00.123456789Z')`, and
 `interval('7', 'interval day')` to create values with these SQL types.
+
+Use SQL `LIMIT` and `OFFSET` to select a page. Pass `maxResultRows` to cap one
+call and receive `SqlLimitError` if the result grows beyond that ceiling.
+
+```ts
+const page = await session.query(
+  'SELECT id FROM events ORDER BY id LIMIT $1 OFFSET $2',
+  { parameters: [100, 200] },
+);
+const bounded = await session.query('SELECT id FROM events', {
+  maxResultRows: 500,
+});
+```
 
 Pass an `AbortSignal` to stop catalog reads, table scans, or other work before
 a write is published. If publishing has started, the session waits for the
@@ -42,7 +57,8 @@ unknown.
 
 ## Register a custom table provider
 
-Implement `TableProvider` to let SQL read data from your own source.
+A table provider is the code that lets SQL read a table from a source you
+choose. Implement `TableProvider` to connect your source.
 
 1. Put the column names and types in `columns`.
 2. Add a `scan(request)` method. Return one batch at a time. For each batch,
@@ -74,19 +90,25 @@ const session = new SqlSession({
 });
 ```
 
-`maxResultRows` sets the largest result that `query()` collects. Restricted
-sessions apply it to streams and analyzed queries too. Use `stream()` to read
-rows gradually, or add SQL `LIMIT` to choose the number of rows. A full-access
-session collects every result row by default.
+`limits.maxResultRows` sets the largest result that `query()` collects.
+Restricted sessions apply the session setting to streams and analyzed queries
+too. Pass `maxResultRows` to `query()`, `stream()`, or `explainAnalyze()` to set
+a ceiling for one call. The effective ceiling is the smaller of the per-call
+setting and any session setting that applies to that method. A result above
+the ceiling raises `SqlLimitError`. SQL `LIMIT` selects the rows returned by a
+query; `maxResultRows` sets a safety ceiling. A full-access session collects
+every result row by default.
 
 Each recursive CTE's limits include its first query, called the anchor. See
 [recursive CTE compatibility](compatibility.md#sql-behavior).
 
 `maxSqlLength` limits the statement length in UTF-16 code units.
 `maxSqlTokens` counts SQL tokens after comments and spaces are removed.
-`maxStringLength` caps results from `repeat`, `lpad`, and `rpad` in UTF-16 code
-units. It defaults to 1,000,000 in full-access and restricted sessions.
-Expressions support up to 256 operators or wrappers along a path.
+`maxStringLength` caps SQL string values and string-expression results in
+UTF-16 code units. It defaults to 1,000,000 in full-access and restricted
+sessions.
+SQL parsing supports up to 256 levels of nesting. An expression chain supports
+up to 1,024 operators or wrappers.
 
 `maxScannedRows` counts every row that table providers deliver for a statement.
 It counts repeated scans and every row in each batch, even if a query later
@@ -185,7 +207,7 @@ values that fit the data and queries your application serves.
 | `maxScannedRows` | 1,000,000 provider-delivered rows |
 | `maxResultRows` | 10,000 output rows |
 | `maxWorkingMemoryBytes` | 64 MiB of estimated working memory |
-| `maxStringLength` | 1,000,000 UTF-16 code units per string function result |
+| `maxStringLength` | 1,000,000 UTF-16 code units per SQL string result |
 | `maxRecursionLevel` | 100 levels per recursive binding |
 | `maxRecursionRows` | 1,000,000 rows per recursive binding |
 
@@ -258,7 +280,8 @@ with `NULL` can match `WHEN NOT MATCHED BY SOURCE`.
 
 For draft v4 tables, pass `{ update: { columnFiles: true } }` in
 `ExecuteOptions` to store an `UPDATE` in a column file. Upgrade a writable
-table with this procedure call:
+table with this procedure call. The catalog in the procedure path scopes the
+`table` argument, which takes the form `namespace.table`:
 
 ```sql
 CALL lake.system.upgrade_table(

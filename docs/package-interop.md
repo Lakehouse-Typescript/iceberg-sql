@@ -1,12 +1,12 @@
 # Package interoperability
 
-Use Node.js 22.15.0 or later. Run these commands from your local copy of the
-repository. `npm run test:package` builds the package archive and installs it
-in a clean project with no dependencies. It checks the license, documentation
-links, public TypeScript types, and README quickstart. It also runs 20 SQL
-queries and compares the results with saved DuckDB 1.4.4 results. The full
-[benchmark suite](benchmarks.md) uses DuckDB 2.0. The installed package
-includes the Markdown guides in `docs/`.
+Use Node.js 22.15.0 or later. Run these commands from a local copy of the
+repository. `npm run test:package` builds the package file and installs it in
+an empty project. The check verifies the license, documentation links,
+TypeScript types, and README quickstart. It also runs 20 SQL queries and
+compares the results with saved results from DuckDB 1.4.4. The full
+[benchmark suite](benchmarks.md) uses DuckDB 2.0. The package includes the
+Markdown guides in `docs/`.
 
 ```sh
 npm ci

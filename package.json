@@ -2,6 +2,15 @@
   "name": "iceberg-sql",
   "version": "0.1.0",
   "description": "Embedded SQL engine for Iceberg tables and in-memory data",
+  "keywords": [
+    "apache-iceberg",
+    "iceberg",
+    "sql",
+    "query-engine",
+    "embedded-sql",
+    "data-lake",
+    "typescript"
+  ],
   "license": "Apache-2.0",
   "type": "module",
   "publishConfig": {

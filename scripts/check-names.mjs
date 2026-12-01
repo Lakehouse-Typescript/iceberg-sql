@@ -20,10 +20,6 @@ const unusedBinding = /^_(?:[a-z][a-zA-Z0-9]*)?$/u;
 const constructorBindings = new Set([
   'ArrayType', 'Buffer', 'HttpRequest', 'LocalTable', 'OffsetArray',
 ]);
-const nodeApiNames = new Map([
-  ['src/web/crypto.ts', new Set(['randomUUID'])],
-  ['src/web/node-api.ts', new Set(['fileURLToPath', 'pathToFileURL'])],
-]);
 const acronymCase = /[a-z0-9](?:ID|UUID|URL)(?:[A-Z]|$)|Io(?:[A-Z]|$)/u;
 
 function checkFileName(name) {
@@ -45,9 +41,6 @@ function checkName(source, name, patterns, style) {
     return;
   }
   const value = name.text.replace(/^#/u, '');
-  if (nodeApiNames.get(source.fileName)?.has(value)) {
-    return;
-  }
   if (
     patterns.some((pattern) => pattern.test(value)) &&
     (upperSnakeCase.test(value) || !acronymCase.test(value))

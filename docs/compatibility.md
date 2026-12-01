@@ -1,20 +1,28 @@
 # Compatibility
 
-Use this guide to check whether your SQL, runtime, and Iceberg catalog work
-together. `iceberg-sql` runs SQL queries. `iceberg-typescript` reads and writes
-Iceberg tables and connects to the catalog. A snapshot is the table state
-after a commit. A catalog lets SQL find tables by name.
+Use this guide to check which Iceberg setups have been tested, adapt a query
+from Spark or DuckDB, or look up how a SQL feature works. `iceberg-sql` runs
+SQL queries. `iceberg-typescript` reads and writes Iceberg tables and connects
+to catalogs. A snapshot is a saved table version after a change is
+committed. A catalog stores table names and points to their data.
 
-The Apache Iceberg table specification defines how data and metadata are
-stored. The REST Catalog specification defines catalog requests and commits.
+The Apache Iceberg specification describes how tables store data and
+metadata. The REST Catalog specification describes requests and commits between
+apps and catalogs.
 [Table specification](https://iceberg.apache.org/spec/)
 
 On this page
 
-- [Verified Iceberg setups](#verified-iceberg-combinations)
+- [Tested Iceberg setups](#verified-iceberg-combinations)
 - [Adapt queries from Spark or DuckDB](#adapt-queries-from-spark-and-duckdb)
-- [Check reference results](#verify-results-with-reference-engines)
+- [Compare results with Spark and
+  DuckDB](#verify-results-with-reference-engines)
 - [SQL behavior](#sql-behavior)
+  - [Query syntax and results](#query-syntax-and-results)
+  - [Functions and expressions](#functions-and-expressions)
+  - [Aggregates and subqueries](#aggregates-and-subqueries)
+  - [Iceberg reads and writes](#iceberg-reads-and-writes)
+  - [Iceberg types](#iceberg-types)
 - [Runtime support](#runtime-support)
 
 ## Verified Iceberg combinations
@@ -47,28 +55,28 @@ conflict and preserves the table history. See
 
 ## Adapt queries from Spark and DuckDB
 
-- **Names and quotes**. Use backticks around a quoted column or table name,
-  and single quotes around a string. This works with Spark and DuckDB 2.0.
-  Change double-quoted names to backticks when moving a query to Iceberg SQL;
-  double quotes mark strings in Iceberg SQL.
+- **Names and quotes.** Use backticks for column and table names. Use single
+  quotes for text. These rules work with Spark and DuckDB 2.0. In Iceberg SQL,
+  double quotes mark text, so change double-quoted names to backticks.
   [Spark quoting][spark-identifiers] · [DuckDB quoting][duck-identifiers]
-- **Aliases and integer division**. Put a query in a subquery or CTE when a
-  later expression needs to use its `SELECT` alias. Rewrite Spark's `DIV`
-  operator with a supported equivalent before using the query in Iceberg SQL.
-- **Read an older table state**. Use an explicit timestamp when moving a
-  Spark Iceberg query, for example `TIMESTAMP AS OF '2025-01-01T00:00:00Z'`.
-  Integer epoch values use seconds in Spark Iceberg and milliseconds in
-  Iceberg SQL. [Spark Iceberg time travel][spark-iceberg-time-travel]
-- **Nested values**. In Spark ANSI mode and Iceberg SQL, array indexes start
-  at `0`. An index outside the array raises an error. Iceberg SQL also checks
-  the full integer value for large `BIGINT` indexes. When moving a DuckDB or
-  older Iceberg SQL query, change the first index from `array_col[1]` to
-  `array_col[0]`. `UNNEST … WITH ORDINALITY` starts at `1`.
+- **Aliases and integer division.** To use a `SELECT` alias in a later
+  expression, put the query in a subquery or common table expression (CTE).
+  Replace Spark's `DIV` operator with a supported equivalent before running
+  the query in Iceberg SQL.
+- **Read an older table version.** Use a timestamp, for example
+  `TIMESTAMP AS OF '2025-01-01T00:00:00Z'`. Integer timestamps use seconds in
+  Spark Iceberg and milliseconds in Iceberg SQL.
+  [Spark Iceberg time travel][spark-iceberg-time-travel]
+- **Nested values.** In Spark ANSI mode and Iceberg SQL, array indexes start
+  at `0`. An index outside the array raises an error. For a large `BIGINT`
+  index, Iceberg SQL checks the full integer value. When moving a query from
+  DuckDB or an older Iceberg SQL version, change `array_col[1]` to
+  `array_col[0]`. `UNNEST … WITH ORDINALITY` starts counting at `1`.
   [Spark array bounds][spark-array-index] · [DuckDB list subscripts][duck-lists]
-- **Tolerant casts**. `TRY_CAST(value AS type)` uses the supported `CAST`
-  conversions. It returns a typed `NULL` when the value has the wrong format
-  or is outside the type's range. An unsupported cast or an error while
-  evaluating `value` still raises an error.
+- **Try a cast.** `TRY_CAST(value AS type)` uses the same conversions as
+  `CAST`. It returns a typed `NULL` when the value has the wrong format or is
+  outside the type's range. An unsupported conversion or an error while
+  evaluating the value still raises an error.
   [Spark ANSI functions][spark-ansi]
 - **Sort order for null values**. Iceberg SQL and Spark put nulls first in
   ascending (`ASC`) order and last in descending (`DESC`) order. DuckDB puts
@@ -119,6 +127,11 @@ conflict and preserves the table history. See
 
 ## SQL behavior
 
+The sections below group SQL syntax and results, expressions, advanced queries,
+and Iceberg table behavior.
+
+### Query syntax and results
+
 - **Spark ANSI SQL**
   The reference suite uses Apache Spark 4.1.3 with ANSI arithmetic and type
   assignment, case-insensitive lookup, and UTC. Use backticks for names and
@@ -156,6 +169,9 @@ conflict and preserves the table history. See
   a table inside a query. If you leave out column names, SQL uses `col1`,
   `col2`, and so on. When you name the columns in the bare `FROM VALUES` form,
   give one name for each column. [Spark inline tables][spark-inline]
+
+### Functions and expressions
+
 - **Scalar functions**
   Supported types use Spark behavior for `LOWER`, `UPPER`, `LENGTH`, `TRIM`,
   `CONCAT`, `ABS`, `ROUND`, `FLOOR`, `CEIL`, `POWER`, `IF`, `NVL`, `REPLACE`,
@@ -169,12 +185,16 @@ conflict and preserves the table history. See
   `REVERSE`. `CONCAT_WS` accepts values and lists. It skips null values after
   the separator. `REVERSE` also accepts lists.
 
+  Collection functions include `ARRAY_LENGTH(array, 1)` and `CARDINALITY` for
+  arrays and maps.
+
   Date functions include `DATE_ADD`, `DATEDIFF`, `DATE_TRUNC`, and
   `CURRENT_DATE`. `CURRENT_DATE` uses UTC and returns the same date for every
   row in one statement. For queries that depend on timestamps, use
   `TIMESTAMP_NTZ` or `TIMESTAMP_LTZ`. The plain `TIMESTAMP` type stores
   wall-clock values. Casting an ISO date string to a timestamp sets the time
-  to midnight. For `TIMESTAMP_LTZ`, that means midnight UTC.
+  to midnight. Timestamp literals with `Z` or an explicit UTC offset are
+  timezone-aware. For `TIMESTAMP_LTZ`, midnight means midnight UTC.
 - **Pattern matching**
   Use `LIKE` or `ILIKE` with `%` and `_` wildcards. A backslash marks a
   wildcard or another backslash as a literal character. Choose another
@@ -199,6 +219,9 @@ conflict and preserves the table history. See
   returns intervals with exact months or microseconds. Use date and timestamp
   results from SQL expressions when writing to Iceberg. A fixed interval value
   can help Iceberg skip date and timestamp files.
+
+### Aggregates and subqueries
+
 - **Aggregates**
   `COUNT` and `COUNT DISTINCT` accept multiple values as a tuple. Queries can
   use `COUNT_IF`, boolean and bitwise aggregates, collection functions,
@@ -226,6 +249,9 @@ conflict and preserves the table history. See
   from the outer query. Correlated scalar and membership aggregates use
   equality keys. With equality correlation, an aggregate subquery without
   `GROUP BY` can use `HAVING` to filter its result.
+
+### Iceberg reads and writes
+
 - **Iceberg join scans**
   A filter in `ON` or `WHERE` can help a table scan skip files when doing so
   keeps the same matched and unmatched rows. Equality filters can use a hash
@@ -269,6 +295,9 @@ conflict and preserves the table history. See
   Writable tables and catalog adapters support schema and partition changes,
   branch and tag creation, rollback, fast forward, file and manifest rewrites,
   and snapshot expiration.
+
+### Iceberg types
+
 - **Types**
   SQL supports Boolean, integer, long, float, double, string, date, decimal,
   timestamp, timestamp with time zone, struct, list, and map columns.

@@ -1,8 +1,8 @@
 # iceberg-sql
 
-Run SQL from TypeScript or JavaScript. You can query data in memory or read
-Apache Iceberg tables. An Iceberg snapshot is the state of a table after a
-commit. You can query the current snapshot or an older one.
+Run SQL from TypeScript or JavaScript. Query data held in your app, or read
+Apache Iceberg tables. A snapshot is a saved table version after a change is
+committed. Query the current version or an older one.
 
 ## Quickstart
 
@@ -14,8 +14,9 @@ https://www.npmjs.com/package/iceberg-sql
 npm install iceberg-sql
 ```
 
-Save the code below as `example.mjs`. The query passes `2` as the value for
-`$1`. It counts events with ID 2 or higher in each category.
+Save the code below as `example.mjs`. In the query, `$1` is a placeholder.
+The code gives it the value `2`, then counts events with ID 2 or higher in each
+category.
 
 ```js
 import { SqlSession, memoryTable } from 'iceberg-sql';
@@ -49,7 +50,8 @@ console.log(result.rows);
 ```
 
 Run `node example.mjs`. The output shows one event in each category. The `n`
-in `1n` marks the count as a JavaScript `bigint` value.
+in `1n` marks the value as a JavaScript `bigint`, which keeps large integers
+exact.
 
 ```text
 [ [ 'purchase', 1n ], [ 'view', 1n ] ]
@@ -57,7 +59,8 @@ in `1n` marks the count as a JavaScript `bigint` value.
 
 ## Connect an Iceberg table
 
-Install a compatible version of Iceberg TypeScript with Iceberg SQL.
+Install both packages. Check the [compatibility guide](docs/compatibility.md)
+for Iceberg versions and setups tested with these packages.
 
 ```sh
 npm install iceberg-typescript iceberg-sql
@@ -80,27 +83,28 @@ Run `node query-orders.mjs /warehouse/orders` with your table directory.
 See the [API guide][iceberg-api] to find tables by name through a catalog,
 query older snapshots, or write to a table.
 
-For browser queries through a REST catalog, use the `iceberg-typescript`
-browser storage adapter with `SqlSession`. In the
-[iceberg-typescript repository][typescript-repo], open
-`docs/configuration.md` and the "Query a browser table with SQL" section.
+To query a REST catalog from a browser, use the browser storage adapter from
+`iceberg-typescript` with `SqlSession`. See the
+[browser SQL guide][doc].
 
 ## Documentation
 
-- Run queries, stream results, and set session limits. [API guide](docs/api.md)
-- Adapt SQL queries and check supported runtimes and catalogs.
-  [Compatibility](docs/compatibility.md)
-- Run examples for analytics, snapshots, and writes.
-  [Iceberg workflows](docs/iceberg-workflows.md)
-- Verify installed packages and exchange tables with Java.
-  [Package interoperability](docs/package-interop.md)
+- Learn how to run queries, read results a row at a time, and set query limits.
+  See the [API guide](docs/api.md).
+- Check supported runtimes and catalogs, or adapt a query from Spark or DuckDB.
+  See [Compatibility](docs/compatibility.md).
+- Try examples for reports, older table versions, and writes. See
+  [Iceberg workflows](docs/iceberg-workflows.md).
+- Check the installed package and read the same tables with Java. See
+  [Package checks](docs/package-interop.md).
 
 ## Development
 
-In a local repository copy, run `npm ci` and `npm test`. Run `npm pack` to
-build a release archive. Run `npm run lint` and `npm run lint:types` for the
-checks used in CI. See the [benchmark guide](docs/benchmarks.md) for browser,
-retail operations, TPC-H, and TPC-DS workloads.
+In a local copy of the repository, run `npm ci` to install dependencies and
+`npm test` to run the tests. Run `npm pack` to make a package file. Run
+`npm run lint` and `npm run lint:types` to check the code and types. The
+[benchmark guide](docs/benchmarks.md) shows how to measure browser and SQL
+workloads, including TPC-H and TPC-DS.
 
 - `src/session/` runs statements and manages registered tables.
 - `src/query/` runs `SELECT`, joins, aggregates, window functions, and
@@ -121,4 +125,4 @@ retail operations, TPC-H, and TPC-DS workloads.
 [Apache License 2.0](LICENSE)
 
 [iceberg-api]: docs/api.md#work-with-iceberg
-[typescript-repo]: https://github.com/Lakehouse-Typescript/iceberg-typescript
+[doc]: https://github.com/Lakehouse-Typescript/iceberg-typescript/tree/main/docs
