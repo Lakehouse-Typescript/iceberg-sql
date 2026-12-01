@@ -125,6 +125,41 @@ test('maxStringLength applies in VALUES, UNNEST, and join predicates', async () 
   assert.equal(typeof value === 'string' ? value.length : undefined, 1_000_001);
 });
 
+test('maxStringLength applies in aggregate and pruned subquery predicates', async () => {
+  const table = memoryTable(
+    [
+      { name: 's', type: 'string' },
+      { name: 'n', type: 'integer' },
+      { name: 'id', type: 'integer' },
+    ],
+    [['ab', 4, 1]],
+  );
+  const full = new SqlSession({ limits: { maxStringLength: 3 } })
+    .register('t', table);
+  const restricted = new SqlSession({
+    access: 'restricted',
+    limits: { maxStringLength: 3 },
+  }).register('t', table);
+  const assertStringLimit = async (query: Promise<unknown>) => {
+    await assert.rejects(query, (error: unknown) => {
+      assert(error instanceof SqlLimitError);
+      assert.equal(error.limitName, 'maxStringLength');
+      return true;
+    });
+  };
+
+  await assertStringLimit(full.query(
+    'SELECT COUNT(*) FROM t WHERE LENGTH(REPEAT(s, n)) > 0',
+  ));
+  for (const query of [
+    'SELECT id FROM (SELECT * FROM t WHERE LENGTH(REPEAT(s, n)) > 0) q',
+    'WITH q AS (SELECT * FROM t WHERE LENGTH(REPEAT(s, n)) > 0) ' +
+      'SELECT id FROM q',
+  ]) {
+    await assertStringLimit(restricted.query(query));
+  }
+});
+
 test('casts lists, structs and maps to readable SQL strings', async () => {
   const rows: readonly SqlRow[] = [[
     { kind: 'list', elements: [1, null, 'x'] },

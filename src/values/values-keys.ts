@@ -62,11 +62,11 @@ export function keyPart(value: SqlValue): string {
       'struct' +
       JSON.stringify(
         Object.entries(value.fields)
-          .sort(([a], [b]) => {
-            if (a < b) {
+          .sort(([leftName], [rightName]) => {
+            if (leftName < rightName) {
               return -1;
             }
-            if (a === b) {
+            if (leftName === rightName) {
               return 0;
             }
             return 1;
@@ -139,18 +139,18 @@ export function hashKey(value: SqlValue): HashKey {
 }
 
 export function pairHashKey(left: SqlValue, right: SqlValue): HashKey {
-  const a = hashKey(left),
-    b = hashKey(right);
+  const leftKey = hashKey(left);
+  const rightKey = hashKey(right);
   const pairHashKeyRadix = 2 ** 26;
   if (
-    typeof a === 'number' &&
-    typeof b === 'number' &&
-    a >= -pairHashKeyRadix &&
-    a < pairHashKeyRadix &&
-    b >= -pairHashKeyRadix / 2 &&
-    b < pairHashKeyRadix / 2
+    typeof leftKey === 'number' &&
+    typeof rightKey === 'number' &&
+    leftKey >= -pairHashKeyRadix &&
+    leftKey < pairHashKeyRadix &&
+    rightKey >= -pairHashKeyRadix / 2 &&
+    rightKey < pairHashKeyRadix / 2
   ) {
-    return a * pairHashKeyRadix + b;
+    return leftKey * pairHashKeyRadix + rightKey;
   }
   return rowKey([left, right]);
 }

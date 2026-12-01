@@ -94,13 +94,15 @@ function compareDecimals(left: NonNull, right: NonNull): number {
   ) {
     return right === -Infinity ? 1 : -1;
   }
-  const l = asDecimal(left);
-  const r = asDecimal(right);
-  if (l.scale === r.scale) {
-    return ordered(l.coefficient, r.coefficient);
+  const leftDecimal = asDecimal(left);
+  const rightDecimal = asDecimal(right);
+  if (leftDecimal.scale === rightDecimal.scale) {
+    return ordered(leftDecimal.coefficient, rightDecimal.coefficient);
   }
-  const [a, b] = align(l, r);
-  return ordered(a, b);
+  const [leftCoefficient, rightCoefficient] = align(
+    leftDecimal, rightDecimal,
+  );
+  return ordered(leftCoefficient, rightCoefficient);
 }
 
 function temporalOrder(left: NonNull, right: NonNull): number | undefined {
@@ -200,12 +202,12 @@ export function compare(left: NonNull, right: NonNull): number {
 
 function compareRows(left: SqlRow, right: SqlRow): number {
   for (let index = 0; index < Math.min(left.length, right.length); index++) {
-    const a = left[index] ?? null;
-    const b = right[index] ?? null;
+    const leftValue = left[index] ?? null;
+    const rightValue = right[index] ?? null;
     const difference =
-      a === null || b === null
-        ? Number(b === null) - Number(a === null)
-        : compare(a, b);
+      leftValue === null || rightValue === null
+        ? Number(rightValue === null) - Number(leftValue === null)
+        : compare(leftValue, rightValue);
     if (difference) {
       return difference;
     }

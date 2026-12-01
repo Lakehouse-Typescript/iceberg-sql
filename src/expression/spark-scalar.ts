@@ -196,6 +196,7 @@ export function sparkScalar(
           day(requireValue(start, 'Missing start date')),
       );
     default:
-      return stringCall(name, args, maxStringLength) ?? regexCall(name, args);
+      return stringCall(name, args, maxStringLength) ??
+        regexCall(name, args, maxStringLength);
   }
 }

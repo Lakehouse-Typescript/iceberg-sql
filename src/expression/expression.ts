@@ -1,6 +1,10 @@
 import {
   getSqlErrorCode, invalidArgument, SqlError,
 } from '../shared/errors.ts';
+import {
+  checkStringLength,
+  defaultMaxStringLength,
+} from '../runtime/limits.ts';
 import type { Expr } from '../parser/ast.ts';
 import type { ColumnVector } from '../table-source/source.ts';
 import { signed64Bits } from '../values/constants.ts';
@@ -29,6 +33,7 @@ import type {
 } from './expression-context.ts';
 import { parameter } from './expression-context.ts';
 import { decimalLiteral, integralLiteral } from '../values/decimal-type.ts';
+import type { DecimalType } from '../values/decimal-type.ts';
 import { bindTryCast, cast } from './expression-cast.ts';
 import { bindBinary } from './expression-binary.ts';
 import {
@@ -39,6 +44,9 @@ import {
   bindSubstring,
   bindCall,
 } from './expression-operations.ts';
+
+const decimalInferenceCaches =
+  new WeakMap<ExpressionContext, WeakMap<Expr, DecimalType | null>>();
 
 export type { ScopeColumn, Evaluate } from './expression-columns.ts';
 export {
@@ -68,9 +76,19 @@ export function decimalExpressionType(
   expression: Expr,
   context: ExpressionContext,
 ) {
-  return inferDecimalType(expression, context, (constant) =>
+  let cache = decimalInferenceCaches.get(context);
+  if (!cache) {
+    cache = new WeakMap();
+    decimalInferenceCaches.set(context, cache);
+  }
+  if (cache.has(expression)) {
+    return cache.get(expression) ?? undefined;
+  }
+  const type = inferDecimalType(expression, context, (constant) =>
     compileExpression(constant, context)([]),
   );
+  cache.set(expression, type ?? null);
+  return type;
 }
 
 interface ExpressionBindings<Input> {
@@ -126,12 +144,44 @@ export function compilePredicate(
 
 export function compileColumnExpression(
   expression: Expr,
-  { columns, parameters }: Pick<ExpressionContext, 'columns' | 'parameters'>,
+  {
+    columns,
+    parameters,
+    maxStringLength,
+  }: Pick<ExpressionContext, 'columns' | 'parameters' | 'maxStringLength'>,
 ): Evaluate<ColumnCursor> {
-  return bindExpression(expression, { columns, parameters }, columnBindings);
+  return bindExpression(
+    expression,
+    { columns, parameters, maxStringLength },
+    columnBindings,
+  );
 }
 
 function bindExpression<Input>(
+  expression: Expr,
+  context: ExpressionContext,
+  bindings: ExpressionBindings<Input>,
+): Evaluate<Input> {
+  const evaluate = bindExpressionValue(expression, context, bindings);
+  const maximum = context.maxStringLength ?? defaultMaxStringLength;
+  let operator: string;
+  if (expression.type === 'call') {
+    operator = expression.function.name;
+  } else if (expression.type === 'binary' && expression.op === '||') {
+    operator = 'concat';
+  } else {
+    operator = expression.type;
+  }
+  return (row) => {
+    const value = evaluate(row);
+    if (typeof value === 'string') {
+      checkStringLength(value.length, maximum, operator);
+    }
+    return value;
+  };
+}
+
+function bindExpressionValue<Input>(
   expression: Expr,
   context: ExpressionContext,
   bindings: ExpressionBindings<Input>,
@@ -192,7 +242,12 @@ function bindExpression<Input>(
       return bindUnary(expression, compile, typeOf, decimalTypeOf);
     case 'binary': {
       const evaluate = bindBinary(
-        expression, compile, typeOf, bindings.empty, decimalTypeOf,
+        expression,
+        compile,
+        typeOf,
+        bindings.empty,
+        decimalTypeOf,
+        context.maxStringLength,
       );
       if (expressionFieldType(expression, context) === 'float') {
         return (row) => {

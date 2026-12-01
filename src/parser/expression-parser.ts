@@ -441,8 +441,19 @@ export abstract class ExpressionParser extends TokenParser {
         this.has('zone', 3) &&
         this.peek(4).kind === 'string';
       if (explicitZone || this.peek(1).kind === 'string') {
-        const to = { name: this.timestampType(this.name().name) };
+        const type = this.name().name;
+        const explicitTypeZone =
+          type === 'timestamp' &&
+          (this.has('with') || this.has('without'));
+        const target = this.timestampType(type);
         const { text: value } = this.peek();
+        const zonedLiteral =
+          type === 'timestamp' &&
+          !explicitTypeZone &&
+          /(?:[zZ]|[+-]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)$/u.test(value);
+        const to = {
+          name: zonedLiteral ? 'timestamptz' : target,
+        };
         this.position++;
         return { type: 'cast', to, operand: { type: 'string', value } };
       }

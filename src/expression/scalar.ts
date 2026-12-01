@@ -23,6 +23,7 @@ import {
   isDecimal,
   isInterval,
   isList,
+  isMap,
   isTimestamp,
   mergeTypes,
   promoteValue,
@@ -35,7 +36,10 @@ import { interval, isIntervalType } from '../values/interval.ts';
 import { arity, requireType, strict } from './scalar-signature.ts';
 import type { ScalarCall } from './scalar-signature.ts';
 import { sparkScalar } from './spark-scalar.ts';
-import { defaultMaxStringLength } from '../runtime/limits.ts';
+import {
+  checkStringLength,
+  defaultMaxStringLength,
+} from '../runtime/limits.ts';
 
 const numeric = new Set<SqlType>([
   'integer',
@@ -173,7 +177,10 @@ function truncateTimestamp(
   );
 }
 
-export function concatCall(args: readonly SqlType[]): ScalarCall {
+export function concatCall(
+  args: readonly SqlType[],
+  maximum = defaultMaxStringLength,
+): ScalarCall {
   if (args.includes('list')) {
     if (args.some((type) => type !== 'list' && type !== 'unknown')) {
       throw invalidArgument('CONCAT expects strings or lists');
@@ -191,7 +198,15 @@ export function concatCall(args: readonly SqlType[]): ScalarCall {
   if (args.includes('map') || args.includes('struct')) {
     throw invalidArgument('CONCAT expects strings or lists');
   }
-  return strict('string', (values) => values.map(sqlString).join(''));
+  return strict('string', (values) => {
+    const parts = values.map(sqlString);
+    let length = 0;
+    for (const part of parts) {
+      length += part.length;
+      checkStringLength(length, maximum, 'concat');
+    }
+    return parts.join('');
+  });
 }
 
 function textCall(name: string, args: readonly SqlType[]): ScalarCall {
@@ -214,6 +229,86 @@ function textCall(name: string, args: readonly SqlType[]): ScalarCall {
     }
     return count;
   });
+}
+
+function collectionLength(
+  name: 'array_length' | 'cardinality',
+  args: readonly SqlType[],
+): ScalarCall {
+  arity(name, args, name === 'array_length' ? 2 : 1);
+  const collections = new Set<SqlType>(
+    name === 'cardinality' ? ['list', 'map', 'unknown'] : ['list', 'unknown'],
+  );
+  requireType(name, [args[0] ?? 'unknown'], collections, 'array or map');
+  if (name === 'array_length') {
+    requireType(
+      name,
+      [args[1] ?? 'unknown'],
+      new Set<SqlType>(['integer', 'bigint', 'unknown']),
+      'integer dimension',
+    );
+  }
+  return strict('integer', ([value, dimension]) => {
+    let length: number | undefined;
+    if (value !== undefined && isList(value)) {
+      length = value.elements.length;
+    } else if (value !== undefined && name === 'cardinality' && isMap(value)) {
+      length = value.entries.length;
+    }
+    if (length === undefined) {
+      throw invalidArgument(`${name.toUpperCase()} expects a collection`);
+    }
+    if (name === 'array_length') {
+      if (dimension === undefined) {
+        throw invalidArgument('ARRAY_LENGTH expects an integer dimension');
+      }
+      const index = Number(
+        signedInteger(exactInteger(dimension), signed32Bits),
+      );
+      if (index !== 1 || length === 0) {
+        return null;
+      }
+    }
+    return Number(signedInteger(BigInt(length), signed32Bits));
+  });
+}
+
+function unixMicrosCall(args: readonly SqlType[]): ScalarCall {
+  const name = 'unix_micros';
+  arity(name, args, 1);
+  requireType(
+    name,
+    args,
+    new Set<SqlType>(['timestamp', 'timestamptz', 'unknown']),
+    'timestamp',
+  );
+  return strict('bigint', ([value]) => {
+    if (value === undefined || !isTimestamp(value)) {
+      throw invalidArgument('UNIX_MICROS expects a timestamp');
+    }
+    return floor(
+      value.epochNanoseconds,
+      nanosecondsPerMicrosecond,
+    ) / nanosecondsPerMicrosecond;
+  });
+}
+
+function specializedCall(
+  name: string,
+  args: readonly SqlType[],
+  maximum: number,
+): ScalarCall | undefined {
+  switch (name) {
+    case 'array_length':
+    case 'cardinality':
+      return collectionLength(name, args);
+    case 'unix_micros':
+      return unixMicrosCall(args);
+    case 'concat':
+      return concatCall(args, maximum);
+    default:
+      return undefined;
+  }
 }
 
 function nullIf(args: readonly SqlType[]): ScalarCall {
@@ -256,6 +351,10 @@ export function scalarCall(
   maxStringLength = defaultMaxStringLength,
 ): ScalarCall | undefined {
   const [first = 'unknown', second = 'unknown'] = args;
+  const specialized = specializedCall(name, args, maxStringLength);
+  if (specialized) {
+    return specialized;
+  }
   switch (name) {
     case 'lower':
     case 'upper':
@@ -275,8 +374,6 @@ export function scalarCall(
         }
         return trim(value, characters, name !== 'rtrim', name !== 'ltrim');
       });
-    case 'concat':
-      return concatCall(args);
     case 'nullif':
       return nullIf(args);
     case 'greatest':

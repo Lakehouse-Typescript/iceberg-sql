@@ -91,12 +91,15 @@ export function floatingDecimalType(singlePrecision: boolean): DecimalType {
 }
 
 export function mergeDecimalTypes(
-  a: DecimalType,
-  b: DecimalType,
+  left: DecimalType,
+  right: DecimalType,
 ): DecimalType {
-  const integral = Math.max(a.precision - a.scale, b.precision - b.scale);
+  const integral = Math.max(
+    left.precision - left.scale,
+    right.precision - right.scale,
+  );
   const scale = Math.min(
-    Math.max(a.scale, b.scale),
+    Math.max(left.scale, right.scale),
     Math.max(0, maximumDecimalPrecision - integral),
   );
   return {
@@ -112,14 +115,15 @@ export function decimalArithmeticType(
   left: DecimalType,
   right: DecimalType,
 ): DecimalType {
-  const a = left.precision - left.scale;
-  const b = right.precision - right.scale;
+  const leftIntegralDigits = left.precision - left.scale;
+  const rightIntegralDigits = right.precision - right.scale;
   let scale = Math.max(left.scale, right.scale);
   let precision: number;
   switch (op) {
     case '+':
     case '-':
-      precision = Math.max(a, b) + scale + decimalAddPrecisionGuard;
+      precision = Math.max(leftIntegralDigits, rightIntegralDigits) +
+        scale + decimalAddPrecisionGuard;
       break;
     case '*':
       scale = left.scale + right.scale;
@@ -130,10 +134,10 @@ export function decimalArithmeticType(
         decimalDivisionMinimumScale,
         left.scale + right.precision + decimalAddPrecisionGuard,
       );
-      precision = a + right.scale + scale;
+      precision = leftIntegralDigits + right.scale + scale;
       break;
     case '%':
-      precision = Math.min(a, b) + scale;
+      precision = Math.min(leftIntegralDigits, rightIntegralDigits) + scale;
       break;
   }
   return precision <= maximumDecimalPrecision

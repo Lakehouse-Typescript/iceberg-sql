@@ -13,6 +13,7 @@ export interface ExpressionContext {
   readonly computed?: ReadonlyMap<Expr, Evaluate>;
   readonly subqueries?: ReadonlyMap<Expr, SubqueryExpression>;
   readonly referenceTypes?: ReadonlyMap<Expr, SqlType>;
+  readonly referenceFieldTypes?: ReadonlyMap<Expr, IcebergFieldType>;
 }
 
 export interface SubqueryExpression {

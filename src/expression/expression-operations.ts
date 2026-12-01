@@ -12,6 +12,7 @@ import {
   compare,
   decimal,
   decimalAtScale,
+  dateParts,
   equal,
   isDate,
   isInterval,
@@ -178,20 +179,19 @@ export function bindCase<Input>(
 }
 
 function extractDatePart(
-  utc: Date,
+  parts: ReturnType<typeof dateParts>,
   field: Exclude<IntervalField, 'second'>,
 ): number {
   switch (field) {
     case 'year':
-      return utc.getUTCFullYear();
+      return parts.year;
     case 'month':
-      return utc.getUTCMonth() + 1;
+      return parts.month;
     case 'day':
-      return utc.getUTCDate();
+      return parts.day;
     case 'hour':
-      return utc.getUTCHours();
     case 'minute':
-      return utc.getUTCMinutes();
+      return 0;
   }
 }
 
@@ -201,6 +201,7 @@ export function bindExtract<Input>(
 ): Evaluate<Input> {
   const field = expression.field.name;
   if (
+    field !== 'epoch' &&
     field !== 'year' &&
     field !== 'month' &&
     field !== 'day' &&
@@ -220,6 +221,18 @@ export function bindExtract<Input>(
     if (value === null) {
       return null;
     }
+    if (field === 'epoch') {
+      if (isDate(value)) {
+        return decimal(
+          BigInt(value.day) * BigInt(millisecondsPerDay),
+          3,
+        );
+      }
+      if (isTimestamp(value)) {
+        return decimal(value.epochNanoseconds, 9);
+      }
+      throw invalidArgument('EXTRACT EPOCH expects a date or timestamp');
+    }
     if (isInterval(value)) {
       const part = intervalField(value, field);
       return field === 'second'
@@ -234,8 +247,7 @@ export function bindExtract<Input>(
       if (cached !== undefined) {
         return cached;
       }
-      const utc = new Date(value.day * millisecondsPerDay);
-      const part = extractDatePart(utc, field);
+      const part = extractDatePart(dateParts(value), field);
       if (dates.size < datePartCacheCapacity) {
         dates.set(value.day, part);
       }

@@ -5,6 +5,7 @@ import {
   decimal,
   formatInterval,
   interval,
+  memoryTable,
   SqlSession,
   SqlSyntaxError,
   timestamp,
@@ -113,6 +114,44 @@ test('preserves date and timestamp types, month-end rules and nanoseconds', asyn
   ]);
   assert.equal(result.columns[5]?.icebergType, 'timestamp_ns');
   assert.equal(result.columns[6]?.icebergType, 'timestamptz_ns');
+});
+
+test('parses timestamp literals after their complete type spelling', async () => {
+  const result = await new SqlSession().query(`
+    SELECT
+      TIMESTAMP '2024-01-01 00:00:00',
+      TIMESTAMP '2024-01-01T00:00:00Z',
+      TIMESTAMP WITH TIME ZONE '2024-01-01T00:00:00Z',
+      TIMESTAMP WITHOUT TIME ZONE '2024-01-01 00:00:00',
+      TIMESTAMPTZ '2024-01-01T00:00:00Z',
+      TIMESTAMP_NTZ '2024-01-01 00:00:00',
+      TIMESTAMP_LTZ '2024-01-01T00:00:00Z'
+  `);
+  assert.deepEqual(
+    result.columns.map(({ type }) => type),
+    [
+      'timestamp', 'timestamptz', 'timestamptz', 'timestamp',
+      'timestamptz', 'timestamp', 'timestamptz',
+    ],
+  );
+  assert.deepEqual(result.rows, [[
+    timestamp('2024-01-01T00:00:00'),
+    timestamp('2024-01-01T00:00:00Z'),
+    timestamp('2024-01-01T00:00:00Z'),
+    timestamp('2024-01-01T00:00:00'),
+    timestamp('2024-01-01T00:00:00Z'),
+    timestamp('2024-01-01T00:00:00'),
+    timestamp('2024-01-01T00:00:00Z'),
+  ]]);
+
+  const namedColumn = new SqlSession().register(
+    'source',
+    memoryTable([{ name: 'timestamp', type: 'string' }], [['column value']]),
+  );
+  assert.deepEqual(
+    (await namedColumn.query('SELECT timestamp FROM source')).rows,
+    [['column value']],
+  );
 });
 
 test('compares, scales, aggregates and extracts exact intervals', async () => {

@@ -1,4 +1,8 @@
 import { invalidArgument } from '../shared/errors.ts';
+import {
+  checkStringLength,
+  defaultMaxStringLength,
+} from '../runtime/limits.ts';
 import { signed32Bits } from '../values/constants.ts';
 import { compileRegex } from './regex-engine.ts';
 import type { CompiledRegex, RegexMatch } from './regex-engine.ts';
@@ -44,36 +48,72 @@ function group(match: RegexMatch, index: number): string {
   return match[index] ?? '';
 }
 
-function replaceGroup(match: RegexMatch, replacement: string): string {
-  return replacement.replace(
-    /\\(.)|\$(\d+)|\$\{(\w+)\}|\$/gs,
-    (
-      _token,
-      escape: string | undefined,
-      number: string | undefined,
-      name: string | undefined,
-    ) => {
-      if (escape !== undefined) {
-        return escape;
+function replaceGroup(
+  match: RegexMatch,
+  replacement: string,
+  maximum: number,
+): string {
+  const parts: string[] = [];
+  let length = 0;
+  let offset = 0;
+  const append = (part: string) => {
+    length += part.length;
+    checkStringLength(length, maximum, 'regexp_replace');
+    parts.push(part);
+  };
+  const tokens = /\\(.)|\$(\d+)|\$\{(\w+)\}|\$/gs;
+  for (const token of replacement.matchAll(tokens)) {
+    const index = token.index ?? 0;
+    append(replacement.slice(offset, index));
+    const matched = token[0] ?? '';
+    const escape = token[1];
+    const number = token[2];
+    const name = token[3];
+    if (escape !== undefined) {
+      append(escape);
+    } else if (number !== undefined) {
+      let groupLength = number.length;
+      while (
+        groupLength > 1 &&
+        Number(number.slice(0, groupLength)) >= match.length
+      ) {
+        groupLength--;
       }
-      if (number !== undefined) {
-        let length = number.length;
-        while (
-          length > 1 &&
-          Number(number.slice(0, length)) >= match.length
-        ) {
-          length--;
-        }
-        return (
-          group(match, Number(number.slice(0, length))) + number.slice(length)
-        );
-      }
-      if (name && match.groups && Object.hasOwn(match.groups, name)) {
-        return match.groups[name] ?? '';
-      }
+      append(group(match, Number(number.slice(0, groupLength))));
+      append(number.slice(groupLength));
+    } else if (name && match.groups && Object.hasOwn(match.groups, name)) {
+      append(match.groups[name] ?? '');
+    } else {
       throw invalidArgument('Invalid regular expression replacement group');
-    },
-  );
+    }
+    offset = index + matched.length;
+  }
+  append(replacement.slice(offset));
+  return parts.join('');
+}
+
+function replaceLiteral(
+  input: string,
+  needle: string,
+  replacement: string,
+  maximum: number,
+): string {
+  checkStringLength(input.length, maximum, 'replace');
+  if (!needle) {
+    return input;
+  }
+  let outputLength = input.length;
+  let offset = 0;
+  while (true) {
+    const index = input.indexOf(needle, offset);
+    if (index < 0) {
+      break;
+    }
+    outputLength += replacement.length - needle.length;
+    checkStringLength(outputLength, maximum, 'replace');
+    offset = index + needle.length;
+  }
+  return input.replaceAll(needle, () => replacement);
 }
 
 function replaceRegex(
@@ -81,7 +121,9 @@ function replaceRegex(
   pattern: string,
   replacement: string,
   position: number,
+  maximum: number,
 ): string {
+  checkStringLength(input.length, maximum, 'regexp_replace');
   if (position < 1) {
     throw invalidArgument('REGEXP_REPLACE position must be positive');
   }
@@ -91,14 +133,23 @@ function replaceRegex(
   if (position > 1 && start === input.length) {
     return input;
   }
-  let result = '';
+  const result: string[] = [];
+  let resultLength = 0;
+  const append = (part: string) => {
+    resultLength += part.length;
+    checkStringLength(resultLength, maximum, 'regexp_replace');
+    result.push(part);
+  };
   let offset = start;
+  append(input.slice(0, start));
   for (const match of regex(pattern).matchAll(input.slice(start))) {
     const index = start + (match.index ?? 0);
-    result += input.slice(offset, index) + replaceGroup(match, replacement);
+    append(input.slice(offset, index));
+    append(replaceGroup(match, replacement, maximum));
     offset = index + (match[0]?.length ?? 0);
   }
-  return input.slice(0, start) + result + input.slice(offset);
+  append(input.slice(offset));
+  return result.join('');
 }
 
 function split(input: string, pattern: string, limit: number): SqlValue {
@@ -138,6 +189,7 @@ function optionalInteger(
 export function regexCall(
   name: string,
   args: readonly SqlType[],
+  maximum = defaultMaxStringLength,
 ): ScalarCall | undefined {
   switch (name) {
     case 'replace':
@@ -145,9 +197,9 @@ export function regexCall(
       requireType(name, args, strings, 'string');
       return strict('string', ([input, search, replacement = '']) => {
         const needle = text(search);
-        return needle
-          ? text(input).replaceAll(needle, () => text(replacement))
-          : text(input);
+        return replaceLiteral(
+          text(input), needle, text(replacement), maximum,
+        );
       });
     case 'regexp':
     case 'rlike':
@@ -210,6 +262,7 @@ export function regexCall(
           text(pattern),
           text(replacement),
           optionalInteger(position, 1),
+          maximum,
         ),
       );
   }

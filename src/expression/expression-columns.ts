@@ -13,6 +13,8 @@ export interface ScopeColumn extends Column {
   readonly qualifier?: string | undefined;
   readonly namespace?: string | undefined;
   readonly qualifiedOnly?: boolean | undefined;
+  /** Nullability before an outer join introduced its synthetic NULL rows. */
+  readonly joinInputNullable?: boolean | undefined;
 }
 
 export type Evaluate<Input = SqlRow> = (row: Input) => SqlValue;

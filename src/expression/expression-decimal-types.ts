@@ -15,6 +15,7 @@ import {
 } from '../query/aggregate/aggregate-functions.ts';
 import type { AggregateName } from '../query/aggregate/aggregate-functions.ts';
 import type { ExpressionContext } from './expression-context.ts';
+import type { IcebergFieldType } from '../table-source/source.ts';
 import { parameter } from './expression-context.ts';
 import { isConstant } from './expression-tree.ts';
 import {
@@ -234,8 +235,13 @@ function defaultDecimalType(
   context: ExpressionContext,
 ): DecimalType | undefined {
   const type = expressionType(expression, context);
-  if (type === 'decimal' && !context.referenceTypes?.has(expression)) {
-    const field = expressionFieldType(expression, context);
+  if (type === 'decimal') {
+    let field: IcebergFieldType | undefined;
+    if (context.referenceFieldTypes?.has(expression)) {
+      field = context.referenceFieldTypes.get(expression);
+    } else if (!context.referenceTypes?.has(expression)) {
+      field = expressionFieldType(expression, context);
+    }
     return typeof field === 'string' ? decimalType(field) : undefined;
   }
   return integralDecimalType(type);

@@ -26,6 +26,13 @@ import type { SqlFile } from './values-file.ts';
 import {
   castBooleanText, castFloating,
 } from './values-string.ts';
+import {
+  castDate, formatDate,
+} from './values-date.ts';
+
+export {
+  castDate, date, dateParts, dateYear, formatDate,
+} from './values-date.ts';
 
 export { castBooleanText, castFloating } from './values-string.ts';
 
@@ -223,56 +230,6 @@ export function formatDecimal(value: Decimal): string {
       ? digits
       : `${digits.slice(0, -value.scale)}.${digits.slice(-value.scale)}`;
   return negative ? `-${magnitude}` : magnitude;
-}
-
-export function date(value: string | number): SqlDate {
-  if (typeof value === 'number' && Number.isSafeInteger(value)) {
-    return { kind: 'date', day: value };
-  }
-  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
-    throw invalidArgument(`Invalid date: ${value}`);
-  }
-  const day = Date.parse(`${value}T00:00:00Z`) / dayMs;
-  if (
-    !Number.isSafeInteger(day) ||
-    formatDate({ kind: 'date', day }) !== value
-  ) {
-    throw invalidArgument(`Invalid date: ${value}`);
-  }
-  return { kind: 'date', day };
-}
-
-export function castDate(value: string): SqlDate {
-  const match =
-    /^([+-]?\d{4,7})(?:-(\d{1,2})(?:-(\d{1,2}))?)?(?:[ T].*)?$/.exec(
-      value.trim(),
-    );
-  if (!match) {
-    throw invalidArgument(`Invalid date: ${value}`);
-  }
-  const year = Number(match[1]),
-    month = Number(match[2] ?? 1),
-    day = Number(match[3] ?? 1);
-  const result = new Date(0);
-  const milliseconds = result.setUTCFullYear(year, month - 1, day);
-  if (
-    !Number.isFinite(milliseconds) ||
-    result.getUTCFullYear() !== year ||
-    result.getUTCMonth() !== month - 1 ||
-    result.getUTCDate() !== day
-  ) {
-    throw invalidArgument(`Invalid date: ${value}`);
-  }
-  return date(milliseconds / dayMs);
-}
-
-export function formatDate(value: SqlDate): string {
-  const iso = new Date(value.day * dayMs).toISOString();
-  return iso.slice(0, iso.indexOf('T'));
-}
-
-export function dateYear(value: SqlDate): number {
-  return new Date(value.day * dayMs).getUTCFullYear();
 }
 
 export function isDecimal(value: SqlValue): value is Decimal {

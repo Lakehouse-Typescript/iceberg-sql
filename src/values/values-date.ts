@@ -1,0 +1,120 @@
+import { invalidArgument } from '../shared/errors.ts';
+import type { SqlDate } from './values-core.ts';
+
+const daysPerGregorianCycle = 146_097n;
+const daysFromUnixEpochToCivilEpoch = 719_468n;
+
+function floorDivide(value: bigint, divisor: bigint): bigint {
+  const quotient = value / divisor;
+  return value % divisor < 0n ? quotient - 1n : quotient;
+}
+
+function daysFromCivil(year: bigint, month: number, day: number): bigint {
+  const monthValue = BigInt(month);
+  const adjustedYear = year - (month <= 2 ? 1n : 0n);
+  const era = floorDivide(adjustedYear, 400n);
+  const yearOfEra = adjustedYear - era * 400n;
+  const monthOfYear = monthValue + (month > 2 ? -3n : 9n);
+  const dayOfYear = (153n * monthOfYear + 2n) / 5n + BigInt(day) - 1n;
+  const dayOfEra =
+    yearOfEra * 365n +
+    yearOfEra / 4n -
+    yearOfEra / 100n +
+    dayOfYear;
+  return era * daysPerGregorianCycle + dayOfEra -
+    daysFromUnixEpochToCivilEpoch;
+}
+
+function validCivilDate(year: bigint, month: number, day: number): boolean {
+  if (month < 1 || month > 12 || day < 1) {
+    return false;
+  }
+  const leap = year % 4n === 0n &&
+    (year % 100n !== 0n || year % 400n === 0n);
+  const monthLength = [
+    31, leap ? 29 : 28, 31, 30, 31, 30,
+    31, 31, 30, 31, 30, 31,
+  ][month - 1];
+  return monthLength !== undefined && day <= monthLength;
+}
+
+export function dateParts(value: SqlDate) {
+  const days = BigInt(value.day) + daysFromUnixEpochToCivilEpoch;
+  const era = floorDivide(days, daysPerGregorianCycle);
+  const dayOfEra = days - era * daysPerGregorianCycle;
+  const yearOfEra = (
+    dayOfEra -
+    dayOfEra / 1_460n +
+    dayOfEra / 36_524n -
+    dayOfEra / 146_096n
+  ) / 365n;
+  let year = yearOfEra + era * 400n;
+  const dayOfYear = dayOfEra - (
+    365n * yearOfEra + yearOfEra / 4n - yearOfEra / 100n
+  );
+  const monthPrime = (5n * dayOfYear + 2n) / 153n;
+  const day = dayOfYear - (153n * monthPrime + 2n) / 5n + 1n;
+  const month = monthPrime + (monthPrime < 10n ? 3n : -9n);
+  year += month <= 2n ? 1n : 0n;
+  return {
+    year: Number(year),
+    month: Number(month),
+    day: Number(day),
+  };
+}
+
+export function date(value: string | number): SqlDate {
+  if (typeof value === 'number' && Number.isSafeInteger(value)) {
+    return { kind: 'date', day: value };
+  }
+  const match = typeof value === 'string'
+    ? /^(\d{4})-(\d{2})-(\d{2})$/.exec(value)
+    : null;
+  if (!match) {
+    throw invalidArgument(`Invalid date: ${value}`);
+  }
+  const year = BigInt(match[1] ?? '0');
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (!validCivilDate(year, month, day)) {
+    throw invalidArgument(`Invalid date: ${value}`);
+  }
+  return { kind: 'date', day: Number(daysFromCivil(year, month, day)) };
+}
+
+export function castDate(value: string): SqlDate {
+  const match =
+    /^([+-]?\d{4,7})(?:-(\d{1,2})(?:-(\d{1,2}))?)?(?:[ T].*)?$/.exec(
+      value.trim(),
+    );
+  if (!match) {
+    throw invalidArgument(`Invalid date: ${value}`);
+  }
+  const year = BigInt(match[1] ?? '0');
+  const month = Number(match[2] ?? 1);
+  const day = Number(match[3] ?? 1);
+  if (!validCivilDate(year, month, day)) {
+    throw invalidArgument(`Invalid date: ${value}`);
+  }
+  const days = daysFromCivil(year, month, day);
+  if (
+    days > BigInt(Number.MAX_SAFE_INTEGER) ||
+    days < BigInt(Number.MIN_SAFE_INTEGER)
+  ) {
+    throw invalidArgument(`Invalid date: ${value}`);
+  }
+  return date(Number(days));
+}
+
+export function formatDate(value: SqlDate): string {
+  const { year, month, day } = dateParts(value);
+  const yearText = year >= 0 && year <= 9_999
+    ? String(year).padStart(4, '0')
+    : `${year < 0 ? '-' : '+'}${String(Math.abs(year)).padStart(6, '0')}`;
+  return `${yearText}-${String(month).padStart(2, '0')}-${String(day)
+    .padStart(2, '0')}`;
+}
+
+export function dateYear(value: SqlDate): number {
+  return dateParts(value).year;
+}

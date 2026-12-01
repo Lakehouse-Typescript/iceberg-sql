@@ -1,5 +1,8 @@
 import { invalidArgument } from '../shared/errors.ts';
-import { SqlLimitError, defaultMaxStringLength } from '../runtime/limits.ts';
+import {
+  checkStringLength,
+  defaultMaxStringLength,
+} from '../runtime/limits.ts';
 import { signed32Bits } from '../values/constants.ts';
 import { requireValue } from '../shared/require-value.ts';
 import { arity, requireType, strict } from './scalar-signature.ts';
@@ -36,7 +39,10 @@ function integer(value: ScalarValue | undefined): number {
   return Number(castInteger(argument, signed32Bits));
 }
 
-function concatWithSeparator(args: readonly SqlType[]): ScalarCall {
+function concatWithSeparator(
+  args: readonly SqlType[],
+  maximum: number,
+): ScalarCall {
   const [separator, ...inputs] = args;
   if (!separator) {
     throw invalidArgument('CONCAT_WS expects a separator');
@@ -49,15 +55,24 @@ function concatWithSeparator(args: readonly SqlType[]): ScalarCall {
       if (separatorValue === null) {
         return null;
       }
+      const separatorText = text(separatorValue);
       const parts: string[] = [];
+      let length = 0;
       for (const item of values) {
         for (const value of isList(item) ? item.elements : [item]) {
           if (value !== null) {
-            parts.push(text(value));
+            const part = text(value);
+            if (parts.length) {
+              length += separatorText.length;
+              checkStringLength(length, maximum, 'concat_ws');
+            }
+            length += part.length;
+            checkStringLength(length, maximum, 'concat_ws');
+            parts.push(part);
           }
         }
       }
-      return parts.join(text(separatorValue));
+      return parts.join(separatorText);
     },
   };
 }
@@ -72,22 +87,6 @@ function position(input: string, needle: string): number {
     index++;
   }
   return index;
-}
-
-function checkStringLength(
-  actual: number,
-  maximum: number,
-  operator: string,
-): void {
-  if (actual > maximum) {
-    throw new SqlLimitError(
-      'maxStringLength',
-      maximum,
-      actual,
-      `${operator.toUpperCase()} result exceeds maxStringLength ${maximum}`,
-      operator,
-    );
-  }
 }
 
 function codePointSize(input: string, maximum: number) {
@@ -186,7 +185,12 @@ function splitPart(input: string, delimiter: string, index: number): string {
   return parts.at(index > 0 ? index - 1 : index) ?? '';
 }
 
-function translate(input: string, matching: string, replacement: string) {
+function translate(
+  input: string,
+  matching: string,
+  replacement: string,
+  maximum: number,
+) {
   const replacements = Array.from(replacement);
   const characters = new Map<string, string>();
   for (const [index, character] of Array.from(matching).entries()) {
@@ -194,7 +198,15 @@ function translate(input: string, matching: string, replacement: string) {
       characters.set(character, replacements[index] ?? '');
     }
   }
-  return Array.from(input, (value) => characters.get(value) ?? value).join('');
+  const output: string[] = [];
+  let length = 0;
+  for (const value of input) {
+    const translated = characters.get(value) ?? value;
+    length += translated.length;
+    checkStringLength(length, maximum, 'translate');
+    output.push(translated);
+  }
+  return output.join('');
 }
 
 export function stringCall(
@@ -220,7 +232,7 @@ export function stringCall(
       );
     }
     case 'concat_ws':
-      return concatWithSeparator(args);
+      return concatWithSeparator(args, maximum);
     case 'lpad':
     case 'rpad':
       arity(name, args, 2, 3);
@@ -244,7 +256,9 @@ export function stringCall(
       arity(name, args, 3);
       requireType(name, args, textTypes, 'string');
       return strict('string', ([input, matching, replacement]) =>
-        translate(text(input), text(matching), text(replacement)),
+        translate(
+          text(input), text(matching), text(replacement), maximum,
+        ),
       );
     case 'repeat':
       arity(name, args, 2);

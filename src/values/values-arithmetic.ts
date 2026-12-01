@@ -46,6 +46,24 @@ import {
 import type { DecimalOperator, DecimalType } from './decimal-type.ts';
 
 type Arithmetic = DecimalOperator;
+type NonDivisionArithmetic = Exclude<Arithmetic, '/'>;
+type NumericOperators<Value> = Readonly<
+  Record<NonDivisionArithmetic, (left: Value, right: Value) => Value>
+>;
+
+const bigintOperations: NumericOperators<bigint> = {
+  '+': (left, right) => left + right,
+  '-': (left, right) => left - right,
+  '*': (left, right) => left * right,
+  '%': (left, right) => left % right,
+};
+
+const numberOperations: NumericOperators<number> = {
+  '+': (left, right) => left + right,
+  '-': (left, right) => left - right,
+  '*': (left, right) => left * right,
+  '%': (left, right) => left % right,
+};
 
 export function align(
   left: Decimal,
@@ -280,9 +298,14 @@ function temporalArithmetic(
   const type = arithmeticType(op, valueType(left), valueType(right));
   if (isInterval(left) && isInterval(right)) {
     const target = intervalResultType(type);
-    const a = convertInterval(left, target).value,
-      b = convertInterval(right, target).value;
-    return interval(op === '+' ? a + b : a - b, target);
+    const leftIntervalValue = convertInterval(left, target).value;
+    const rightIntervalValue = convertInterval(right, target).value;
+    return interval(
+      op === '+'
+        ? leftIntervalValue + rightIntervalValue
+        : leftIntervalValue - rightIntervalValue,
+      target,
+    );
   }
   if (isDate(left) || isTimestamp(left)) {
     if (isInterval(right)) {
@@ -349,38 +372,13 @@ function temporalValue(value: SqlValue): boolean {
   return isInterval(value) || isDate(value) || isTimestamp(value);
 }
 
-function integerArithmetic(
-  op: Exclude<Arithmetic, '/'>,
-  left: bigint,
-  right: bigint,
-): bigint {
-  switch (op) {
-    case '+':
-      return left + right;
-    case '-':
-      return left - right;
-    case '*':
-      return left * right;
-    case '%':
-      return left % right;
-  }
-}
-
-function numberArithmetic(
-  op: Exclude<Arithmetic, '/'>,
-  left: number,
-  right: number,
-): number {
-  switch (op) {
-    case '+':
-      return left + right;
-    case '-':
-      return left - right;
-    case '*':
-      return left * right;
-    case '%':
-      return left % right;
-  }
+function numericArithmetic<Value>(
+  operations: NumericOperators<Value>,
+  op: NonDivisionArithmetic,
+  left: Value,
+  right: Value,
+): Value {
+  return operations[op](left, right);
 }
 
 export function arithmetic(
@@ -424,11 +422,15 @@ export function arithmetic(
   }
   if (resultType === 'bigint') {
     return signedInteger(
-      integerArithmetic(op, exactInteger(left), exactInteger(right)),
+      numericArithmetic(
+        bigintOperations, op, exactInteger(left), exactInteger(right),
+      ),
       signed64Bits,
     );
   }
-  const result = numberArithmetic(op, sqlNumber(left), sqlNumber(right));
+  const result = numericArithmetic(
+    numberOperations, op, sqlNumber(left), sqlNumber(right),
+  );
   if (resultType === 'integer') {
     if (result === 0) {
       return 0;
@@ -467,6 +469,14 @@ function decimalArithmetic(
     );
     return decimalResult(product, type);
   }
-  const [a, b, scale] = align(left, right);
-  return decimalResult(decimal(integerArithmetic(op, a, b), scale), type);
+  const [leftCoefficient, rightCoefficient, scale] = align(left, right);
+  return decimalResult(
+    decimal(
+      numericArithmetic(
+        bigintOperations, op, leftCoefficient, rightCoefficient,
+      ),
+      scale,
+    ),
+    type,
+  );
 }

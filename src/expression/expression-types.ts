@@ -31,15 +31,41 @@ import { integralLiteral } from '../values/decimal-type.ts';
 
 export { expressionKey } from './expression-tree.ts';
 
+interface ExpressionInferenceCache {
+  readonly types: WeakMap<Expr, SqlType>;
+  readonly fieldTypes: WeakMap<Expr, IcebergFieldType | undefined>;
+}
+
+const expressionInferenceCaches =
+  new WeakMap<ExpressionContext, ExpressionInferenceCache>();
+
+function inferenceCache(context: ExpressionContext) {
+  let cache = expressionInferenceCaches.get(context);
+  if (!cache) {
+    cache = {
+      types: new WeakMap(),
+      fieldTypes: new WeakMap(),
+    };
+    expressionInferenceCaches.set(context, cache);
+  }
+  return cache;
+}
+
 export function expressionFieldType(
   expression: Expr,
   context: ExpressionContext,
 ): IcebergFieldType | undefined {
-  return floatFieldType(
+  const cache = inferenceCache(context).fieldTypes;
+  if (cache.has(expression)) {
+    return cache.get(expression);
+  }
+  const type = floatFieldType(
     expression,
     (operand) => expressionType(operand, context),
     (operand) => expressionFieldType(operand, context),
   ) ?? nativeFieldType(expression, context);
+  cache.set(expression, type);
+  return type;
 }
 
 function nativeFieldType(
@@ -51,8 +77,7 @@ function nativeFieldType(
     return subquery.fieldType;
   }
   if (expression.type === 'ref') {
-    const { column } = columnAccess(context.columns, expression);
-    return column.icebergFieldType ?? column.icebergType;
+    return boundReferenceFieldType(expression, context);
   }
   if (expression.type === 'subscript') {
     const type = expressionFieldType(expression.value, context);
@@ -114,6 +139,18 @@ function nativeFieldType(
       }
     }
   }
+}
+
+function boundReferenceFieldType(
+  expression: Extract<Expr, { type: 'ref' }>,
+  context: ExpressionContext,
+): IcebergFieldType | undefined {
+  const bound = context.referenceFieldTypes?.get(expression);
+  if (bound !== undefined) {
+    return bound;
+  }
+  const { column } = columnAccess(context.columns, expression);
+  return column.icebergFieldType ?? column.icebergType;
 }
 
 function complexFieldType(
@@ -375,7 +412,10 @@ function simpleExpressionType(
     case 'ordered':
       return 'unknown';
     case 'extract':
-      return expression.field.name === 'second' ? 'decimal' : 'integer';
+      return expression.field.name === 'second' ||
+          expression.field.name === 'epoch'
+        ? 'decimal'
+        : 'integer';
     case 'boolean':
     case 'ternary':
       return 'boolean';
@@ -399,7 +439,7 @@ export function requireBooleanType(
   }
 }
 
-export function expressionType(
+function computeExpressionType(
   expression: Expr,
   context: ExpressionContext,
 ): SqlType {
@@ -436,4 +476,17 @@ export function expressionType(
     default:
       return assertNever(expression);
   }
+}
+
+export function expressionType(
+  expression: Expr,
+  context: ExpressionContext,
+): SqlType {
+  const cache = inferenceCache(context).types;
+  if (cache.has(expression)) {
+    return cache.get(expression) ?? 'unknown';
+  }
+  const type = computeExpressionType(expression, context);
+  cache.set(expression, type);
+  return type;
 }

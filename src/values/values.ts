@@ -26,6 +26,7 @@ export {
   date,
   time,
   castDate,
+  dateParts,
   formatDate,
   dateYear,
   isDecimal,

@@ -22,10 +22,10 @@ export function commonType(
   if (isIntervalType(left) && isIntervalType(right)) {
     return commonIntervalType(left, right);
   }
-  const a = numericTypes.indexOf(left);
-  const b = numericTypes.indexOf(right);
-  if (a >= 0 && b >= 0) {
-    return numericTypes[Math.max(a, b)];
+  const leftTypeRank = numericTypes.indexOf(left);
+  const rightTypeRank = numericTypes.indexOf(right);
+  if (leftTypeRank >= 0 && rightTypeRank >= 0) {
+    return numericTypes[Math.max(leftTypeRank, rightTypeRank)];
   }
 }
 
