@@ -50,6 +50,13 @@ export type {
   OrderedColumnGroups,
 } from './column-aggregate-partitions.ts';
 
+type ColumnGroupAccumulator = (
+  input: AsyncIterable<ColumnBatch, unknown, unknown>,
+  signal?: AbortSignal,
+  maximumGroups?: number,
+  memory?: MemoryReservation,
+) => Promise<ColumnGroup[] | undefined>;
+
 export interface ColumnAggregateInput {
   readonly keys: readonly Expr[];
   readonly calls: readonly ExprCall[];
@@ -140,8 +147,10 @@ function prepareTotals(
 }
 
 async function* executeColumnGroups(
-  accumulate: ReturnType<typeof groupColumnBatches<ColumnGroup>>,
-  finish: (groups: Iterable<ColumnGroup>) => Generator<SqlRow, void, unknown>,
+  accumulate: ColumnGroupAccumulator,
+  finish: (
+    groups: Iterable<ColumnGroup, unknown, unknown>,
+  ) => Generator<SqlRow, void, unknown>,
   input: AsyncIterable<ColumnBatch, unknown, unknown>,
   signal?: AbortSignal,
 ): AsyncGenerator<SqlRow, void, unknown> {

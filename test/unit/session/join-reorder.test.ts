@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { ScopeColumn } from '../../../src/expression/expression.ts';
-import type { Expr, From } from '../../../src/parser/ast.ts';
+import type { Expr, From, Join } from '../../../src/parser/ast.ts';
+import { requireValue } from '../../../src/shared/require-value.ts';
 import {
   innerJoinsReorderable,
   joinConditionsSpanInputs,
@@ -13,6 +14,10 @@ const columns: readonly ScopeColumn[] = [
   { name: 'id', type: 'integer', qualifier: 'b' },
   { name: 'id', type: 'integer', qualifier: 'c' },
 ];
+
+function column(index: number): ScopeColumn {
+  return requireValue(columns[index], `Missing join column ${index}`);
+}
 
 function ref(table: string, name = 'id'): Expr {
   return { type: 'ref', name, table: { name: table } };
@@ -37,11 +42,12 @@ test('classifies reorderable inner joins and joins without predicates', () => {
   assert.deepEqual(innerJoinsReorderable([
     table(), table({ type: 'CROSS JOIN' }),
   ]), { joinTypes: true, withoutOn: true });
-  for (const join of [
-    { type: 'LEFT JOIN' as const },
-    { type: 'INNER JOIN' as const, using: [{ name: 'id' }] },
-    { type: 'INNER JOIN' as const, natural: true },
-  ]) {
+  const unsupported = [
+    { type: 'LEFT JOIN' },
+    { type: 'INNER JOIN', using: [{ name: 'id' }] },
+    { type: 'INNER JOIN', natural: true },
+  ] satisfies Join[];
+  for (const join of unsupported) {
     assert.deepEqual(innerJoinsReorderable([table(), table(join)]), {
       joinTypes: false,
       withoutOn: false,
@@ -64,18 +70,18 @@ test('checks that join predicates span the current and prior inputs', () => {
   ];
   assert.equal(joinConditionsSpanInputs(
     sources,
-    [[columns[0]!, columns[1]!], [columns[2]!]],
+    [[column(0), column(1)], [column(2)]],
     columns.slice(0, 3),
   ), false);
   assert.equal(joinConditionsSpanInputs(
     [table(), table({ type: 'INNER JOIN', on: eq(ref('a'), ref('b')) })],
-    [[columns[0]!, columns[1]!], [columns[2]!]],
+    [[column(0), column(1)], [column(2)]],
     columns.slice(0, 3),
   ), true);
 });
 
 test('rejects unresolved, future, and non-spanning join conditions', () => {
-  const inputColumns = [[columns[0]!], [columns[2]!], [columns[3]!]];
+  const inputColumns = [[column(0)], [column(2)], [column(3)]];
   const future = [
     table({ type: 'INNER JOIN', on: eq(ref('a'), ref('c')) }),
     table(),

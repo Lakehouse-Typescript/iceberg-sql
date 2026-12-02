@@ -3,6 +3,8 @@ import { test } from 'node:test';
 import type {
   IcebergColumnBatch,
   IcebergField,
+  IcebergScanOptions,
+  IcebergSourceOptions,
   IcebergScanTable,
 } from '../../../src/table-source/source.ts';
 import {
@@ -11,12 +13,13 @@ import {
   icebergSourceOptions,
   partitionColumnSource,
 } from '../../../src/iceberg/scan/table-source.ts';
+import { loadPartitionProgram } from '../../helpers/fixture-values.ts';
 
 test('normalizes source options and resolves schema fields', () => {
   const fields: readonly IcebergField[] = [{ name: 'id', type: 'int' }];
   const options = icebergSourceOptions(fields, { estimatedRows: 25 });
   assert.deepEqual(options, { fields, estimatedRows: 25 });
-  const explicit = { snapshotId: 7n } as const;
+  const explicit: IcebergSourceOptions = { snapshotId: 7n };
   assert.equal(icebergSourceOptions(explicit, {}), explicit);
 
   const table: IcebergScanTable = {
@@ -24,8 +27,11 @@ test('normalizes source options and resolves schema fields', () => {
     async *scanColumns() {},
   };
   assert.equal(icebergSourceFields(table), fields);
-  assert.equal(icebergSourceFields({}, fields), fields);
-  assert.throws(() => icebergSourceFields({}), {
+  const withoutSchema: IcebergScanTable = {
+    async *scanColumns() {},
+  };
+  assert.equal(icebergSourceFields(withoutSchema, fields), fields);
+  assert.throws(() => icebergSourceFields(withoutSchema), {
     sqlCode: 'INVALID_ARGUMENT',
     message: 'Provide fields for an Iceberg table without a schema',
   });
@@ -67,15 +73,25 @@ test('collects selective batches using the Iceberg partition runner', async () =
       scanned = true;
       yield { rowCount: 1, columns: { id: [0] } };
     },
-    async runLocalColumnPartitions(options, _program, input) {
+    async runLocalColumnPartitions<T>(
+      options: IcebergScanOptions,
+      program: URL,
+      input: unknown,
+    ) {
       collectedOptions = [options, input];
-      return [collected];
+      const run = await loadPartitionProgram<T>(program);
+      async function* batches() {
+        yield* collected;
+      }
+      return [await run(batches(), input)];
     },
   };
   const source = icebergSource(table, { estimatedRows: 10 });
+  const id = source.columns.find(({ name }) => name === 'id');
+  assert.ok(id);
   const [batch] = await Array.fromAsync(source.scan({
-    columns: [source.columns.find(({ name }) => name === 'id')!],
-    where: { op: 'eq', column: ['id'], value: { type: 'number', value: 1 } },
+    columns: [id],
+    where: { op: 'eq', column: ['id'], value: 1 },
     collectPartitions: true,
   }));
 

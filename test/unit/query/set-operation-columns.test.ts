@@ -46,9 +46,13 @@ function relation(
 function batchValues(batch: ColumnBatch): bigint[] {
   const vector = batch.vectors[0];
   assert(vector);
-  return Array.from({ length: batch.rowCount }, (_, index) =>
-    vector.get(index) as bigint,
-  );
+  return Array.from({ length: batch.rowCount }, (_, index) => {
+    const value = vector.get(index);
+    if (typeof value !== 'bigint') {
+      throw new TypeError('Expected a bigint set column');
+    }
+    return value;
+  });
 }
 
 test('UNION ALL concatenates and promotes column batches', async () => {

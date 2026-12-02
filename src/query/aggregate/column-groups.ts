@@ -26,19 +26,49 @@ import {
 import { memoryEstimateBytes } from '../../runtime/memory-estimates.ts';
 import type { MemoryReservation } from '../../runtime/working-memory.ts';
 
+interface AccumulatorGroup {
+  readonly accumulators: readonly unknown[];
+}
+
+interface CompactGroup {
+  readonly totals: readonly unknown[];
+  readonly small: Float64Array;
+  readonly counts: readonly unknown[];
+}
+
+function hasAccumulators(group: object): group is AccumulatorGroup {
+  return 'accumulators' in group && Array.isArray(group.accumulators);
+}
+
+function hasCompactState(group: object): group is CompactGroup {
+  return 'totals' in group && Array.isArray(group.totals) &&
+    'small' in group && group.small instanceof Float64Array &&
+    'counts' in group && Array.isArray(group.counts);
+}
+
+function isSqlRow(value: unknown): value is SqlRow {
+  return Array.isArray(value);
+}
+
+function groupExample(group: object): SqlRow {
+  if ('example' in group && isSqlRow(group.example)) {
+    return group.example;
+  }
+  if ('row' in group && isSqlRow(group.row)) {
+    return group.row;
+  }
+  return [];
+}
+
 function groupStateBytes(group: object): number {
-  const accumulators = Reflect.get(group, 'accumulators');
-  if (Array.isArray(accumulators)) {
-    return Math.max(1, accumulators.length) *
+  if (hasAccumulators(group)) {
+    return Math.max(1, group.accumulators.length) *
       memoryEstimateBytes.aggregateState;
   }
-  const totals = Reflect.get(group, 'totals');
-  const small = Reflect.get(group, 'small');
-  const counts = Reflect.get(group, 'counts');
-  if (Array.isArray(totals) && small instanceof Float64Array &&
-    Array.isArray(counts)) {
+  if (hasCompactState(group)) {
     return memoryEstimateBytes.aggregateState +
-      totals.length * 8 + small.byteLength + counts.length * 16;
+      group.totals.length * 8 + group.small.byteLength +
+      group.counts.length * 16;
   }
   return memoryEstimateBytes.aggregateState;
 }
@@ -48,9 +78,8 @@ function reserveGroup(
   group: object,
   key: SqlValue,
 ): void {
-  const example = Reflect.get(group, 'example') ?? Reflect.get(group, 'row');
   memory?.row(
-    Array.isArray(example) ? example : [],
+    groupExample(group),
     memoryEstimateBytes.aggregateGroupRow + groupStateBytes(group),
   );
   memory?.value(key, memoryEstimateBytes.hashEntryKey);

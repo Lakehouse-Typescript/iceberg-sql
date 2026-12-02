@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { memoryTable, SqlSession } from '../../../src/index.ts';
-import type { SqlCatalog } from '../../../src/iceberg/catalog/catalog.ts';
 import type {
-  IcebergScanTable,
+  CatalogTable,
+  SqlCatalog,
+} from '../../../src/iceberg/catalog/catalog.ts';
+import type {
   TableProvider,
 } from '../../../src/table-source/source.ts';
 
@@ -139,7 +141,7 @@ test('creates and replaces tables from query rows', async () => {
 
 test('resolves repeated catalog table references with a single load', async () => {
   let loads = 0;
-  const table: IcebergScanTable = {
+  const table: CatalogTable = {
     schema: { fields: [{ name: 'id', type: 'int' }] },
     async *scanColumns({ columns }) {
       yield {
@@ -185,7 +187,7 @@ test('resolves metadata tables attached to registered providers', async () => {
 test('falls back from missing catalog metadata tables to their parent table', async () => {
   const missing = Object.assign(new Error('Table not found'), { status: 404 });
   const loads: string[] = [];
-  const table: IcebergScanTable = {
+  const table: CatalogTable = {
     schema: { fields: [{ name: 'id', type: 'int' }] },
     async *scanColumns() {},
     async *scanMetadata(name) {

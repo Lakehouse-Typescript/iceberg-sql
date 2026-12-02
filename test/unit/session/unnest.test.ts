@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type { Expr, From } from '../../../src/parser/ast.ts';
+import type { Expr, From, Join } from '../../../src/parser/ast.ts';
 import type { ScopeColumn } from '../../../src/expression/expression.ts';
 import type { Relation } from '../../../src/query-plan/plan.ts';
-import type { SqlRow } from '../../../src/values/values.ts';
+import type { SqlRow, SqlValue } from '../../../src/values/values.ts';
 import { unnestColumns, unnestRelation } from '../../../src/session/unnest.ts';
 
 type UnnestFrom = Extract<From, { type: 'unnest' }>;
@@ -93,9 +93,9 @@ test('unnests typed maps and preserves ordinality', async () => {
     type: 'map',
     icebergFieldType: { type: 'map', key: 'string', value: 'int' },
   };
-  const map = {
-    kind: 'map' as const,
-    entries: [['color', 'blue'], ['size', 3]] as const,
+  const map: SqlValue = {
+    kind: 'map',
+    entries: [['color', 'blue'], ['size', 3]],
   };
   const result = unnestRelation(
     unnest({ type: 'ref', name: 'attributes' }, {
@@ -145,12 +145,13 @@ test('LEFT UNNEST applies its predicate and null-extends unmatched inputs', asyn
 
 test('rejects unsupported UNNEST joins and runtime scalar values', async () => {
   const input = relation([listColumn], [['not a list']]);
-  for (const join of [
-    { type: 'RIGHT JOIN' as const },
-    { type: 'FULL JOIN' as const },
-    { type: 'INNER JOIN' as const, using: [{ name: 'item' }] },
-    { type: 'CROSS JOIN' as const, natural: true },
-  ]) {
+  const unsupported = [
+    { type: 'RIGHT JOIN' },
+    { type: 'FULL JOIN' },
+    { type: 'INNER JOIN', using: [{ name: 'item' }] },
+    { type: 'CROSS JOIN', natural: true },
+  ] satisfies Join[];
+  for (const join of unsupported) {
     assert.throws(
       () => unnestRelation(unnest(undefined, { join }), input, []),
       { sqlCode: 'UNSUPPORTED_FEATURE' },
