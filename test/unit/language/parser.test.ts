@@ -360,3 +360,16 @@ test('accepts long flat expression chains within their separate limit', async ()
     message: /SQL nesting exceeds 256 levels/,
   });
 });
+
+test('rejects OUTER before LEFT SEMI and LEFT ANTI joins', async () => {
+  const sql = new SqlSession();
+  for (const type of ['SEMI', 'ANTI']) {
+    await assert.rejects(
+      sql.query(
+        `SELECT a.id FROM (VALUES (1)) a(id) ` +
+          `LEFT OUTER ${type} JOIN (VALUES (1)) b(id) ON a.id = b.id`,
+      ),
+      { sqlCode: 'SYNTAX_ERROR', message: /OUTER is not valid/ },
+    );
+  }
+});

@@ -113,6 +113,14 @@ export function namedJoinColumns(
     );
     return pair;
   });
+  if (join.type === 'SEMI JOIN' || join.type === 'ANTI JOIN') {
+    return {
+      names,
+      pairs,
+      columns: left,
+      project: (row) => left.map((_column, index) => joinValue(row, index)),
+    };
+  }
   const full = join.type === 'FULL JOIN';
   const fromRight = join.type === 'RIGHT JOIN';
   const sources = [...left, ...right];

@@ -73,6 +73,7 @@ export function unnestRelation(
   maxStringLength?: number,
 ): Relation {
   const join = from.join?.type;
+  const leftOnly = join === 'SEMI JOIN' || join === 'ANTI JOIN';
   if (
     join === 'RIGHT JOIN' ||
     join === 'FULL JOIN' ||
@@ -87,7 +88,8 @@ export function unnestRelation(
   const appended = unnestColumns(
     from, input.columns, parameters, maxStringLength,
   );
-  const columns = [...input.columns, ...appended];
+  const joinColumns = [...input.columns, ...appended];
+  const columns = leftOnly ? input.columns : joinColumns;
   const evaluate = compileExpression(from.value, {
     columns: input.columns,
     parameters,
@@ -95,7 +97,7 @@ export function unnestRelation(
   });
   const test =
     from.join?.on && compileExpression(from.join.on, {
-      columns, parameters, maxStringLength,
+      columns: joinColumns, parameters, maxStringLength,
     });
   const nulls = appended.map(() => null);
   const mapWidth = from.ordinality ? 3 : 2;
@@ -134,10 +136,21 @@ export function unnestRelation(
               continue;
             }
             matched = true;
-            yield result;
+            if (!leftOnly) {
+              yield result;
+              continue;
+            }
+            if (join === 'SEMI JOIN') {
+              break;
+            }
           }
         }
-        if (!matched && join === 'LEFT JOIN') {
+        if (
+          leftOnly &&
+          (join === 'ANTI JOIN' ? !matched : matched)
+        ) {
+          yield row;
+        } else if (!matched && join === 'LEFT JOIN') {
           yield [...row, ...nulls];
         }
       }

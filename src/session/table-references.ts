@@ -182,7 +182,8 @@ function visitTableReferences(
       const placement =
         blocked ??
         blockedOnLeft ??
-        (join === 'LEFT JOIN' || join === 'FULL JOIN' ? join : undefined);
+        (join === 'LEFT JOIN' || join === 'FULL JOIN' ||
+            join === 'ANTI JOIN' ? join : undefined);
       visitSource(source, common, placement);
       if (source.join?.on) {
         expression(source.join.on, common, blocked ?? blockedOnLeft);

@@ -2,7 +2,6 @@ import type {
   Expr,
   From,
   Join,
-  JoinType,
   OrderBy,
   QName,
   SelectFromStatement,
@@ -346,7 +345,7 @@ export abstract class QueryParser extends LiteralParser {
         continue;
       }
       const natural = this.take('natural');
-      const type = this.#joinType();
+      const type = this.joinType();
       if (natural && (!type || type === 'CROSS JOIN')) {
         this.error('Expected INNER, LEFT, RIGHT or FULL JOIN after NATURAL');
       }
@@ -387,7 +386,7 @@ export abstract class QueryParser extends LiteralParser {
       if (ordinality) {
         this.expect('ordinality');
       }
-      const alias = this.alias()?.name;
+      const alias = this.sourceAlias()?.name;
       return {
         type: 'unnest',
         value,
@@ -430,7 +429,7 @@ export abstract class QueryParser extends LiteralParser {
       this.expect(')');
     }
     const snapshot = range ? undefined : this.#snapshot();
-    const alias = this.alias()?.name;
+    const alias = this.sourceAlias()?.name;
     const columnNames = alias === undefined ? undefined : this.columnNames();
     return {
       type: 'table',
@@ -441,7 +440,7 @@ export abstract class QueryParser extends LiteralParser {
   }
 
   #derivedSource(statement: SelectStatement, width?: number): From {
-    const alias = this.alias()?.name;
+    const alias = this.sourceAlias()?.name;
     if (alias === undefined && statement.type !== 'values') {
       this.error('Expected an alias for the derived table');
     }
@@ -475,28 +474,5 @@ export abstract class QueryParser extends LiteralParser {
     this.expect('as');
     this.expect('of');
     return { kind, value: this.expression() };
-  }
-
-  #joinType(): JoinType | undefined {
-    if (this.take('join')) {
-      return 'INNER JOIN';
-    }
-    const types: readonly (readonly [string, JoinType])[] = [
-      ['inner', 'INNER JOIN'],
-      ['cross', 'CROSS JOIN'],
-      ['left', 'LEFT JOIN'],
-      ['right', 'RIGHT JOIN'],
-      ['full', 'FULL JOIN'],
-    ];
-    for (const [first, type] of types) {
-      if (!this.take(first)) {
-        continue;
-      }
-      if (first === 'left' || first === 'right' || first === 'full') {
-        this.take('outer');
-      }
-      this.expect('join');
-      return type;
-    }
   }
 }

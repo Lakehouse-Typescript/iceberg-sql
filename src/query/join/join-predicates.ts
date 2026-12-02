@@ -106,6 +106,7 @@ export function scanConditions(
 ): PredicateCandidate[][] {
   const filters: PredicateCandidate[][] = sources.map(() => []);
   const nullable = new Set<number>();
+  const hidden = new Set<number>();
   let group = 0;
   for (const [index, { join }] of sources.entries()) {
     if (!join) {
@@ -113,7 +114,12 @@ export function scanConditions(
       continue;
     }
     const terms = impliedConjunctions(join.on);
-    if (join.type !== 'LEFT JOIN' && join.type !== 'FULL JOIN') {
+    if (
+      join.type !== 'LEFT JOIN' &&
+      join.type !== 'FULL JOIN' &&
+      join.type !== 'SEMI JOIN' &&
+      join.type !== 'ANTI JOIN'
+    ) {
       for (let left = group; left < index; left++) {
         if (!nullable.has(left)) {
           requireValue(filters[left], 'Missing left scan filter').push(
@@ -135,9 +141,12 @@ export function scanConditions(
     if (join.type === 'LEFT JOIN' || join.type === 'FULL JOIN') {
       nullable.add(index);
     }
+    if (join.type === 'SEMI JOIN' || join.type === 'ANTI JOIN') {
+      hidden.add(index);
+    }
   }
   for (const [index, filter] of filters.entries()) {
-    if (!nullable.has(index)) {
+    if (!nullable.has(index) && !hidden.has(index)) {
       filter.push(...where);
     }
   }

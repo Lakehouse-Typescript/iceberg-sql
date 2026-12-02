@@ -1,4 +1,4 @@
-import type { Name, QName } from './ast.ts';
+import type { JoinType, Name, QName } from './ast.ts';
 import { SqlError, SqlSyntaxError } from '../shared/errors.ts';
 import { tokenize } from './tokenize.ts';
 import type { Token } from './tokenize.ts';
@@ -174,6 +174,66 @@ export abstract class TokenParser {
   protected alias(): Name | undefined {
     if (this.take('as') || this.canName()) {
       return this.name();
+    }
+  }
+
+  protected sourceAlias(): Name | undefined {
+    if (
+      (this.has('semi') || this.has('anti')) &&
+      this.has('join', 1)
+    ) {
+      return;
+    }
+    return this.alias();
+  }
+
+  protected joinType(): JoinType | undefined {
+    if (this.take('join')) {
+      return 'INNER JOIN';
+    }
+    const types: readonly (readonly [string, JoinType])[] = [
+      ['inner', 'INNER JOIN'],
+      ['cross', 'CROSS JOIN'],
+      ['semi', 'SEMI JOIN'],
+      ['anti', 'ANTI JOIN'],
+      ['left', 'LEFT JOIN'],
+      ['right', 'RIGHT JOIN'],
+      ['full', 'FULL JOIN'],
+    ];
+    for (const [first, type] of types) {
+      if (!this.take(first)) {
+        continue;
+      }
+      let outer = false;
+      if (first === 'left' || first === 'right' || first === 'full') {
+        outer = this.take('outer');
+      }
+      if (first === 'left' && this.has('semi')) {
+        if (outer) {
+          this.error('OUTER is not valid for SEMI JOIN');
+        }
+        this.position++;
+        this.expect('join');
+        return 'SEMI JOIN';
+      }
+      if (first === 'left' && this.has('anti')) {
+        if (outer) {
+          this.error('OUTER is not valid for ANTI JOIN');
+        }
+        this.position++;
+        this.expect('join');
+        return 'ANTI JOIN';
+      }
+      if (first === 'semi') {
+        this.expect('join');
+        return 'SEMI JOIN';
+      }
+      if (first === 'anti') {
+        this.expect('join');
+        return 'ANTI JOIN';
+      }
+      this.expect('join');
+      return type;
     }
   }
 

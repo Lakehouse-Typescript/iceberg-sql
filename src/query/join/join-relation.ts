@@ -24,6 +24,10 @@ import { executeJoin } from './join-execution.ts';
 
 const unpreservedJoinBuildCostRatio = 4;
 
+function leftOnlyJoin(type: JoinType): boolean {
+  return type === 'SEMI JOIN' || type === 'ANTI JOIN';
+}
+
 export function explicitJoin(
   left: Relation,
   right: Relation,
@@ -125,19 +129,27 @@ function projection(
   named: NamedJoinColumns | undefined,
   required?: ReadonlySet<ScopeColumn>,
 ) {
+  const leftOnly = leftOnlyJoin(type);
+  const output = leftOnly ? columns.slice(0, leftWidth) : columns;
   const retained =
     required &&
-    columns.flatMap((column, position) =>
+    output.flatMap((column, position) =>
       required.has(column) ? [position] : [],
     );
-  const kept = retained?.length === columns.length ? undefined : retained;
+  let kept = retained;
+  if (leftOnly) {
+    kept ??= output.map((_column, position) => position);
+  } else if (retained?.length === columns.length) {
+    kept = undefined;
+  }
   const leftSlots = kept?.filter((slot) => slot < leftWidth) ?? [];
   const rightSlots =
     kept
       ?.filter((slot) => slot >= leftWidth)
       .map((slot) => slot - leftWidth) ?? [];
-  const visible =
-    kept?.map((position) => joinColumn(columns, position)) ?? columns;
+  const visible = leftOnly
+    ? leftSlots.map((position) => joinColumn(columns, position))
+    : kept?.map((position) => joinColumn(columns, position)) ?? columns;
   const nullable = visible.map((column, index) => {
     const position = kept?.[index] ?? index;
     const nullExtended = position < leftWidth
@@ -151,11 +163,12 @@ function projection(
         }
       : column;
   });
-  const project =
-    named?.project ??
-    (kept
-      ? (row: SqlRow) => kept.map((position) => joinValue(row, position))
-      : (row: SqlRow) => row);
+  const project = leftOnly
+    ? (row: SqlRow) => leftSlots.map((position) => joinValue(row, position))
+    : named?.project ??
+      (kept
+        ? (row: SqlRow) => kept.map((position) => joinValue(row, position))
+        : (row: SqlRow) => row);
   return { kept, leftSlots, rightSlots, visible: nullable, project };
 }
 
@@ -201,11 +214,13 @@ export function joinRelations(
     named,
     required,
   );
-  const preserveLeft = type === 'LEFT JOIN' || type === 'FULL JOIN';
+  const leftOnly = leftOnlyJoin(type);
+  const preserveLeft = type === 'LEFT JOIN' || type === 'FULL JOIN' ||
+    leftOnly;
   const preserveRight = type === 'RIGHT JOIN' || type === 'FULL JOIN';
   const leftSize = rowsFor(left);
   const rightSize = rowsFor(right);
-  const defaultBuildRight = preferRightBuild(
+  const defaultBuildRight = leftOnly || preferRightBuild(
     leftSize,
     rightSize,
     preserveLeft,
@@ -230,6 +245,7 @@ export function joinRelations(
   const execution = executeJoin({
     left,
     right,
+    type,
     keys,
     leftKeys: keys.map(([index]) => index),
     rightKeys: keys.map(([, index]) => index),
@@ -247,10 +263,12 @@ export function joinRelations(
     canPropagate,
   });
   return profiled({
-    columns: named?.columns ?? visible,
+    columns: leftOnly ? visible : named?.columns ?? visible,
     reusableRows,
     estimatedRows: Math.max(
-      estimateJoin(left, right, keys),
+      leftOnly
+        ? Math.min(estimateJoin(left, right, keys), leftSize)
+        : estimateJoin(left, right, keys),
       preserveLeft ? leftSize : 0,
       preserveRight ? rightSize : 0,
     ),

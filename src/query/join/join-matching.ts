@@ -35,6 +35,81 @@ export type ColumnJoinMatch = (
   entry: JoinEntry,
 ) => SqlRow;
 
+type Candidates = JoinEntry | JoinEntry[] | undefined;
+
+interface MatchVisitState {
+  visited: number;
+}
+
+function* syncLeftOnlyRow(
+  plan: JoinExecutionPlan,
+  row: SqlRow,
+  candidates: Candidates,
+  match: JoinMatch,
+  reusableProbe: boolean | undefined,
+  project: (row: SqlRow) => SqlRow,
+): Generator<SqlRow, void, unknown> {
+  let matched: SqlRow | undefined;
+  if (Array.isArray(candidates)) {
+    for (const entry of candidates) {
+      matched = match(row, entry);
+      if (matched) {
+        break;
+      }
+    }
+  } else if (candidates) {
+    matched = match(row, candidates, reusableProbe);
+  }
+  if (plan.type === 'SEMI JOIN' ? matched : !matched) {
+    yield matched ?? project(row);
+  }
+}
+
+async function* asyncLeftOnlyRow(
+  plan: JoinExecutionPlan,
+  row: SqlRow,
+  candidates: Candidates,
+  match: JoinMatch,
+  reusableProbe: boolean | undefined,
+  project: (row: SqlRow) => SqlRow,
+  signal: AbortSignal | undefined,
+  state: MatchVisitState,
+): AsyncGenerator<SqlRow, void, unknown> {
+  let matched: SqlRow | undefined;
+  if (Array.isArray(candidates)) {
+    for (const entry of candidates) {
+      if (signal && ++state.visited % cooperativeYieldInterval === 0 &&
+        cooperativeYieldsEnabled(signal)) {
+        await cooperativeYield(signal);
+      }
+      signal?.throwIfAborted();
+      matched = match(row, entry);
+      if (matched) {
+        break;
+      }
+    }
+  } else if (candidates) {
+    if (signal && ++state.visited % cooperativeYieldInterval === 0 &&
+      cooperativeYieldsEnabled(signal)) {
+      await cooperativeYield(signal);
+    }
+    signal?.throwIfAborted();
+    matched = match(row, candidates, reusableProbe);
+  }
+  if (plan.type === 'SEMI JOIN' ? matched : !matched) {
+    yield matched ?? project(row);
+  }
+}
+
+function* syncRows(
+  rows: Iterable<SqlRow, unknown, unknown>,
+  matchRow: (row: SqlRow) => Iterable<SqlRow, unknown, unknown>,
+): Generator<SqlRow, void, unknown> {
+  for (const row of rows) {
+    yield* matchRow(row);
+  }
+}
+
 export function matchesRows(
   plan: JoinExecutionPlan,
   inputs: JoinInputPlan,
@@ -46,15 +121,22 @@ export function matchesRows(
   const { probe, probeKeys, keepProbe, combine, build } = inputs;
   const { project, keys, coercions } = plan;
   const nullBuild = build.columns.map(() => null);
+  const leftOnly = plan.type === 'SEMI JOIN' || plan.type === 'ANTI JOIN';
   const lookup = keys.length
     ? (row: SqlRow) => {
         const key = joinKey(row, probeKeys, coercions);
         return key === null ? undefined : index.get(key);
       }
     : () => all;
-  let visited = 0;
+  const state: MatchVisitState = { visited: 0 };
   function* syncMatchedRow(row: SqlRow): Generator<SqlRow, void, unknown> {
     const candidates = lookup(row);
+    if (leftOnly) {
+      yield* syncLeftOnlyRow(
+        plan, row, candidates, match, probe.reusableRows, project,
+      );
+      return;
+    }
     let matched = false;
     if (Array.isArray(candidates)) {
       for (const entry of candidates) {
@@ -75,21 +157,27 @@ export function matchesRows(
       yield project(combine(row, nullBuild));
     }
   }
-  function* syncRows(
-    rows: Iterable<SqlRow, unknown, unknown>,
-  ): Generator<SqlRow, void, unknown> {
-    for (const row of rows) {
-      yield* syncMatchedRow(row);
-    }
-  }
   async function* matchedRow(
     row: SqlRow,
   ): AsyncGenerator<SqlRow, void, unknown> {
     const candidates = lookup(row);
+    if (leftOnly) {
+      yield* asyncLeftOnlyRow(
+        plan,
+        row,
+        candidates,
+        match,
+        probe.reusableRows,
+        project,
+        signal,
+        state,
+      );
+      return;
+    }
     let matched = false;
     if (Array.isArray(candidates)) {
       for (const entry of candidates) {
-        if (signal && ++visited % cooperativeYieldInterval === 0) {
+        if (signal && ++state.visited % cooperativeYieldInterval === 0) {
           if (cooperativeYieldsEnabled(signal)) {
             await cooperativeYield(signal);
           }
@@ -102,7 +190,7 @@ export function matchesRows(
         }
       }
     } else if (candidates) {
-      if (signal && ++visited % cooperativeYieldInterval === 0) {
+      if (signal && ++state.visited % cooperativeYieldInterval === 0) {
         if (cooperativeYieldsEnabled(signal)) {
           await cooperativeYield(signal);
         }
@@ -122,7 +210,7 @@ export function matchesRows(
     rows: RowBatch,
   ): AsyncGenerator<SqlRow, void, unknown> {
     for await (const row of rows) {
-      if (signal && ++visited % cooperativeYieldInterval === 0) {
+      if (signal && ++state.visited % cooperativeYieldInterval === 0) {
         if (cooperativeYieldsEnabled(signal)) {
           await cooperativeYield(signal);
         }
@@ -135,7 +223,7 @@ export function matchesRows(
     if (signal || isAsyncIterable(rows)) {
       return asyncRows(rows);
     }
-    return syncRows(rows);
+    return syncRows(rows, syncMatchedRow);
   };
 }
 

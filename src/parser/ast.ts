@@ -247,6 +247,8 @@ export interface OrderBy {
 export type JoinType =
   | 'INNER JOIN'
   | 'CROSS JOIN'
+  | 'SEMI JOIN'
+  | 'ANTI JOIN'
   | 'LEFT JOIN'
   | 'RIGHT JOIN'
   | 'FULL JOIN';

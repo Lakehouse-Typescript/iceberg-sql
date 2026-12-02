@@ -1,4 +1,5 @@
 import type { Evaluate } from '../../expression/expression.ts';
+import type { JoinType } from '../../parser/ast.ts';
 import {
   batchesFor, flattenBatches, forEachRow, transformBatches,
 } from '../../query-plan/plan.ts';
@@ -41,6 +42,7 @@ import type { MemoryReservation } from '../../runtime/working-memory.ts';
 export interface JoinExecutionPlan {
   readonly left: Relation;
   readonly right: Relation;
+  readonly type: JoinType;
   readonly keys: readonly [number, number][];
   readonly leftKeys: readonly number[];
   readonly rightKeys: readonly number[];
@@ -303,6 +305,8 @@ function columnMatcher(
   if (
     plan.predicates.length ||
     plan.named ||
+    plan.type === 'SEMI JOIN' ||
+    plan.type === 'ANTI JOIN' ||
     keepBuild ||
     plan.keys.length !== 1 ||
     probeKey === undefined
@@ -377,13 +381,15 @@ async function prepare(
   const { probe, keepProbe } = inputs;
   const { all, index } = await buildIndex(plan, inputs, signal, memory);
   const match = matcher(plan, inputs);
-  const column = columnProbeKey(
-    inputs,
-    index.size,
-    Boolean(memory) ||
-      !probe.supportsRuntimeFilter ||
-      index.size <= smallIndexKeyCap,
-  );
+  const column = plan.type === 'SEMI JOIN' || plan.type === 'ANTI JOIN'
+    ? undefined
+    : columnProbeKey(
+        inputs,
+        index.size,
+        Boolean(memory) ||
+          !probe.supportsRuntimeFilter ||
+          index.size <= smallIndexKeyCap,
+      );
   if (
     !memory &&
     probe.supportsRuntimeFilter &&
@@ -406,8 +412,11 @@ async function prepare(
 export function executeJoin(plan: JoinExecutionPlan) {
   const defaultProbe = plan.defaultBuildRight ? plan.left : plan.right;
   const operator = plan.keys.length ? 'HashJoin' : 'NestedLoopJoin';
-  const factorizedRows = factorizedAggregateRows(plan);
-  const factorizedGroups = factorizedAggregateGroups(plan);
+  const leftOnly = plan.type === 'SEMI JOIN' || plan.type === 'ANTI JOIN';
+  const factorizedRows = leftOnly ? undefined : factorizedAggregateRows(plan);
+  const factorizedGroups = leftOnly
+    ? undefined
+    : factorizedAggregateGroups(plan);
   const batches =
     defaultProbe.batches &&
     async function* (
