@@ -4,6 +4,7 @@ import {
   signed64Bits,
 } from '../../values/constants.ts';
 import { eraseAggregateState } from './aggregate-functions.ts';
+import { approximateDistinctKernel } from './approximate-distinct.ts';
 import type {
   AggregateKernel,
   AggregateName,
@@ -99,14 +100,12 @@ function decimalSumKernel(
   input: DecimalType | undefined,
 ): AggregateKernel<DecimalSumState> {
   const mean = name === 'avg';
-  const precision = mean
-    ? undefined
-    : decimalAggregateType(
-        'sum',
-        input ?? { precision: maximumDecimalPrecision, scale: 0 },
-      ).precision;
-  const limit = precision === undefined ? undefined : power10(precision);
-  const numberLimit = precision === undefined ? undefined : Number(limit);
+  const sumPrecision = decimalAggregateType(
+    'sum',
+    input ?? { precision: maximumDecimalPrecision, scale: 0 },
+  ).precision;
+  const limit = power10(sumPrecision);
+  const numberLimit = Number(limit);
   function accumulate(
     state: DecimalSumState,
     coefficient: number | bigint,
@@ -134,14 +133,11 @@ function decimalSumKernel(
     }
   }
   function checkSumRange(state: DecimalSumState) {
-    if (limit === undefined || state.scale === undefined) {
+    if (state.scale === undefined) {
       return;
     }
     if (typeof state.coefficient === 'number') {
-      if (
-        numberLimit === undefined ||
-        numberLimit > Number.MAX_SAFE_INTEGER
-      ) {
+      if (numberLimit > Number.MAX_SAFE_INTEGER) {
         return;
       }
       if (
@@ -195,6 +191,7 @@ function decimalSumKernel(
       }
       const merged = { ...left, count: left.count + right.count };
       accumulate(merged, right.coefficient, right.scale);
+      checkSumRange(merged);
       return merged;
     },
     finish({ coefficient, scale, count }) {
@@ -250,15 +247,10 @@ function integerSumKernel(mean: boolean): AggregateKernel<IntegerSumState> {
       }
     },
     merge(left, right) {
-      let value: IntegerSumState['value'];
-      if (left.value === null) {
-        value = right.value;
-      } else if (right.value === null) {
-        value = left.value;
-      } else {
-        value = BigInt(left.value) + BigInt(right.value);
-      }
-      return { value, count: left.count + right.count };
+      return {
+        value: combine(left.value, right.value),
+        count: left.count + right.count,
+      };
     },
     finish: ({ value, count }) => {
       if (value === null) {
@@ -434,12 +426,17 @@ export function aggregateKernel(
   input: SqlType,
   ignoreNulls: boolean,
   decimalInput?: DecimalType,
+  precomputedDistinctEstimate?: number,
 ): AggregateKernel<object> {
   switch (name) {
     case 'count':
     case 'count_if':
     case 'regr_count':
       return eraseAggregateState(countKernel(name));
+    case 'approx_count_distinct':
+      return eraseAggregateState(
+        approximateDistinctKernel(precomputedDistinctEstimate),
+      );
     case 'sum':
     case 'avg':
       if (input === 'decimal') {

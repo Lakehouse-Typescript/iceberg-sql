@@ -170,6 +170,24 @@ test('binds column decimal coefficients, compacts small values, and caches reads
   const wideVectors = [coefficientVector([9007199254740993n], 2)];
   assert.equal(wide.read(wideVectors, 0), 9007199254740993n);
   assert.equal(wide.bind?.(wideVectors)?.(0), 9007199254740993n);
+
+  const scaledSum = coefficient(
+    expression('amount + 1.234'), expressionContext,
+  );
+  assert(scaledSum);
+  assert.equal(scaledSum.scale, 3);
+  assert.equal(scaledSum.read(vectors, 0), 2434);
+  assert.equal(scaledSum.read(vectors, 1), null);
+  const readScaledSum = scaledSum.bind?.(vectors);
+  assert(readScaledSum);
+  assert.equal(readScaledSum(0), 2434);
+  assert.equal(readScaledSum(1), null);
+
+  const product = coefficient(expression('amount * 1.50'), expressionContext);
+  assert(product);
+  assert.equal(product.scale, 4);
+  assert.equal(product.read(vectors, 0), 18_000);
+  assert.equal(product.bind?.(vectors)?.(0), 18_000);
 });
 
 test('compiles decimal column expressions and preserves exact integer arithmetic', () => {
@@ -186,6 +204,13 @@ test('compiles decimal column expressions and preserves exact integer arithmetic
       vectors: [coefficientVector([120n], 2)], index: 0,
     }), expected);
   }
+  const nullResult = compileDecimalColumn(
+    expression('amount + 1.25'), expressionContext,
+  );
+  assert(nullResult);
+  assert.equal(nullResult({
+    vectors: [coefficientVector([null], 2)], index: 0,
+  }), null);
   const higherScale = compileDecimalColumn(
     expression('amount + 1.234'), expressionContext,
   );
@@ -248,6 +273,19 @@ test('returns no coefficient for unsupported, computed, and nested expressions',
     compileDecimalColumn(
       expression('amount + abs(1.0)'), unsupportedDecimalContext,
     ),
+    undefined,
+  );
+  const maximumPrecisionContext = context([
+    { name: 'amount', type: 'decimal', icebergType: 'decimal(38,2)' },
+  ]);
+  assert.equal(
+    rowCoefficient(
+      expression('amount + 1.00'), maximumPrecisionContext,
+    ),
+    undefined,
+  );
+  assert.equal(
+    coefficient(expression('amount + 1.00'), maximumPrecisionContext),
     undefined,
   );
 

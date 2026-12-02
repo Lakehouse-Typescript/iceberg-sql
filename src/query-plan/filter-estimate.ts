@@ -58,7 +58,7 @@ function combine(
 
 function distinctCount(column?: Column): number | undefined {
   const count = column?.distinctValues;
-  return count !== undefined && Number.isFinite(count) && count >= 1
+  return count !== undefined && Number.isFinite(count) && count >= 0
     ? count
     : undefined;
 }
@@ -90,6 +90,9 @@ function filteredRows(
       distinctCount(columns[slot]),
       'Missing distinct count for filter domain',
     );
+    if (distinctValueCount === 0) {
+      return 0;
+    }
     matchingFraction *= Math.min(1, values.size / distinctValueCount);
   }
   return matchingFraction === 1
@@ -130,7 +133,7 @@ export function estimateScanFilterRows(
     const slot = columns.findIndex(
       ({ name }) => name === predicate.column[0],
     );
-    if (!distinctCount(columns[slot])) {
+    if (distinctCount(columns[slot]) === undefined) {
       return;
     }
     return {

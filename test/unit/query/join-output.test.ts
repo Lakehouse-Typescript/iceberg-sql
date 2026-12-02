@@ -18,9 +18,6 @@ test('merges named join keys for semi, left, and right joins', () => {
   assert.equal(
     namedJoinColumns(left, right, { type: 'INNER JOIN' }), undefined,
   );
-  assert.equal(
-    namedJoinColumns(left, right, { type: 'INNER JOIN' }), undefined,
-  );
 
   const semi = namedJoinColumns(left, right, {
     type: 'SEMI JOIN', using: [{ name: 'id' }],

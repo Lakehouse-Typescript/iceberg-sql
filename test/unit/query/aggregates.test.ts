@@ -14,10 +14,41 @@ import type {
   TableProvider,
 } from '../../../src/index.ts';
 import type {
+  ExpressionContext,
+  ScopeColumn,
+} from '../../../src/expression/expression.ts';
+import {
+  factorizedAggregateGroups,
+  factorizedAggregateRows,
+} from '../../../src/query/join/join-factorized-aggregate.ts';
+import type {
+  JoinExecutionPlan,
+} from '../../../src/query/join/join-execution.ts';
+import type { Relation } from '../../../src/query-plan/plan.ts';
+import type { SqlRow } from '../../../src/values/values.ts';
+import type {
   IcebergScanOptions, ScanTelemetry,
 } from '../../../src/table-source/source.ts';
 import { requireValue } from '../../../src/shared/require-value.ts';
+import {
+  statisticsKernel,
+} from '../../../src/query/aggregate/aggregate-statistics.ts';
+import {
+  aggregateKernel,
+} from '../../../src/query/aggregate/aggregate-kernels.ts';
+import {
+  specification,
+} from '../../../src/query/aggregate/aggregate-specification.ts';
+import {
+  prepareAggregateSpecifications,
+} from '../../../src/query/aggregate/aggregate-prepare.ts';
+import {
+  approximateDistinctKernel,
+} from '../../../src/query/aggregate/approximate-distinct.ts';
+import type { ExprCall } from '../../../src/parser/ast.ts';
+import { parseSql } from '../../../src/parser/parse.ts';
 import { loadPartitionProgram } from '../../helpers/fixture-values.ts';
+import { interval } from '../../../src/values/interval.ts';
 
 const list = (...elements: SqlValue[]) => ({ kind: 'list', elements });
 
@@ -27,6 +58,16 @@ function near(actual: SqlValue | undefined, expected: number): void {
     Math.abs(actual - expected) <= 1e-12 * Math.max(1, Math.abs(expected)),
     `Expected ${expected}, received ${actual}`,
   );
+}
+
+function aggregateCall(sql: string): ExprCall {
+  const statement = parseSql(`SELECT ${sql}`);
+  if (
+    statement.type !== 'select' || statement.columns[0]?.expr.type !== 'call'
+  ) {
+    throw new Error(`Expected an aggregate call: ${sql}`);
+  }
+  return statement.columns[0].expr;
 }
 
 test('aggregates projected in-memory columns with the same exact and null semantics as rows', async () => {
@@ -101,6 +142,264 @@ test('aggregates projected in-memory columns with the same exact and null semant
     (await db.query('SELECT sum(v) OVER () FROM integers')).rows,
     [[2n], [2n], [2n]],
   );
+});
+
+test('binds aggregate filters, vectors, distinct counts, and weighted rows', () => {
+  const context: ExpressionContext = {
+    columns: [{ name: 'v', type: 'integer' }],
+    parameters: [],
+  };
+  const rowsCount = specification(aggregateCall('COUNT(*)'), context, true);
+  assert.equal(rowsCount.vector?.slot, 'rows');
+  const rowsState = rowsCount.create();
+  rowsCount.addFactorized?.(rowsState, 4n, 1n);
+  assert.equal(rowsCount.finish(rowsState), 4n);
+
+  const vectorSum = specification(aggregateCall('SUM(v)'), context, true);
+  assert.equal(vectorSum.vector?.slot, 0);
+  const sumState = vectorSum.create();
+  vectorSum.add(sumState, [2]);
+  vectorSum.add(sumState, [3]);
+  assert.equal(vectorSum.finish(sumState), 5n);
+  assert.throws(
+    () => vectorSum.addWeighted(sumState, [1], 2n),
+    { sqlCode: 'INTERNAL_ERROR' },
+  );
+
+  const weightedCount = specification(
+    aggregateCall('COUNT(v)'), context,
+  );
+  const weightedState = weightedCount.create();
+  weightedCount.addWeighted(weightedState, [1], 0n);
+  weightedCount.addWeighted(weightedState, [null], 2n);
+  weightedCount.addWeighted(weightedState, [1], 3n);
+  assert.equal(weightedCount.finish(weightedState), 3n);
+  assert.throws(
+    () => weightedCount.addFactorized?.(weightedState, 1n, 1n),
+    { sqlCode: 'INTERNAL_ERROR' },
+  );
+
+  const distinctCount = specification(
+    aggregateCall('COUNT(DISTINCT v)'), context, true,
+  );
+  assert.equal(distinctCount.vector?.slot, 0);
+  const distinctState = distinctCount.create();
+  distinctCount.add(distinctState, [1]);
+  distinctCount.add(distinctState, [1]);
+  distinctCount.add(distinctState, [null]);
+  assert.equal(distinctCount.finish(distinctState), 1n);
+  distinctCount.addWeighted(distinctState, [2], 3n);
+  assert.equal(distinctCount.finish(distinctState), 2n);
+  const factorizedDistinct = distinctCount.create();
+  distinctCount.addFactorized?.(factorizedDistinct, 0n, 3n);
+  assert.equal(distinctCount.finish(factorizedDistinct), 3n);
+
+  const filtered = specification(
+    aggregateCall('COUNT(v) FILTER (WHERE v > 0)'), context, true,
+  );
+  assert.equal(filtered.vector, undefined);
+  const filteredState = filtered.create();
+  filtered.add(filteredState, [-1]);
+  filtered.add(filteredState, [2]);
+  assert.equal(filtered.finish(filteredState), 1n);
+  assert.throws(() => specification(
+    aggregateCall('COUNT(v) FILTER (WHERE 1)'), context,
+  ), { sqlCode: 'INVALID_ARGUMENT' });
+
+  const tupleCount = specification(
+    aggregateCall('COUNT(v, v + 1)'), context,
+  );
+  const tupleState = tupleCount.create();
+  tupleCount.add(tupleState, [2]);
+  tupleCount.add(tupleState, [null]);
+  assert.equal(tupleCount.finish(tupleState), 1n);
+
+  assert.throws(() => specification({
+    ...aggregateCall('COUNT(*)'), distinct: 'distinct',
+  }, context), { sqlCode: 'INVALID_ARGUMENT' });
+  assert.throws(() => specification({
+    ...aggregateCall('SUM(v)'), ignoreNulls: true,
+  }, context), { sqlCode: 'INVALID_ARGUMENT' });
+  assert.throws(() => specification(
+    aggregateCall('FIRST(v, 1)'), context,
+  ), { sqlCode: 'INVALID_ARGUMENT' });
+  assert.throws(() => specification({
+    ...aggregateCall('SUM(v)'), function: { name: 'not_an_aggregate' },
+  }, context), { sqlCode: 'INTERNAL_ERROR' });
+
+  const invalidTypes: readonly [string, ExpressionContext][] = [
+    ['SUM(v)', { columns: [{ name: 'v', type: 'string' }], parameters: [] }],
+    ['COUNT_IF(v)', context],
+    [
+      'BIT_AND(v)',
+      { columns: [{ name: 'v', type: 'decimal' }], parameters: [] },
+    ],
+    ['APPROX_COUNT_DISTINCT(v)', {
+      columns: [{ name: 'v', type: 'variant' }], parameters: [],
+    }],
+    ['MIN(v)', { columns: [{ name: 'v', type: 'map' }], parameters: [] }],
+    ['MIN_BY(v, rank)', {
+      columns: [
+        { name: 'v', type: 'integer' },
+        { name: 'rank', type: 'map' },
+      ],
+      parameters: [],
+    }],
+    ['COLLECT_SET(v)', {
+      columns: [{ name: 'v', type: 'map' }], parameters: [],
+    }],
+  ];
+  for (const [sql, invalidContext] of invalidTypes) {
+    assert.throws(() => specification(
+      aggregateCall(sql), invalidContext,
+    ), { sqlCode: 'INVALID_ARGUMENT' }, sql);
+  }
+
+  const approximate = specification(
+    aggregateCall('APPROX_COUNT_DISTINCT(v)'),
+    {
+      ...context,
+      useDistinctStatistics: true,
+      columns: [{ name: 'v', type: 'integer', distinctValues: 20 }],
+    },
+  );
+  assert.equal(approximate.finish(approximate.create()), 20n);
+
+  const decimalContext: ExpressionContext = {
+    columns: [{ name: 'v', type: 'decimal' }],
+    parameters: [],
+  };
+  const coefficientSum = specification(
+    aggregateCall('SUM(v)'),
+    decimalContext,
+    false,
+    {
+      scale: 2,
+      read: (row) => {
+        const value = row[0];
+        if (value === null) {
+          return null;
+        }
+        if (typeof value !== 'bigint') {
+          throw new Error('Expected a bigint coefficient');
+        }
+        return value;
+      },
+    },
+  );
+  const coefficientState = coefficientSum.create();
+  coefficientSum.add(coefficientState, [120n]);
+  coefficientSum.add(coefficientState, [null]);
+  assert.deepEqual(coefficientSum.finish(coefficientState), decimal('1.20'));
+
+  const repeated = aggregateCall('COUNT(v)');
+  const prepared = prepareAggregateSpecifications(
+    [repeated, { ...repeated }],
+    context,
+    context,
+    true,
+  );
+  assert.equal(prepared.specs.length, 1);
+  assert.equal(prepared.uniqueCalls.length, 1);
+});
+
+test('merges aggregate states across nulls, ties, and decimal bounds', () => {
+  const minimum = aggregateKernel('min', 'integer', false);
+  const minLeft = minimum.create();
+  const minRight = minimum.create();
+  minimum.add(minLeft, 3, null);
+  minimum.add(minRight, 4, null);
+  assert.equal(minimum.finish(minimum.merge(minimum.create(), minLeft)), 3);
+  assert.equal(minimum.finish(minimum.merge(minLeft, minimum.create())), 3);
+  assert.equal(minimum.finish(minimum.merge(minLeft, minRight)), 3);
+  assert.equal(minimum.finish(minimum.merge(minRight, minLeft)), 3);
+
+  const maximum = aggregateKernel('max', 'integer', false);
+  const maxLeft = maximum.create();
+  const maxRight = maximum.create();
+  maximum.add(maxLeft, 3, null);
+  maximum.add(maxRight, 4, null);
+  assert.equal(maximum.finish(maximum.merge(maxLeft, maxRight)), 4);
+  assert.equal(maximum.finish(maximum.merge(maxRight, maxLeft)), 4);
+
+  const disjunction = aggregateKernel('bool_or', 'boolean', false);
+  const yes = disjunction.create();
+  const no = disjunction.create();
+  disjunction.add(yes, true, null);
+  disjunction.add(no, false, null);
+  assert.equal(disjunction.finish(disjunction.merge(yes, no)), true);
+  assert.equal(disjunction.finish(disjunction.merge(no, yes)), true);
+  assert.equal(disjunction.finish(disjunction.merge(no, no)), false);
+
+  const sum = aggregateKernel('sum', 'double', false);
+  const partialSum = sum.create();
+  sum.add(partialSum, 1.5, null);
+  assert.equal(sum.finish(sum.merge(partialSum, sum.create())), 1.5);
+
+  const average = aggregateKernel('avg', 'interval day', false);
+  const partialAverage = average.create();
+  average.add(partialAverage, interval(86_400_000_000n, 'interval day'), null);
+  average.add(partialAverage, interval(172_800_000_000n, 'interval day'), null);
+  assert.deepEqual(average.finish(partialAverage),
+    interval(129_600_000_000n, 'interval day to second'));
+
+  const decimalSum = aggregateKernel(
+    'sum', 'decimal', false, { precision: 38, scale: 2 },
+  );
+  const mixedScales = decimalSum.create();
+  decimalSum.add(mixedScales, decimal('1.2'), null);
+  decimalSum.add(mixedScales, decimal('0.03'), null);
+  assert.deepEqual(decimalSum.finish(mixedScales), decimal('1.23'));
+
+  const integerDecimalSum = aggregateKernel(
+    'sum', 'decimal', false, { precision: 38, scale: 0 },
+  );
+  const overflow = integerDecimalSum.create();
+  integerDecimalSum.add(overflow, decimal('9'.repeat(38)), null);
+  assert.throws(() => integerDecimalSum.add(overflow, decimal('1'), null), {
+    sqlCode: 'NUMERIC_OUT_OF_RANGE',
+  });
+});
+
+test('merges approximate distinct registers and honors precomputed estimates', () => {
+  const kernel = approximateDistinctKernel();
+  const empty = kernel.create();
+  assert.equal(kernel.finish(empty), 0n);
+  kernel.add(empty, null, null);
+  assert.equal(kernel.finish(empty), 0n);
+
+  const left = kernel.create();
+  const right = kernel.create();
+  kernel.add(left, 'alpha', null);
+  kernel.add(left, 'beta', null);
+  kernel.add(right, 'beta', null);
+  kernel.add(right, 'gamma', null);
+  const leftEstimate = kernel.finish(left);
+  assert(typeof leftEstimate === 'bigint' && leftEstimate > 0n);
+  assert.equal(
+    kernel.finish(kernel.merge(kernel.create(), kernel.create())), 0n,
+  );
+  assert.equal(
+    kernel.finish(kernel.merge(left, kernel.create())), kernel.finish(left),
+  );
+  assert.equal(
+    kernel.finish(kernel.merge(kernel.create(), right)), kernel.finish(right),
+  );
+  const merged = kernel.merge(left, right);
+  const mergedEstimate = kernel.finish(merged);
+  assert(
+    typeof mergedEstimate === 'bigint' &&
+      mergedEstimate >= leftEstimate,
+  );
+
+  for (const estimate of [Number.NaN, Infinity, -1]) {
+    assert.equal(approximateDistinctKernel(estimate).finish({}), 0n);
+  }
+  const knownKernel = approximateDistinctKernel(4.6);
+  const known = knownKernel.create();
+  knownKernel.add(known, 'ignored', null);
+  assert.equal(knownKernel.finish(known), 5n);
+  assert.deepEqual(knownKernel.merge(known, left), {});
 });
 
 test('evaluates residual predicates before reading decimal coefficients for aggregates', async () => {
@@ -621,6 +920,276 @@ test('factorized join aggregates match the budgeted row path', async () => {
   );
 });
 
+test('summarizes factorized join rows and grouped distinct values', async () => {
+  const leftColumns: readonly ScopeColumn[] = [
+    { name: 'join_id', type: 'integer' },
+    { name: 'category', type: 'string' },
+    { name: 'entity', type: 'integer' },
+  ];
+  const rightColumns: readonly ScopeColumn[] = [
+    { name: 'join_id', type: 'integer' },
+    { name: 'bucket', type: 'string' },
+    { name: 'entity', type: 'integer' },
+  ];
+  const leftRows: readonly SqlRow[] = [
+    [1, 'a', 10],
+    [1, 'a', 10],
+    [1, 'b', null],
+    [3, 'unmatched', 30],
+    [null, 'null-key', 40],
+  ];
+  const rightRows: readonly SqlRow[] = [
+    [1, 'x', 20],
+    [1, 'y', null],
+    [2, 'right-only', 2],
+    [null, 'null-key', 3],
+  ];
+  const rows = (values: readonly SqlRow[]) => (async function* () {
+    yield* values;
+  })();
+  const relation = (
+    columns: readonly ScopeColumn[],
+    values: readonly SqlRow[],
+    columnBatches = false,
+  ): Relation => ({
+    columns,
+    plan: { operator: 'Test' },
+    rows: () => rows(values),
+    ...(columnBatches && {
+      async *columnBatches() {
+        yield {
+          rowCount: values.length,
+          vectors: columns.map((_column, slot) => ({
+            get: (index: number) => values[index]?.[slot] ?? null,
+          })),
+        };
+      },
+    }),
+  });
+  const left = relation(leftColumns, leftRows, true);
+  const right = relation(rightColumns, rightRows);
+  const plan: JoinExecutionPlan = {
+    left,
+    right,
+    type: 'INNER JOIN',
+    keys: [[0, 0]],
+    leftKeys: [0],
+    rightKeys: [0],
+    coercions: undefined,
+    predicates: [],
+    predicateSlots: undefined,
+    named: undefined,
+    kept: undefined,
+    project: (row) => row,
+    leftSlots: [0, 1, 2],
+    rightSlots: [0, 1, 2],
+    preserveLeft: false,
+    preserveRight: false,
+    defaultBuildRight: true,
+    canPropagate: undefined,
+  };
+
+  const aggregateRows = factorizedAggregateRows(plan);
+  assert(aggregateRows);
+  assert.equal(aggregateRows([6], 2), undefined);
+  assert.equal(aggregateRows([1], -1), undefined);
+  const aggregateOutput = requireValue(
+    aggregateRows([1, 4], 2), 'Expected aggregate rows',
+  );
+  assert.deepEqual(await Array.fromAsync(aggregateOutput), [
+    [null, 'a', 10, null, 'x', null, 2n],
+    [null, 'a', 10, null, 'y', null, 2n],
+    [null, 'b', null, null, 'x', null, 1n],
+    [null, 'b', null, null, 'y', null, 1n],
+  ]);
+  const rightDistinct = requireValue(
+    aggregateRows([1, 4], 5), 'Expected right distinct rows',
+  );
+  assert.deepEqual(await Array.fromAsync(rightDistinct), [
+    [null, 'a', null, null, 'x', 20, 2n],
+    [null, 'a', null, null, 'y', null, 2n],
+    [null, 'b', null, null, 'x', 20, 1n],
+    [null, 'b', null, null, 'y', null, 1n],
+  ]);
+
+  const aggregateGroups = factorizedAggregateGroups(plan);
+  assert(aggregateGroups);
+  const groupedOutput = requireValue(
+    aggregateGroups([1], 2), 'Expected aggregate groups',
+  );
+  assert.deepEqual(await Array.fromAsync(groupedOutput), [
+    {
+      row: [null, 'a', null, null, null, null],
+      rowCount: 4n,
+      distinctCount: 1n,
+    },
+    {
+      row: [null, 'b', null, null, null, null],
+      rowCount: 2n,
+      distinctCount: 0n,
+    },
+  ]);
+  const rightDistinctPlan = {
+    ...plan,
+    right: relation(rightColumns, [[1, 'x', 20], [1, 'y', null]]),
+  };
+  const rightDistinctGroups = requireValue(
+    factorizedAggregateGroups(rightDistinctPlan)?.([1, 4], 5),
+    'Expected right distinct groups',
+  );
+  const rightDistinctGroupOutput = await Array.fromAsync(rightDistinctGroups);
+  assert.deepEqual(rightDistinctGroupOutput, [
+    {
+      row: [null, 'a', null, null, 'x', null],
+      rowCount: 2n,
+      distinctCount: 1n,
+    },
+    {
+      row: [null, 'a', null, null, 'y', null],
+      rowCount: 2n,
+      distinctCount: 0n,
+    },
+    {
+      row: [null, 'b', null, null, 'x', null],
+      rowCount: 1n,
+      distinctCount: 1n,
+    },
+    {
+      row: [null, 'b', null, null, 'y', null],
+      rowCount: 1n,
+      distinctCount: 0n,
+    },
+  ]);
+
+  const repeatedAcrossKeys = {
+    ...plan,
+    left: relation(leftColumns, [[1, 'same', 10], [2, 'same', 10]]),
+    right: relation(rightColumns, [[1, 'x', 20], [2, 'y', 21]]),
+  };
+  const repeatedGroups = requireValue(
+    factorizedAggregateGroups(repeatedAcrossKeys)?.([1], 2),
+    'Expected merged key groups',
+  );
+  assert.deepEqual(await Array.fromAsync(repeatedGroups), [
+    {
+      row: [null, 'same', null, null, null, null],
+      rowCount: 2n,
+      distinctCount: 1n,
+    },
+  ]);
+
+  const bulkRows: readonly SqlRow[] = Array.from(
+    { length: 1_024 },
+    (_value, entity) => [1, 'bulk', entity],
+  );
+  const bulkPlan = {
+    ...plan,
+    left: relation(leftColumns, bulkRows, true),
+    right: relation(rightColumns, [[1, 'x', 0]]),
+  };
+  const bulkAggregateRows = factorizedAggregateRows(bulkPlan);
+  assert(bulkAggregateRows);
+  const signal = new AbortController().signal;
+  const bulkAggregateOutput = requireValue(
+    bulkAggregateRows([], 2, signal), 'Expected bulk aggregate rows',
+  );
+  const bulkOutput = await Array.fromAsync(
+    bulkAggregateOutput,
+  );
+  assert.equal(bulkOutput.length, 1_024);
+  assert.deepEqual(
+    bulkOutput[0], [null, null, 0, null, null, null, 1_024n],
+  );
+  assert.deepEqual(
+    bulkOutput.at(-1), [null, null, 1_023, null, null, null, 0n],
+  );
+
+  const streamedRight = relation(
+    rightColumns,
+    Array.from({ length: 1_024 }, (_value, entity) => [1, 'x', entity]),
+  );
+  const streamedPlan = { ...bulkPlan, right: streamedRight };
+  const streamedRows = requireValue(
+    factorizedAggregateRows(streamedPlan)?.([], 2, signal),
+    'Expected streamed aggregate rows',
+  );
+  const streamedOutput = await Array.fromAsync(streamedRows);
+  assert.equal(streamedOutput.length, 1_024);
+  assert.deepEqual(
+    streamedOutput[0], [null, null, 0, null, null, null, 1_048_576n],
+  );
+
+  const uniqueGroupsPlan = {
+    ...bulkPlan,
+    left: relation(
+      leftColumns,
+      Array.from({ length: 1_024 }, (_value, entity) => [
+        1, entity === 0 ? null : String(entity), entity,
+      ]),
+      true,
+    ),
+  };
+  const uniqueGroups = requireValue(
+    factorizedAggregateGroups(uniqueGroupsPlan)?.([1], 2, signal),
+    'Expected cooperative group summary',
+  );
+  const uniqueGroupOutput = await Array.fromAsync(uniqueGroups);
+  assert.equal(uniqueGroupOutput.length, 1_024);
+  assert.equal(uniqueGroupOutput[0]?.row[1], null);
+
+  const noMatches = {
+    ...plan,
+    right: relation(rightColumns, [[2, 'other', 1]]),
+  };
+  const emptyGroups = factorizedAggregateGroups(noMatches);
+  assert(emptyGroups);
+  const noMatchGroups = requireValue(
+    emptyGroups([], 2), 'Expected empty groups',
+  );
+  assert.deepEqual(await Array.fromAsync(noMatchGroups), [
+    {
+      row: [null, null, null, null, null, null],
+      rowCount: 0n,
+      distinctCount: 0n,
+    },
+  ]);
+  const emptyRows = factorizedAggregateRows(noMatches);
+  assert(emptyRows);
+  const noMatchRows = requireValue(
+    emptyRows([], 2), 'Expected empty rows',
+  );
+  assert.deepEqual(await Array.fromAsync(noMatchRows), []);
+
+  for (const unsupported of [
+    { ...plan, keys: [] },
+    { ...plan, predicates: [() => true] },
+    { ...plan, preserveLeft: true },
+    { ...plan, preserveRight: true },
+    {
+      ...plan,
+      named: {
+        names: [], pairs: [], columns: [], project: (row: SqlRow) => row,
+      },
+    },
+  ]) {
+    assert.equal(factorizedAggregateRows(unsupported), undefined);
+    assert.equal(factorizedAggregateGroups(unsupported), undefined);
+  }
+  const variantColumnPlan = {
+    ...plan,
+    left: relation(
+      [...leftColumns.slice(0, 2), { name: 'entity', type: 'variant' }],
+      [],
+    ),
+  };
+  assert.equal(
+    factorizedAggregateRows(variantColumnPlan)?.([1], 2), undefined,
+  );
+  assert.equal(
+    factorizedAggregateGroups(variantColumnPlan)?.([1], 2), undefined,
+  );
+});
+
 test('collects, selects and combines integral inputs without losing exact values', async () => {
   const sql = new SqlSession();
   const source =
@@ -787,6 +1356,36 @@ test('merges moving window states in frame order', async () => {
     near(skew, Number(grouped.rows[0]?.[0]));
     near(tails, Number(grouped.rows[0]?.[1]));
   }
+
+  const variance = statisticsKernel('var_pop', 1);
+  const emptyVariance = variance.create();
+  assert.equal(variance.finish(emptyVariance), null);
+  const oneVariance = variance.create();
+  variance.add(oneVariance, 3, null);
+  assert.equal(variance.merge(emptyVariance, oneVariance), oneVariance);
+  assert.equal(variance.merge(oneVariance, emptyVariance), oneVariance);
+
+  const regression = statisticsKernel('regr_avgx', 2);
+  const emptyRegression = regression.create();
+  assert.equal(regression.finish(emptyRegression), null);
+  const firstRegression = regression.create();
+  regression.add(firstRegression, 2, 1);
+  regression.add(firstRegression, null, 3);
+  regression.add(firstRegression, 4, null);
+  const secondRegression = regression.create();
+  regression.add(secondRegression, 6, 3);
+  assert.equal(
+    regression.merge(emptyRegression, secondRegression),
+    secondRegression,
+  );
+  assert.equal(
+    regression.merge(firstRegression, emptyRegression),
+    firstRegression,
+  );
+  assert.equal(
+    regression.finish(regression.merge(firstRegression, secondRegression)),
+    2,
+  );
 });
 
 test('rejects invalid aggregate signatures and window DISTINCT during planning', async () => {

@@ -26,6 +26,7 @@ export interface GroupingPlan {
   readonly keys: readonly Expr[];
   readonly positions: ReadonlyMap<string, number>;
   readonly sets?: Expansion | undefined;
+  readonly emptySetMask?: bigint | undefined;
 }
 
 export function groupingBit(width: number, position: number): bigint {
@@ -146,14 +147,36 @@ export function groupingPlan(
         'grouping expressions',
     );
   }
-  const sets = analytics ? product(parts) : undefined;
-  if (sets && sets.count > BigInt(maxGroupingSets)) {
+  const expanded = analytics ? product(parts) : undefined;
+  if (expanded && expanded.count > BigInt(maxGroupingSets)) {
     throw new SqlError(
       'UNSUPPORTED_FEATURE',
       `Grouping sets support at most ${maxGroupingSets} generated sets`,
     );
   }
-  return { keys, positions, sets };
+  let hasEmptySet = false;
+  if (expanded) {
+    for (const mask of expanded.masks()) {
+      if (mask === 0n) {
+        hasEmptySet = true;
+        break;
+      }
+    }
+  }
+  const sets = expanded
+    ? {
+      count: expanded.count,
+      *masks() {
+        yield* expanded.masks();
+      },
+    }
+    : undefined;
+  return {
+    keys,
+    positions,
+    sets,
+    ...(hasEmptySet && { emptySetMask: 0n }),
+  };
 }
 
 export function groupingIndicator(expression: Expr): boolean {

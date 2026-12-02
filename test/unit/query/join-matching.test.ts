@@ -4,6 +4,7 @@ import {
   matchColumns,
   matchesRows,
 } from '../../../src/query/join/join-matching.ts';
+import { executeJoin } from '../../../src/query/join/join-execution.ts';
 import type {
   BuildIndex,
   JoinEntry,
@@ -343,4 +344,110 @@ test('matches columns through vector projection and skips missing keys', async (
     Array.fromAsync(matchColumns(3, batch, index, () => undefined)),
     { sqlCode: 'INTERNAL_ERROR', message: /Missing join probe key vector/ },
   );
+});
+
+test('executes projected joins through column and row matching paths', async () => {
+  const left: Relation = {
+    columns: [
+      { name: 'id', type: 'integer' },
+      { name: 'label', type: 'string' },
+    ],
+    plan: { operator: 'Scan' },
+    async *rows() {
+      yield [1, 'build-one'];
+      yield [2, 'build-two'];
+    },
+  };
+  const right: Relation = {
+    columns: [
+      { name: 'id', type: 'integer' },
+      { name: 'label', type: 'string' },
+    ],
+    plan: { operator: 'Scan' },
+    async *rows() {
+      yield [1, 'probe-one'];
+      yield [3, 'probe-miss'];
+    },
+    async *batches() {
+      yield [[1, 'probe-one'], [3, 'probe-miss']];
+    },
+    async *columnBatches() {
+      yield {
+        rowCount: 2,
+        vectors: [
+          { get: (index: number) => [1, 3][index] ?? null },
+          {
+            get: (index: number) =>
+              ['probe-one', 'probe-miss'][index] ?? null,
+          },
+        ],
+      };
+    },
+  };
+  const plan: JoinExecutionPlan = {
+    ...joinPlan('INNER JOIN'),
+    left,
+    right,
+    kept: [1, 2, 3],
+    project: (row) => [row[1] ?? null, row[2] ?? null, row[3] ?? null],
+    leftSlots: [1],
+    rightSlots: [0, 1],
+    defaultBuildRight: false,
+  };
+  assert.deepEqual(
+    await Array.fromAsync(executeJoin(plan).rows()),
+    [['build-one', 1, 'probe-one']],
+  );
+
+  const makeRows = (
+    rows: SqlRow[],
+    reusableRows = false,
+  ): Relation => ({
+    columns: left.columns,
+    plan: { operator: 'Scan' },
+    reusableRows,
+    async *rows() {
+      yield* rows;
+    },
+  });
+  const projectedPlan = (
+    type: JoinExecutionPlan['type'],
+    preserveRight: boolean,
+    probe: Relation,
+    build: Relation,
+  ): JoinExecutionPlan => ({
+    ...joinPlan(type),
+    left: probe,
+    right: build,
+    predicates: [(row) => row[0] === row[2]],
+    predicateSlots: [0, 2],
+    kept: [0, 3],
+    project: (row) => [row[0] ?? null, row[3] ?? null],
+    leftSlots: [0],
+    rightSlots: [1],
+    preserveLeft: true,
+    preserveRight,
+    defaultBuildRight: true,
+  });
+  const reusableInput: SqlRow[] = [[1, 'left-one'], [2, 'left-miss']];
+  const reuseResult = await Array.fromAsync(executeJoin(projectedPlan(
+    'LEFT JOIN',
+    false,
+    makeRows(reusableInput, true),
+    makeRows([[1, 'right-one'], [3, 'right-three']]),
+  )).rows());
+  assert.deepEqual(reuseResult, [[1, 'right-one'], [2, null]]);
+  assert.deepEqual(reusableInput[0], [1, 'right-one']);
+
+  const fullResult = await Array.fromAsync(executeJoin(projectedPlan(
+    'FULL JOIN',
+    true,
+    makeRows([[1, 'left-one'], [2, 'left-miss']]),
+    makeRows([[1, 'right-one'], [3, 'right-three']]),
+  )).rows());
+  assert.deepEqual(fullResult, [
+    [1, 'right-one'],
+    [2, null],
+    [null, 'right-three'],
+  ]);
 });

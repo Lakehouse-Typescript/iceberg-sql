@@ -12,7 +12,7 @@ import {
   windowExpressions,
 } from '../../expression/expression.ts';
 import type {
-  ExpressionContext, SubqueryExpression,
+  ExpressionContext, ScopeColumn, SubqueryExpression,
 } from '../../expression/expression.ts';
 import type { PlanStep, ReadCount, Relation } from '../../query-plan/plan.ts';
 import { orderCapacity, orderKeys } from '../../runtime/ordering.ts';
@@ -28,34 +28,16 @@ import {
   expandColumns,
   selectedName,
   aliasExpression,
+  groupingAliasExpression,
   validateGrouping,
   rowNumberLimit,
   queryBound,
+  resolveAliasReferences,
 } from './select-shaping.ts';
 import { bindWhere } from './select-stream.ts';
-import { sameIdentifier } from '../../parser/identifiers.ts';
 import { hasSubqueryExpression } from '../subquery/subquery-evaluate.ts';
 
 const maxPartitionedTopNCapacity = 4_096;
-
-function validateDistinctOrder(
-  items: ReturnType<typeof expandColumns>,
-  orderItems: readonly { by: Expr }[],
-  context: ExpressionContext,
-): void {
-  const selectedKey = (expression: Expr) => {
-    const item = items.find((candidate) => candidate.expr === expression);
-    return item?.sourceSlot !== undefined
-      ? JSON.stringify({ column: item.sourceSlot, path: [] })
-      : expressionKey(expression, context.columns);
-  };
-  const selected = new Set(items.map(({ expr }) => selectedKey(expr)));
-  if (orderItems.some(({ by }) => !selected.has(selectedKey(by)))) {
-    throw invalidArgument(
-      'ORDER BY expressions must appear in the SELECT DISTINCT list',
-    );
-  }
-}
 
 function windowInputs(
   calls: readonly WindowCall[],
@@ -80,6 +62,30 @@ export interface SelectInput {
   readonly countRows?: ReadCount | undefined;
 }
 
+function validateDistinctOrder(
+  distinct: boolean,
+  items: readonly { readonly expr: Expr }[],
+  orderItems: readonly { readonly by: Expr }[],
+  columns: readonly ScopeColumn[],
+): void {
+  if (!distinct || !orderItems.length) {
+    return;
+  }
+  const selected = new Set(
+    items.map(({ expr }) => expressionKey(expr, columns)),
+  );
+  if (
+    orderItems.some(({ by }) =>
+      !selected.has(expressionKey(by, columns)),
+    )
+  ) {
+    throw invalidArgument(
+      'ORDER BY expressions must appear in the SELECT list ' +
+        'when DISTINCT is used',
+    );
+  }
+}
+
 function prepareInput(
   statement: SelectFromStatement,
   source: Relation,
@@ -92,35 +98,34 @@ function prepareInput(
   if (!items.length) {
     throw invalidArgument('SELECT requires at least one column');
   }
-  const context: ExpressionContext = {
-    columns: source.columns,
-    parameters,
-    maxStringLength,
-    subqueries,
-  };
   const groupingExpression = (expression: Expr) => {
-    if (
-      expression.type === 'ref' &&
-      !expression.table &&
-      source.columns.some(({ name }) => sameIdentifier(name, expression.name))
-    ) {
-      return expression;
-    }
-    return aliasExpression(expression, items);
+    return groupingAliasExpression(expression, items, source.columns);
   };
   const grouping = groupingPlan(
     statement.groupBy,
     source.columns,
     groupingExpression,
   );
+  const context: ExpressionContext = {
+    columns: source.columns,
+    parameters,
+    maxStringLength,
+    subqueries,
+    useDistinctStatistics:
+      !statement.where &&
+      source.plan.operator === 'Scan' &&
+      grouping.keys.length === 0 &&
+      grouping.sets === undefined,
+  };
   const orderItems = (statement.orderBy ?? []).map((item) => ({
     ...item,
     by: aliasExpression(item.by, items),
   }));
+  const havingExpression = statement.having
+    ? resolveAliasReferences(statement.having, items)
+    : undefined;
   const distinct = statement.distinct === 'distinct';
-  if (distinct) {
-    validateDistinctOrder(items, orderItems, context);
-  }
+  validateDistinctOrder(distinct, items, orderItems, source.columns);
   const resultExpressions = [
     ...items.map(({ expr }) => expr),
     ...orderItems.map(({ by }) => by),
@@ -133,8 +138,8 @@ function prepareInput(
       resultExpressions.push(...windowExpressions(resolveWindow(over)));
     }
   }
-  if (statement.having) {
-    resultExpressions.push(statement.having);
+  if (havingExpression) {
+    resultExpressions.push(havingExpression);
   }
   const calls = collectAggregates(resultExpressions);
   const rawExpressions = [...residual, ...grouping.keys, ...calls];
@@ -144,7 +149,7 @@ function prepareInput(
     ? undefined
     : source.columnBatches;
   const aggregation =
-    statement.groupBy || calls.length || statement.having
+    statement.groupBy || calls.length || havingExpression
       ? prepareAggregation(
           grouping,
           calls,
@@ -180,6 +185,7 @@ function prepareInput(
     context,
     grouping,
     orderItems,
+    havingExpression,
     distinct,
     windowOperations,
     windowInputs: inputs,
@@ -207,6 +213,7 @@ export function prepareSelect(
     items,
     context,
     orderItems,
+    havingExpression,
     aggregation,
     aggregateContext,
     windows,
@@ -216,8 +223,8 @@ export function prepareSelect(
     compilePredicate(term, context),
   );
   const maximumInputRank = rowNumberLimit(source, residual);
-  const having = statement.having
-    ? compilePredicate(statement.having, aggregateContext)
+  const having = havingExpression
+    ? compilePredicate(havingExpression, aggregateContext)
     : undefined;
   const projections = items.map((item) => {
     const { expr } = item;
@@ -235,8 +242,18 @@ export function prepareSelect(
         slot: access.path.length ? undefined : access.index,
       };
     }
+    const evaluate = compileExpression(expr, resultContext);
+    const isGroupingKey = aggregation && input.grouping.keys.some(
+      (key) => expressionKey(key, context.columns) ===
+        expressionKey(expr, context.columns),
+    );
     return {
-      evaluate: compileExpression(expr, resultContext),
+      evaluate: isGroupingKey
+        ? (row: SqlRow) => {
+          const value = evaluate(row);
+          return typeof value === 'number' && Object.is(value, -0) ? 0 : value;
+        }
+        : evaluate,
       slot: undefined,
     };
   });

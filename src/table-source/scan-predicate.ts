@@ -14,6 +14,10 @@ export type ScanPredicate =
   | { op: 'is-null' | 'not-null'; column: readonly string[] };
 
 export type IcebergPredicate =
+  | {
+      op: 'runtime';
+      evaluate: (row: Readonly<Record<string, unknown>>) => boolean;
+    }
   | { op: 'and' | 'or'; predicates: IcebergPredicate[] }
   | Exclude<ScanPredicate, { op: 'runtime' | 'and' | 'or' }>;
 

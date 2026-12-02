@@ -9,6 +9,8 @@ import {
 import {
   columnAccess,
   compileExpression,
+  conjunction,
+  expressionKey,
   expressionType,
   findColumnAccess,
 } from '../../expression/expression.ts';
@@ -28,6 +30,7 @@ import { SqlError } from '../../shared/errors.ts';
 import { measureWork, profiled } from '../../runtime/profile.ts';
 import { requireValue } from '../../shared/require-value.ts';
 import type { Expr, SelectFromStatement } from '../../parser/ast.ts';
+import { groupingExpressions, isGroupingClause } from '../../parser/ast.ts';
 import { correlated } from './subquery-correlated.ts';
 import {
   collect,
@@ -64,7 +67,7 @@ function resolveSubquery(
   operandType: SqlType | undefined,
 ): Resolver {
   const { statement } = subquery;
-  if (statement.type !== 'select' || !statement.where) {
+  if (statement.type !== 'select') {
     return uncorrelated(subquery, plan, operandType);
   }
   const local = schema(statement);
@@ -86,6 +89,45 @@ function resolveSubquery(
       residual.push(test);
     }
   }
+  const groupingKeys = groupingExpressions(statement.groupBy);
+  const simpleGrouping = Boolean(statement.groupBy) &&
+    statement.groupBy?.items.every((item) => !isGroupingClause(item));
+  const having: Expr[] = [];
+  let correlatedHaving = false;
+  for (const test of conjunctions(statement.having)) {
+    if (refs(test).every((ref) => findColumnAccess(local, ref))) {
+      having.push(test);
+      continue;
+    }
+    const key =
+      test.type === 'binary' && test.op === '='
+        ? correlation(test.left, test.right, local, columns)
+        : undefined;
+    if (
+      key && simpleGrouping && groupingKeys.some((group) =>
+        expressionKey(group, local) === expressionKey(key.inner, local)
+      )
+    ) {
+      keys.push(key);
+      correlatedHaving = true;
+      continue;
+    }
+    if (
+      refs(test).some(
+        (ref) =>
+          !findColumnAccess(local, ref) && findColumnAccess(columns, ref),
+      )
+    ) {
+      throw new SqlError(
+        'UNSUPPORTED_FEATURE',
+        'Correlated HAVING must compare a grouping expression using equality',
+      );
+    }
+    having.push(test);
+  }
+  const correlatedStatement = correlatedHaving
+    ? { ...statement, having: conjunction(having) }
+    : statement;
   const hasOuterResidual = residual.some((test) =>
     refs(test).some(
       (ref) =>
@@ -95,7 +137,7 @@ function resolveSubquery(
   return keys.length || hasOuterResidual
     ? correlated(
         subquery,
-        statement,
+        correlatedStatement,
         keys,
         residual,
         filters,

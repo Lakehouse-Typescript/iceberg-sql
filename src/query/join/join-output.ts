@@ -11,6 +11,9 @@ import {
 } from '../../values/values.ts';
 import type { SqlRow } from '../../values/values.ts';
 import { decimalScale } from '../../query-plan/output-column.ts';
+import {
+  decimalTypeName,
+} from '../../values/decimal-type.ts';
 import { joinColumn, joinValue } from './join-keys.ts';
 import { identifierKey } from '../../parser/identifiers.ts';
 
@@ -48,13 +51,15 @@ function fullJoinKey(left: ScopeColumn, right: ScopeColumn): ScopeColumn {
     type === 'decimal' &&
     (leftScale !== undefined || rightScale !== undefined)
   ) {
+    const merged = {
+      precision: maximumDecimalPrecision,
+      scale: Math.max(leftScale ?? 0, rightScale ?? 0),
+    };
     return {
       name: left.name,
       type,
       ...(nullable !== undefined && { nullable }),
-      icebergType:
-        `decimal(${maximumDecimalPrecision},` +
-        `${Math.max(leftScale ?? 0, rightScale ?? 0)})`,
+      icebergType: decimalTypeName(merged),
     };
   }
   const storage =
@@ -107,10 +112,18 @@ export function namedJoinColumns(
       columnIndex(left, reference),
       columnIndex(right, reference),
     ];
-    checkComparable(
-      joinColumn(left, pair[0]).type,
-      joinColumn(right, pair[1]).type,
-    );
+    const leftType = joinColumn(left, pair[0]).type;
+    const rightType = joinColumn(right, pair[1]).type;
+    const numeric = new Set(['integer', 'bigint', 'decimal', 'double']);
+    if (
+      (leftType === 'string' && numeric.has(rightType)) ||
+      (rightType === 'string' && numeric.has(leftType))
+    ) {
+      throw invalidArgument(
+        `Values are not comparable: ${leftType}, ${rightType}`,
+      );
+    }
+    checkComparable(leftType, rightType);
     return pair;
   });
   if (join.type === 'SEMI JOIN' || join.type === 'ANTI JOIN') {

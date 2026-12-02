@@ -232,7 +232,10 @@ export function countLeftJoin(
 ): Relation['leftJoinCounts'] {
   const worker = groupedCountWorker;
   const run = right.runColumnPartitions?.bind(right);
-  if (right.plan.operator !== 'Scan' || !right.columnBatches) {
+  if (
+    right.plan.operator !== 'Scan' ||
+    (!right.columnBatches && !left.batches && !right.runColumnPartitions)
+  ) {
     return;
   }
   const keyType = joinColumn(left.columns, leftKey).type;

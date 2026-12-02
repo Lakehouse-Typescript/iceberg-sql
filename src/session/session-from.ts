@@ -8,9 +8,8 @@ import type {
   SnapshotRangeClause,
 } from '../parser/ast.ts';
 import {
+  conjunction,
   compilePredicate,
-  expressionChildren,
-  findColumnAccess,
 } from '../expression/expression.ts';
 import type { ScopeColumn } from '../expression/expression.ts';
 import {
@@ -47,12 +46,67 @@ import {
   joinConditionsSpanInputs,
 } from './join-reorder.ts';
 import { requireValue } from '../shared/require-value.ts';
-import { referencedColumns } from '../query/subquery/subquery.ts';
+import { requiredJoinColumns } from './session-from-required-columns.ts';
 import type { BindSource } from './session-scan.ts';
 import { createBinding } from './session-scan.ts';
 import { applyOuterDimensionBeforeFanout } from './session-from-optimizer.ts';
 
 const maxJoinColumnsForRequiredProjection = 8;
+
+function deferInnerJoinSubqueries(
+  statement: SelectFromStatement,
+): { statement: SelectFromStatement; deferred: boolean } {
+  const sources = statement.from ?? [];
+  const hasJoinSubquery = sources.some((from) =>
+    from.join?.on && conjunctions(from.join.on).some((term) =>
+      !Number.isFinite(references(term)),
+    ),
+  );
+  if (!hasJoinSubquery) {
+    return { statement, deferred: false };
+  }
+  if (
+    sources.some((from) => from.type === 'unnest') ||
+    sources.some((from) =>
+      from.join && !['INNER JOIN', 'CROSS JOIN'].includes(from.join.type),
+    )
+  ) {
+    return { statement, deferred: false };
+  }
+  const deferred: Expr[] = [];
+  const rewritten = sources.map((from) => {
+    const join = from.join;
+    const on = join?.on;
+    if (!on) {
+      return from;
+    }
+    const immediate: Expr[] = [];
+    for (const term of conjunctions(on)) {
+      (Number.isFinite(references(term)) ? immediate : deferred).push(term);
+    }
+    if (!deferred.length) {
+      return from;
+    }
+    const immediateOn = conjunction(immediate);
+    const { on: originalOn, ...joinFields } = join;
+    void originalOn;
+    return {
+      ...from,
+      join: {
+        ...joinFields,
+        ...(immediateOn ? { on: immediateOn } : {}),
+      },
+    };
+  });
+  const where = conjunction([
+    ...(statement.where ? [statement.where] : []),
+    ...deferred,
+  ]);
+  return {
+    statement: { ...statement, from: rewritten, where },
+    deferred: deferred.length > 0,
+  };
+}
 
 export interface FromEnvironment {
   readonly scanRowsLimited: boolean;
@@ -85,14 +139,16 @@ export function planFrom(
   boundDerived: DerivedPlanner | undefined,
   environment: FromEnvironment,
 ): SelectInput {
-  const sources = statement.from ?? [];
-  const topTerms = conjunctions(statement.where);
+  const prepared = deferInnerJoinSubqueries(statement);
+  const planningStatement = prepared.statement;
+  const sources = planningStatement.from ?? [];
+  const topTerms = conjunctions(planningStatement.where);
   const finish = (input: FromInput) =>
-    completeInput(input, statement.where, topTerms);
+    completeInput(input, planningStatement.where, topTerms);
   if (!sources.length) {
     return finish({ relation: singleRow() });
   }
-  const collectPartitions = partitionDemand(statement, drainsInput);
+  const collectPartitions = partitionDemand(planningStatement, drainsInput);
   const lateral = sources.some((from) => from.type === 'unnest');
   const hasJoinFilters = sources.length > 1 && !lateral;
   const whereCandidates = hasJoinFilters
@@ -112,7 +168,7 @@ export function planFrom(
     boundDerived ??
     environment.derivedPlanner(parameters, tables, collectPartitions);
   const { bind, schema } = createBinding({
-    statement,
+    statement: planningStatement,
     parameters,
     tables,
     collectPartitions,
@@ -146,13 +202,11 @@ export function planFrom(
   );
   const inputColumns = inputs.map(({ relation }) => relation.columns);
   const columns = inputColumns.flat();
-  const reorder = reorderWithoutOn ||
-    (inputs.length > 2 && reorderableJoinTypes && !lateral &&
-      joinConditionsSpanInputs(
-        sources,
-        inputColumns,
-        columns,
-      ));
+  const reorder = !prepared.deferred && (
+    reorderWithoutOn ||
+      (inputs.length > 2 && reorderableJoinTypes && !lateral &&
+        joinConditionsSpanInputs(sources, inputColumns, columns))
+  );
   if (inputs.length === 1) {
     return finish(requireValue(inputs[0], 'Expected an input'));
   }
@@ -174,19 +228,19 @@ export function planFrom(
     inputs.flatMap(({ enforced }) => [...(enforced ?? [])]),
   );
   const wholeWherePushed =
-    statement.where &&
+    planningStatement.where &&
     topTerms.every((_, index) => enforced.has(index))
       ? true
       : undefined;
   const residualWhere = enforced.size
     ? remainingWhere(topTerms, enforced)
-    : statement.where;
+    : planningStatement.where;
   return finish({
     relation: joinInOrder(
       sources,
       inputs.map(({ relation }) => relation),
       parameters,
-      { ...statement, where: residualWhere },
+      { ...planningStatement, where: residualWhere },
       environment.maxStringLength,
     ),
     ...(enforced.size && { enforced }),
@@ -408,62 +462,4 @@ function joinInOrder(
       maxStringLength,
     ),
   );
-}
-
-function requiredJoinColumns(
-  statement: SelectFromStatement,
-  columns: readonly ScopeColumn[],
-  sources: readonly From[],
-  inputs: readonly Relation[],
-  joinIndex: number,
-): ReadonlySet<ScopeColumn> | undefined {
-  if (
-    statement.columns.some(
-      ({ expr }) => expr.type === 'ref' && expr.name === '*',
-    )
-  ) {
-    return;
-  }
-  const references = referencedColumns({ ...statement, from: undefined });
-  const collect = (expression: Expr) => {
-    if (expression.type === 'ref') {
-      references.push(expression);
-      return;
-    }
-    expressionChildren(expression).forEach(collect);
-  };
-  for (let index = joinIndex + 1; index < sources.length; index++) {
-    const source = sources[index];
-    const join = source?.join;
-    if (!join) {
-      break;
-    }
-    if (join.on) {
-      collect(join.on);
-    }
-    for (const column of join.using ?? []) {
-      references.push({ type: 'ref', name: column.name });
-    }
-    if (join.natural) {
-      for (const column of inputs[index]?.columns ?? []) {
-        references.push({ type: 'ref', name: column.name });
-      }
-    }
-  }
-  const required = new Set<ScopeColumn>();
-  for (const reference of references) {
-    try {
-      const access = findColumnAccess(columns, reference);
-      const column = access && columns[access.index];
-      if (column) {
-        required.add(column);
-      }
-    } catch (error) {
-      if (error instanceof SqlError && error.sqlCode === 'AMBIGUOUS_COLUMN') {
-        return new Set(columns);
-      }
-      throw error;
-    }
-  }
-  return required;
 }

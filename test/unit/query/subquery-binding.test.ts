@@ -3,10 +3,19 @@ import { test } from 'node:test';
 import type { ScopeColumn } from '../../../src/expression/expression.ts';
 import { parseSql } from '../../../src/parser/parse.ts';
 import type {
-  SelectFromStatement, SelectStatement,
+  SelectFromStatement,
+  SelectStatement,
 } from '../../../src/parser/ast.ts';
+import { bindCorrelated } from '../../../src/query/subquery/subquery-bind.ts';
+import type {
+  CorrelatedExecution,
+} from '../../../src/query/subquery/subquery-bind-types.ts';
 import { prepareSubqueries } from '../../../src/query/subquery/subquery.ts';
 import type { SubqueryPlanner } from '../../../src/query/subquery/subquery.ts';
+import {
+  uncorrelated,
+} from '../../../src/query/subquery/subquery-independent.ts';
+import type { Subquery } from '../../../src/query/subquery/subquery-types.ts';
 import type { Relation, RowBatch } from '../../../src/query-plan/plan.ts';
 import type { SqlRow } from '../../../src/values/values.ts';
 
@@ -46,6 +55,42 @@ function relation(
     estimatedRows: 8_000,
     plan: { operator: 'Test' },
     rows: () => rows([]),
+    ...overrides,
+  };
+}
+
+function bindingExecution(
+  innerRows: readonly SqlRow[],
+  overrides: Partial<CorrelatedExecution> = {},
+  sourceOverrides: Partial<Relation> = {},
+): CorrelatedExecution {
+  const original = relation(innerColumns, {
+    rows: () => rows(innerRows),
+    ...sourceOverrides,
+  });
+  return {
+    kind: 'exists',
+    keyCount: 1,
+    unknownKeys: [false],
+    outerKeys: [(row) => row[0] ?? null],
+    outerWidth: 1,
+    predicate: [],
+    project: undefined,
+    comparison: undefined,
+    differing: undefined,
+    hasAggregate: false,
+    grouped: false,
+    emptyGroup: false,
+    distinct: false,
+    resultWidth: 1,
+    limit: Infinity,
+    offset: 0,
+    havingSlot: undefined,
+    restrictedKey: undefined,
+    original,
+    query: statement('SELECT i.id FROM inner_table i'),
+    filters: [],
+    plan: () => original,
     ...overrides,
   };
 }
@@ -107,6 +152,174 @@ test('returns the original source when the statement has no subqueries', () => {
   const result = prepare('SELECT o.id FROM outer_table o', source);
   assert.equal(result.source, source);
   assert.equal(result.subqueries.size, 0);
+});
+
+test('binds uncorrelated scalar, existence, and membership subqueries', async () => {
+  function input(kind: Subquery['kind'], sql = 'SELECT 1'): Subquery {
+    const query = statement(sql);
+    const expression = query.columns[0]?.expr;
+    if (!expression) {
+      throw new Error('Expected a selected subquery expression');
+    }
+    return { expression, statement: query, kind, skipped: false };
+  }
+  function planned(
+    output: readonly SqlRow[],
+    type: 'integer' | 'bigint' = 'integer',
+  ) {
+    return relation(
+      [{
+        name: 'value', type,
+        icebergType: type === 'integer' ? 'int' : 'long',
+      }],
+      { rows: () => rows(output) },
+    );
+  }
+
+  const scalar = uncorrelated(
+    input('scalar'),
+    () => planned([[9]]),
+  );
+  assert.equal(scalar.type, 'integer');
+  assert.equal(scalar.fieldType, 'int');
+  assert.equal(await (await scalar.bind())([]), 9);
+  const emptyScalar = uncorrelated(
+    input('scalar'),
+    () => planned([]),
+  );
+  assert.equal(await (await emptyScalar.bind())([]), null);
+  const manyScalar = uncorrelated(
+    input('scalar'),
+    () => planned([[1], [2]]),
+  );
+  await assert.rejects(manyScalar.bind(), { sqlCode: 'CARDINALITY_VIOLATION' });
+  assert.throws(() => uncorrelated(
+    input('IN'),
+    () => relation([
+      { name: 'first', type: 'integer' },
+      { name: 'second', type: 'integer' },
+    ]),
+    'integer',
+  ), { sqlCode: 'INVALID_ARGUMENT' });
+
+  const rewritten: SelectStatement[] = [];
+  const existence = uncorrelated(
+    input('exists', 'SELECT 1 ORDER BY 1'),
+    (query) => {
+      rewritten.push(query);
+      return planned([[1]]);
+    },
+  );
+  assert.equal(rewritten.length, 2);
+  assert.equal(rewritten[1]?.type, 'select');
+  if (rewritten[1]?.type === 'select') {
+    assert.equal(rewritten[1].orderBy, undefined);
+    assert.equal(rewritten[1].distinct, undefined);
+  }
+  assert.equal(await (await existence.bind())([]), true);
+  const absent = uncorrelated(input('exists'), () => planned([]));
+  assert.equal(await (await absent.bind())([]), false);
+
+  const membership = uncorrelated(
+    input('IN'),
+    () => planned([[1], [2], [2], [null]]),
+    'integer',
+  );
+  const contains = await membership.bind();
+  assert.deepEqual(membership.integerKeys?.(), [1, 2]);
+  assert.equal(await contains([2], (row) => row[0] ?? null), true);
+  assert.equal(await contains([3], (row) => row[0] ?? null), null);
+
+  const emptyIn = uncorrelated(input('IN'), () => planned([]), 'integer');
+  assert.equal(await (await emptyIn.bind())([1], () => 1), false);
+  const emptyNotIn = uncorrelated(
+    input('NOT IN'), () => planned([]), 'integer',
+  );
+  assert.equal(await (await emptyNotIn.bind())([1], () => 1), true);
+  const bigintMembership = uncorrelated(
+    input('IN'),
+    () => planned([[1n], [2n]], 'bigint'),
+    'bigint',
+  );
+  await bigintMembership.bind();
+  assert.deepEqual(bigintMembership.integerKeys?.(), [1n, 2n]);
+
+  const outOfRange = uncorrelated(
+    input('IN'),
+    () => planned([[2_147_483_648]]),
+    'integer',
+  );
+  await outOfRange.bind();
+  assert.equal(outOfRange.integerKeys?.(), undefined);
+
+  const tooMany = uncorrelated(
+    input('IN'),
+    () => planned(Array.from({ length: 8_193 }, (_value, index) => [index])),
+    'integer',
+  );
+  await tooMany.bind();
+  assert.equal(tooMany.integerKeys?.(), undefined);
+});
+
+test('rewrites EXISTS projections while preserving grouping and offset semantics', () => {
+  function query(sql: string): SelectStatement {
+    const parsed = parseSql(sql);
+    if (parsed.type === 'select' || parsed.type === 'with' ||
+      parsed.type === 'values') {
+      return parsed;
+    }
+    throw new Error('Expected a query statement');
+  }
+  function plannedQueries(queryStatement: SelectStatement): SelectStatement[] {
+    const expression = statement('SELECT 1').columns[0]?.expr;
+    if (!expression) {throw new Error('Expected a subquery expression');}
+    const subquery: Subquery = {
+      expression,
+      statement: queryStatement,
+      kind: 'exists',
+      skipped: false,
+    };
+    const seen: SelectStatement[] = [];
+    uncorrelated(subquery, (planned) => {
+      seen.push(planned);
+      return relation([{ name: 'value', type: 'integer' }]);
+    });
+    return seen;
+  }
+
+  const ordinary = plannedQueries(query('SELECT 1 ORDER BY 1'));
+  assert.equal(ordinary.length, 2);
+  assert.equal(ordinary[1]?.type, 'select');
+  if (ordinary[1]?.type === 'select') {
+    assert.equal(ordinary[1].orderBy, undefined);
+  }
+
+  const aggregate = plannedQueries(query('SELECT COUNT(*) FROM t'));
+  assert.equal(aggregate.length, 2);
+  assert.equal(aggregate[1]?.type, 'select');
+  if (aggregate[1]?.type === 'select') {
+    assert.equal(aggregate[1].columns[0]?.expr.type, 'call');
+  }
+
+  assert.equal(plannedQueries(query(
+    'SELECT DISTINCT 1 FROM t LIMIT 2 OFFSET 1',
+  )).length, 1);
+  assert.equal(plannedQueries(query(
+    'SELECT id FROM t GROUP BY 1',
+  )).length, 1);
+  assert.equal(plannedQueries(query(
+    'SELECT id AS value FROM t GROUP BY value',
+  )).length, 1);
+  assert.equal(plannedQueries(query(
+    'SELECT id FROM t GROUP BY id',
+  )).length, 2);
+  assert.equal(plannedQueries(query('VALUES (1)')).length, 1);
+
+  const withQuery = query('WITH q AS (SELECT 1) SELECT 1 ORDER BY 1');
+  assert.equal(withQuery.type, 'with');
+  const wrapped = plannedQueries(withQuery);
+  assert.equal(wrapped.length, 2);
+  assert.equal(wrapped[1]?.type, 'with');
 });
 
 test('buffers grouped outer batches before binding correlated membership', async () => {
@@ -213,4 +426,245 @@ test('flushes a full correlated outer-row buffer and keeps the final rows', asyn
   assert.equal(result.length, input.length);
   assert.deepEqual(result[0], [0]);
   assert.deepEqual(result.at(-1), [131_072]);
+});
+
+test('binds correlated modes across nulls, filters, groups, and restricted scans', async () => {
+  const exists = await bindCorrelated(bindingExecution([[1], [2], [null]]));
+  assert.equal(await exists([1]), true);
+  assert.equal(await exists([3]), false);
+  assert.equal(await exists([null]), false);
+
+  const columnValues = [
+    1,
+    2,
+    null,
+    ...Array.from({ length: 1_021 }, () => 4),
+  ];
+  const columnSource = bindingExecution([], {}, {
+    columnBatches: () => (async function* () {
+      yield {
+        rowCount: columnValues.length,
+        vectors: [{
+          get: (index: number) => columnValues[index] ?? null,
+        }],
+      };
+    })(),
+  });
+  const columnExists = await bindCorrelated(
+    columnSource,
+    new AbortController().signal,
+  );
+  const unsignaledColumnExists = await bindCorrelated(columnSource);
+  assert.equal(await columnExists([2]), true);
+  assert.equal(await columnExists([3]), false);
+  assert.equal(await unsignaledColumnExists([1]), true);
+
+  const differing = await bindCorrelated(bindingExecution([
+    [1, 10],
+    [1, 20],
+    [1, 30],
+    [2, null],
+    [3, 30],
+  ], { differing: 1, predicate: [() => true] }));
+  assert.equal(await differing([1, 99]), true);
+  assert.equal(await differing([1, 10]), true);
+  assert.equal(await differing([3, 30]), false);
+  assert.equal(await differing([2, 10]), false);
+  assert.equal(await differing([1, null]), false);
+
+  const membership = await bindCorrelated(bindingExecution([
+    [1, 10],
+    [1, null],
+    [2, 20],
+    [null, 30],
+  ], { kind: 'IN' }));
+  const operand = (row: SqlRow) => row[1] ?? null;
+  assert.equal(await membership([1, 10], operand), true);
+  assert.equal(await membership([1, 15], operand), null);
+  assert.equal(await membership([2, 21], operand), false);
+  assert.equal(await membership([3, 21], operand), false);
+
+  const notMembership = await bindCorrelated(bindingExecution([
+    [1, 10],
+    [1, null],
+    [2, 20],
+  ], { kind: 'NOT IN' }));
+  assert.equal(await notMembership([1, 15], operand), null);
+  assert.equal(await notMembership([2, 21], operand), true);
+
+  const manyCandidates = await bindCorrelated(bindingExecution(
+    Array.from({ length: 1_024 }, (_value, index) => [1, index]),
+    { kind: 'NOT IN' },
+  ), new AbortController().signal);
+  assert.equal(await manyCandidates([1, -1], () => -1), true);
+
+  const filtered = await bindCorrelated(bindingExecution([
+    [1, 10],
+    [1, 20],
+    [1, 20],
+    [1, 30],
+    [1, 40],
+    [1, 50],
+  ], {
+    kind: 'NOT IN',
+    outerWidth: 2,
+    predicate: [(values) => values[2] !== 10],
+    project: (values) => values[2] ?? null,
+    distinct: true,
+    resultWidth: 1,
+    limit: 2,
+    offset: 1,
+  }));
+  assert.equal(await filtered([1, 15], () => 99), true);
+
+  const havingCandidates = await bindCorrelated(bindingExecution([
+    [1, 10, true],
+    [1, 20, false],
+  ], { kind: 'IN', grouped: true, havingSlot: 2 }));
+  assert.equal(await havingCandidates([1, 10], operand), true);
+  assert.equal(await havingCandidates([1, 20], operand), false);
+
+  const emptyScalar = await bindCorrelated(bindingExecution([], {
+    kind: 'scalar',
+    hasAggregate: true,
+    grouped: true,
+    emptyGroup: true,
+  }, { emptyAggregate: () => [7, 42] }));
+  assert.equal(await emptyScalar([7]), 42);
+
+  const rejectedEmptyScalar = await bindCorrelated(bindingExecution([], {
+    kind: 'scalar',
+    hasAggregate: true,
+    grouped: true,
+    emptyGroup: true,
+    havingSlot: 2,
+  }, { emptyAggregate: () => [7, 42, false] }));
+  assert.equal(await rejectedEmptyScalar([7]), null);
+
+  const emptyMembership = await bindCorrelated(bindingExecution([], {
+    kind: 'IN',
+    hasAggregate: true,
+    grouped: true,
+    emptyGroup: true,
+  }, { emptyAggregate: () => [7, 42] }));
+  assert.equal(await emptyMembership([7], () => 42), true);
+  assert.equal(await emptyMembership([7], () => 10), false);
+
+  const emptyExists = await bindCorrelated(bindingExecution([], {
+    kind: 'exists',
+    hasAggregate: true,
+    grouped: true,
+    emptyGroup: true,
+    predicate: [() => true],
+  }, { emptyAggregate: () => [7] }));
+  assert.equal(await emptyExists([7]), true);
+
+  const scalar = await bindCorrelated(bindingExecution([
+    [1, 7],
+    [1, 8],
+    [1, 9],
+    [2, null],
+  ], {
+    kind: 'scalar',
+    hasAggregate: true,
+  }, { emptyAggregate: () => [0, 42] }));
+  assert.throws(() => scalar([1]), {
+    sqlCode: 'CARDINALITY_VIOLATION',
+  });
+  assert.equal(await scalar([2]), null);
+  assert.equal(await scalar([3]), 42);
+  assert.equal(await scalar([null]), 42);
+
+  const groupedScalar = await bindCorrelated(bindingExecution([
+    [1, 7],
+    [1, 8],
+  ], { kind: 'scalar', grouped: true }));
+  await assert.rejects(async () => groupedScalar([1]), {
+    sqlCode: 'CARDINALITY_VIOLATION',
+  });
+
+  const having = await bindCorrelated(bindingExecution([
+    [1, 10, true],
+    [1, 12, true],
+    [2, 20, false],
+  ], { kind: 'scalar', havingSlot: 2 }, {
+    emptyAggregate: () => [0, 42, true],
+  }));
+  assert.equal(await having([1]), 12);
+  assert.equal(await having([2]), null);
+  assert.equal(await having([3]), 42);
+
+  const havingExists = await bindCorrelated(bindingExecution([
+    [1, 10, true],
+    [2, 20, false],
+  ], { kind: 'exists', havingSlot: 2 }));
+  assert.equal(await havingExists([1]), true);
+  assert.equal(await havingExists([2]), false);
+
+  const havingNotIn = await bindCorrelated(bindingExecution([
+    [1, 10, true],
+  ], { kind: 'NOT IN', havingSlot: 2 }));
+  assert.equal(await havingNotIn([2], operand), true);
+  assert.equal(await havingNotIn([1, 10], operand), false);
+
+  let planned = 0;
+  let plannedStatement: SelectStatement | undefined;
+  const restricted = await bindCorrelated(bindingExecution([[1], [2]], {
+    restrictedKey: {
+      field: { type: 'ref', name: 'id' },
+      index: 0,
+      distinct: 100_000,
+    },
+    plan(query, emptyAggregate, drainsInput) {
+      planned++;
+      plannedStatement = query;
+      assert.equal(emptyAggregate, false);
+      assert.equal(drainsInput, true);
+      return relation(innerColumns, { rows: () => rows([[1]]) });
+    },
+  }), undefined, [[1], [2]]);
+  assert.equal(planned, 1);
+  assert.equal(plannedStatement?.type, 'select');
+  assert.equal(await restricted([1]), true);
+
+  const notRestricted = await bindCorrelated(bindingExecution([[1]], {
+    restrictedKey: {
+      field: { type: 'ref', name: 'id' },
+      index: 0,
+      distinct: 100_000,
+    },
+    plan() {
+      throw new Error('An unsafe outer key must not push a scan');
+    },
+  }), undefined, [[1.5]]);
+  assert.equal(await notRestricted([1]), true);
+
+  const incompatibleKeyTypes = await bindCorrelated(bindingExecution([
+    [1, 2, 99],
+  ], {
+    kind: 'IN',
+    keyCount: 2,
+    unknownKeys: [true, false],
+    outerKeys: [(row) => row[0] ?? null, (row) => row[1] ?? null],
+  }));
+  assert.equal(
+    await incompatibleKeyTypes(['1', 2], (row) => row[2] ?? null),
+    false,
+  );
+
+  const threePartKeys = await bindCorrelated(bindingExecution([
+    [1, 2, 3, 42],
+    [1, 2, null, 7],
+  ], {
+    kind: 'IN',
+    keyCount: 3,
+    unknownKeys: [false, false, false],
+    outerKeys: [
+      (row) => row[0] ?? null,
+      (row) => row[1] ?? null,
+      (row) => row[2] ?? null,
+    ],
+  }));
+  assert.equal(await threePartKeys([1, 2, 3], () => 42), true);
+  assert.equal(await threePartKeys([1, 2, null], () => 7), false);
 });

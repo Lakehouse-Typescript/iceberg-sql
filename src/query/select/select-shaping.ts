@@ -1,5 +1,7 @@
 import { invalidArgument, SqlError } from '../../shared/errors.ts';
-import type { Expr, ExprRef, SelectedColumn } from '../../parser/ast.ts';
+import type {
+  Expr, ExprRef, SelectedColumn, WindowBound,
+} from '../../parser/ast.ts';
 import {
   columnAccess,
   compileExpression,
@@ -111,20 +113,155 @@ export function aliasExpression(
     return requireValue(items[index - 1], 'Expected a select item').expr;
   }
   if (expression.type === 'ref' && !expression.table) {
-    const matches = items.filter(({ alias }) =>
-      sameIdentifier(alias?.name, expression.name),
-    );
-    if (matches.length > 1) {
-      throw new SqlError(
-        'AMBIGUOUS_COLUMN',
-        `Ambiguous column: ${expression.name}`,
-      );
-    }
-    if (matches[0]) {
-      return matches[0].expr;
-    }
+    return aliasReference(expression, items) ?? expression;
   }
-  return expression;
+  return mapExpression(expression, (child) =>
+    resolveAliasReferences(child, items),
+  );
+}
+
+export function groupingAliasExpression(
+  expression: Expr,
+  items: readonly SelectedColumn[],
+  columns: readonly ScopeColumn[],
+): Expr {
+  if (expression.type === 'integer') {
+    return aliasExpression(expression, items);
+  }
+  const resolve = (value: Expr): Expr => {
+    if (value.type === 'ref' && !value.table) {
+      if (columns.some(({ name }) => sameIdentifier(name, value.name))) {
+        return value;
+      }
+      return aliasReference(value, items) ?? value;
+    }
+    return mapExpression(value, resolve);
+  };
+  return resolve(expression);
+}
+
+export function resolveAliasReferences(
+  expression: Expr,
+  items: readonly SelectedColumn[],
+): Expr {
+  const hasAliasReference = (value: Expr): boolean =>
+    value.type === 'ref' && !value.table
+      ? items.some(({ alias }) => sameIdentifier(alias?.name, value.name))
+      : expressionChildren(value).some(hasAliasReference);
+  if (!hasAliasReference(expression)) {
+    return expression;
+  }
+  if (expression.type === 'ref' && !expression.table) {
+    return aliasReference(expression, items) ?? expression;
+  }
+  return mapExpression(expression, (child) =>
+    resolveAliasReferences(child, items),
+  );
+}
+
+function aliasReference(
+  expression: ExprRef,
+  items: readonly SelectedColumn[],
+): Expr | undefined {
+  const matches = items.filter(({ alias }) =>
+    sameIdentifier(alias?.name, expression.name),
+  );
+  if (matches.length > 1) {
+    throw new SqlError(
+      'AMBIGUOUS_COLUMN',
+      `Ambiguous column: ${expression.name}`,
+    );
+  }
+  return matches[0]?.expr;
+}
+
+function mapExpression(
+  expression: Expr,
+  map: (child: Expr) => Expr,
+): Expr {
+  switch (expression.type) {
+    case 'binary':
+      return {
+        ...expression,
+        left: map(expression.left),
+        right: map(expression.right),
+      };
+    case 'subscript':
+      return {
+        ...expression,
+        value: map(expression.value),
+        index: map(expression.index),
+      };
+    case 'field':
+      return { ...expression, value: map(expression.value) };
+    case 'unary':
+    case 'cast':
+      return { ...expression, operand: map(expression.operand) };
+    case 'ternary':
+      return {
+        ...expression,
+        value: map(expression.value),
+        lo: map(expression.lo),
+        hi: map(expression.hi),
+      };
+    case 'substring':
+      return {
+        ...expression,
+        value: map(expression.value),
+        ...(expression.from && { from: map(expression.from) }),
+        ...(expression.for && { for: map(expression.for) }),
+      };
+    case 'extract':
+      return { ...expression, from: map(expression.from) };
+    case 'case':
+      return {
+        ...expression,
+        ...(expression.value && { value: map(expression.value) }),
+        whens: expression.whens.map(({ when, value }) => ({
+          when: map(when),
+          value: map(value),
+        })),
+        ...(expression.else && { else: map(expression.else) }),
+      };
+    case 'call':
+      return {
+        ...expression,
+        args: expression.args.map(map),
+        ...(expression.filter && { filter: map(expression.filter) }),
+        ...(expression.over && {
+          over: {
+            ...expression.over,
+            ...(expression.over.partitionBy && {
+              partitionBy: expression.over.partitionBy.map(map),
+            }),
+            ...(expression.over.orderBy && {
+              orderBy: expression.over.orderBy.map((item) => ({
+                ...item,
+                by: map(item.by),
+              })),
+            }),
+            ...(expression.over.frame && {
+              frame: {
+                ...expression.over.frame,
+                start: mapWindowBound(expression.over.frame.start, map),
+                end: mapWindowBound(expression.over.frame.end, map),
+              },
+            }),
+          },
+        }),
+      };
+    case 'list':
+      return { ...expression, expressions: expression.expressions.map(map) };
+    default:
+      return expression;
+  }
+}
+
+function mapWindowBound(
+  bound: WindowBound,
+  map: (child: Expr) => Expr,
+): WindowBound {
+  return 'offset' in bound ? { ...bound, offset: map(bound.offset) } : bound;
 }
 
 export function validateGrouping(
@@ -200,7 +337,7 @@ export function queryBound(
     [],
   );
   if (value === null) {
-    return fallback;
+    throw invalidArgument('LIMIT and OFFSET must not be NULL');
   }
   const amount = sqlNumber(value);
   if (!Number.isSafeInteger(amount) || amount < 0) {

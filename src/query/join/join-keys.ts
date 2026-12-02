@@ -131,6 +131,9 @@ export function joinKeyGroups(
   leftRows: number,
   rightRows: number,
 ): number {
+  if (left.distinctValues === 0 || right.distinctValues === 0) {
+    return 0;
+  }
   return Math.max(
     Math.min(leftRows, left.distinctValues ?? leftRows),
     Math.min(rightRows, right.distinctValues ?? rightRows),
@@ -146,15 +149,16 @@ export function estimateJoin(
   const rightRows = rowsFor(right);
   let groups = 1;
   for (const [a, b] of keys) {
-    groups = Math.max(
-      groups,
-      joinKeyGroups(
-        joinColumn(left.columns, a),
-        joinColumn(right.columns, b),
-        leftRows,
-        rightRows,
-      ),
+    const keyGroups = joinKeyGroups(
+      joinColumn(left.columns, a),
+      joinColumn(right.columns, b),
+      leftRows,
+      rightRows,
     );
+    if (keyGroups === 0) {
+      return 0;
+    }
+    groups = Math.max(groups, keyGroups);
   }
   return (leftRows * rightRows) / groups;
 }

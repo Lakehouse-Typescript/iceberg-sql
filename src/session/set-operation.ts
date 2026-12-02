@@ -1,5 +1,5 @@
 import { invalidArgument } from '../shared/errors.ts';
-import { columnIndex } from '../expression/expression.ts';
+import { columnIndex, compileExpression } from '../expression/expression.ts';
 import { orderCapacity, orderKey, sortRows } from '../runtime/ordering.ts';
 import type { OrderKey } from '../runtime/ordering.ts';
 import {
@@ -18,7 +18,7 @@ import {
 } from '../query/select/select-shaping.ts';
 import type { QueryTail, SetStatement } from '../parser/ast.ts';
 import { hashKey, rowKey } from '../values/values.ts';
-import type { HashKey, SqlRow } from '../values/values.ts';
+import type { HashKey, SqlRow, SqlValue } from '../values/values.ts';
 import type { ColumnBatch } from '../table-source/source.ts';
 import { setColumn, setPromoter } from './set-column.ts';
 import {
@@ -280,26 +280,31 @@ export function orderQuery(
   input: Relation,
   parameters: SqlRow,
 ): Relation {
+  const context = { columns: input.columns, parameters };
   const order: OrderKey[] = (orderBy ?? []).map((item) => {
     const { by } = item;
-    let position = -1;
+    let evaluate: (row: SqlRow) => SqlValue;
     if (by.type === 'integer') {
-      position = Number(by.value) - 1;
-    } else if (by.type === 'ref' && !by.table) {
-      position = columnIndex(input.columns, by);
-    }
-    if (position < 0 || position >= input.columns.length) {
-      throw invalidArgument(
-        'ORDER BY requires an output column name or position',
+      const position = Number(by.value) - 1;
+      if (position < 0 || position >= input.columns.length) {
+        throw invalidArgument('ORDER BY position is outside the result');
+      }
+      evaluate = (row) => requireValue(
+        row[position], 'Missing ORDER BY value',
       );
+    } else if (by.type === 'ref' && !by.table) {
+      const position = columnIndex(input.columns, by);
+      evaluate = (row) => requireValue(
+        row[position], 'Missing ORDER BY value',
+      );
+    } else {
+      evaluate = compileExpression(by, context);
     }
-    return orderKey(item, (row) =>
-      requireValue(row[position], 'Missing ORDER BY value'),
-    );
+    return orderKey(item, evaluate);
   });
-  const context = { columns: [], parameters };
-  const skip = queryBound(limit?.offset, context, 0);
-  const take = queryBound(limit?.limit, context, Infinity);
+  const boundsContext = { columns: [], parameters };
+  const skip = queryBound(limit?.offset, boundsContext, 0);
+  const take = queryBound(limit?.limit, boundsContext, Infinity);
   const capacity = orderCapacity(take, skip);
   const sortStep = order.length
     ? {

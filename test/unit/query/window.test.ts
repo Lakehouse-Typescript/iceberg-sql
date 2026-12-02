@@ -58,14 +58,15 @@ test('compares RANGE and ROWS frames across descending peers and NULLs', async (
     ),
   );
   const result = await db.query(
-    'SELECT id, DENSE_RANK() OVER peers AS rank,\n' +
-      '    SUM(score) OVER (peers RANGE BETWEEN 1 PRECEDING AND ' +
+    'SELECT id, DENSE_RANK() OVER (ORDER BY score DESC NULLS LAST) AS rank,\n' +
+      '    SUM(score) OVER (ORDER BY score DESC NULLS LAST RANGE BETWEEN ' +
+      '1 PRECEDING AND ' +
       'CURRENT ROW) AS by_value,\n' +
-      '    COUNT(*) OVER (peers ROWS BETWEEN 1 FOLLOWING AND 2 ' +
+      '    COUNT(*) OVER (ORDER BY score DESC NULLS LAST ROWS BETWEEN ' +
+      '1 FOLLOWING AND 2 ' +
       'FOLLOWING) AS following_rows,\n' +
       '    NTILE(4) OVER (ORDER BY id) AS tile\n' +
-      '    FROM scores WINDOW peers AS (ORDER BY score DESC ' +
-      'NULLS LAST) ORDER BY id',
+      '    FROM scores ORDER BY id',
   );
   assert.deepEqual(
     result.columns.map(({ type }) => type),
@@ -179,6 +180,63 @@ test('validates explicit and inherited window frames by function', async () => {
       (ORDER BY x ROWS UNBOUNDED PRECEDING) ${input}`),
     { sqlCode: 'INVALID_ARGUMENT', message: /requires RANGE BETWEEN/ },
   );
+  for (const frame of [
+    'ROWS BETWEEN 2 FOLLOWING AND 1 FOLLOWING',
+    'ROWS BETWEEN UNBOUNDED FOLLOWING AND CURRENT ROW',
+    'ROWS BETWEEN CURRENT ROW AND UNBOUNDED PRECEDING',
+    'ROWS BETWEEN -1 PRECEDING AND CURRENT ROW',
+    'ROWS BETWEEN 1.5 PRECEDING AND CURRENT ROW',
+  ]) {
+    await assert.rejects(
+      sql.explain(`SELECT SUM(x) OVER (ORDER BY x ${frame}) ${input}`),
+      { sqlCode: 'INVALID_ARGUMENT' },
+    );
+  }
+  await assert.rejects(
+    sql.explain(`SELECT SUM(x) OVER (ORDER BY x RANGE BETWEEN -1 PRECEDING
+      AND CURRENT ROW) ${input}`),
+    { sqlCode: 'INVALID_ARGUMENT', message: /RANGE offset/ },
+  );
+  await assert.rejects(
+    sql.explain(`SELECT SUM(x) OVER (ORDER BY x, x RANGE BETWEEN 1 PRECEDING
+      AND CURRENT ROW) ${input}`),
+    { sqlCode: 'INVALID_ARGUMENT', message: /RANGE offset/ },
+  );
+  assert.deepEqual(
+    (await sql.query(`SELECT SUM(value) OVER (ORDER BY day RANGE BETWEEN
+      1 PRECEDING AND CURRENT ROW) FROM VALUES
+      (DATE '2024-01-01', 1), (DATE '2024-01-02', 2) AS t(day, value)`)).rows,
+    [[1n], [3n]],
+  );
+  const invalidWindowCases: readonly (readonly [string, RegExp])[] = [
+    ['WINDOW w AS (ORDER BY x), w AS (ORDER BY x)', /Duplicate window/],
+    ['WINDOW a AS (b), b AS (a)', /Circular window reference/],
+  ];
+  for (const [windows, message] of invalidWindowCases) {
+    await assert.rejects(
+      sql.explain(`SELECT SUM(x) OVER w ${input} ${windows}`),
+      { sqlCode: 'INVALID_ARGUMENT', message },
+    );
+  }
+  await assert.rejects(
+    sql.explain(`SELECT SUM(x) OVER missing ${input}`),
+    { sqlCode: 'INVALID_ARGUMENT', message: /Unknown window/ },
+  );
+  await assert.rejects(
+    sql.explain(`SELECT SUM(x) OVER (w ORDER BY x) ${input}
+      WINDOW w AS (ORDER BY x)`),
+    { sqlCode: 'INVALID_ARGUMENT', message: /Window clause already defined/ },
+  );
+  await assert.rejects(
+    sql.explain(
+      'SELECT SUM(ROW_NUMBER() OVER (ORDER BY x)) OVER (ORDER BY x) ' +
+        input,
+    ),
+    {
+      sqlCode: 'INVALID_ARGUMENT',
+      message: /Window functions cannot be nested/,
+    },
+  );
   for (const call of ['LEAD(x)', 'LAG(x)']) {
     await assert.rejects(
       sql.explain(`SELECT ${call} OVER w ${input} WINDOW w AS
@@ -241,6 +299,73 @@ test('navigates across partitions with null treatment and frame values', async (
   ]);
 });
 
+test('handles zero and negative navigation offsets across a full partition', async () => {
+  const sql = new SqlSession();
+  const result = await sql.query(`SELECT id,
+      LAG(value, 0) OVER (ORDER BY id),
+      LEAD(value, -1) OVER (ORDER BY id),
+      LAG(value, 1, -1) OVER (ORDER BY id),
+      LEAD(value, 1, -1) OVER (ORDER BY id),
+      FIRST_VALUE(value) OVER ()
+    FROM VALUES (1, 10), (2, 20), (3, 30) AS t(id, value)
+    ORDER BY id`);
+  assert.deepEqual(result.rows, [
+    [1, 10, null, -1, 20, 10],
+    [2, 20, 10, 10, 30, 10],
+    [3, 30, 20, 20, -1, 10],
+  ]);
+});
+
+test('evaluates a large multi-key partition cooperatively', async () => {
+  const db = new SqlSession().register('window_rows', memoryTable(
+    [
+      { name: 'id', type: 'integer' },
+      { name: 'bucket', type: 'integer' },
+      { name: 'salt', type: 'integer' },
+      { name: 'value', type: 'integer' },
+    ],
+    Array.from({ length: 1_024 }, (_row, id) => [id, 0, 7, 1]),
+  ));
+  const result = await db.query(
+    'SELECT id, SUM(value) OVER (PARTITION BY bucket, salt ORDER BY id ' +
+      'ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS running ' +
+      'FROM window_rows ORDER BY id',
+    { signal: new AbortController().signal },
+  );
+  assert.equal(result.rows.length, 1_024);
+  assert.deepEqual(result.rows[0], [0, 1n]);
+  assert.deepEqual(result.rows[1_023], [1_023, 1_024n]);
+
+  const ranked = await db.query(`
+    WITH ranked AS (
+      SELECT id, ROW_NUMBER() OVER (PARTITION BY id ORDER BY id) AS position
+      FROM window_rows
+    )
+    SELECT id, position FROM ranked WHERE position <= 1 ORDER BY id
+  `, { signal: new AbortController().signal });
+  assert.equal(ranked.rows.length, 1_024);
+  assert.deepEqual(ranked.rows[0], [0, 1]);
+  assert.deepEqual(ranked.rows[1_023], [1_023, 1]);
+
+  const unbounded = await db.query(`
+    SELECT id, ROW_NUMBER() OVER (PARTITION BY bucket, salt ORDER BY id),
+      SUM(value) OVER (PARTITION BY bucket, salt ORDER BY id)
+    FROM window_rows ORDER BY id
+  `, { signal: new AbortController().signal });
+  assert.equal(unbounded.rows.length, 1_024);
+  assert.deepEqual(unbounded.rows[0], [0, 1, 1n]);
+  assert.deepEqual(unbounded.rows[1_023], [1_023, 1_024, 1_024n]);
+
+  const peers = await db.query(
+    'SELECT RANK() OVER (PARTITION BY salt ORDER BY bucket) AS rank ' +
+      'FROM window_rows',
+    { signal: new AbortController().signal },
+  );
+  assert.equal(peers.rows.length, 1_024);
+  assert.deepEqual(peers.rows[0], [1]);
+  assert.deepEqual(peers.rows[1_023], [1]);
+});
+
 test('covers single-row ranks, oversized tiles, and invalid non-aggregate clauses', async () => {
   const sql = new SqlSession();
   assert.deepEqual(
@@ -276,5 +401,23 @@ test('covers single-row ranks, oversized tiles, and invalid non-aggregate clause
       'SELECT NTH_VALUE(x, 0) OVER (ORDER BY x) FROM VALUES (1) AS t(x)',
     ),
     { sqlCode: 'INVALID_ARGUMENT', message: /integer >= 1/ },
+  );
+  for (const call of [
+    'ROW_NUMBER(1)',
+    'LEAD(x, 1, 2, 3)',
+    'NTH_VALUE(x)',
+  ]) {
+    await assert.rejects(
+      sql.explain(
+        `SELECT ${call} OVER (ORDER BY x) FROM VALUES (1) AS t(x)`,
+      ),
+      { sqlCode: 'INVALID_ARGUMENT', message: /Invalid arguments/ },
+    );
+  }
+  assert.deepEqual(
+    (await sql.query(`SELECT NTH_VALUE(x, 1) OVER (ORDER BY x ROWS BETWEEN
+      1 FOLLOWING AND 1 FOLLOWING) FROM VALUES (1), (2) AS t(x) ORDER BY x`))
+      .rows,
+    [[2], [null]],
   );
 });

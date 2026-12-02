@@ -13,6 +13,8 @@ import type {
 } from '../../../src/query-plan/plan.ts';
 import type { ColumnBatch } from '../../../src/table-source/source.ts';
 import type { SqlRow, SqlValue } from '../../../src/values/values.ts';
+import { resolveLimits } from '../../../src/runtime/limits.ts';
+import { executionSignal } from '../../../src/runtime/working-memory.ts';
 
 function expression(sql: string): Expr {
   const parsed = parseSql(`SELECT ${sql}`);
@@ -217,4 +219,55 @@ test('propagates cancellation while merging worker partitions', async () => {
   const controller = new AbortController();
   controller.abort(new Error('stop count merge'));
   await assert.rejects(counts.count(2, controller.signal), /stop count merge/);
+});
+
+test('uses bounded column batches and releases reservations on completion', async () => {
+  const left = relation(leftColumns, {
+    async *batches() {
+      yield [[1n], [2n]];
+    },
+  });
+  const rows: readonly (readonly [bigint, bigint, boolean])[] = Array.from(
+    { length: 1_024 },
+    () => [1n, 10n, true],
+  );
+  const right = relation(rightColumns, {
+    async *columnBatches() {
+      yield columnBatch([
+        rows.map(([key]) => key),
+        rows.map(([, value]) => value),
+        rows.map(([, , active]) => active),
+      ]);
+    },
+  });
+  const counts = countLeftJoin(left, right, [0, 0], [expression('active')], []);
+  assert(counts);
+  const parent = new AbortController();
+  const signal = executionSignal(
+    parent.signal,
+    resolveLimits({ maxWorkingMemoryBytes: 1_000_000 }),
+  );
+  const result = await counts.count(2, signal);
+  assert(result);
+  assert.deepEqual(await collect(result), [
+    { row: [1n], count: 1_024n },
+    { row: [2n], count: 0n },
+  ]);
+
+  const missingColumns = relation(rightColumns, {});
+  const missingCounts = countLeftJoin(left, missingColumns, [0, 0], [], []);
+  assert(missingCounts);
+  assert.equal(await missingCounts.count(2, signal), undefined);
+
+  const malformed = relation(rightColumns, {
+    async *columnBatches() {
+      yield columnBatch([[1n]]);
+    },
+  });
+  const malformedCounts = countLeftJoin(left, malformed, [0, 0], [], []);
+  assert(malformedCounts);
+  await assert.rejects(
+    malformedCounts.count(2, signal),
+    /Missing count value vector/,
+  );
 });

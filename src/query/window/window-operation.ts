@@ -269,6 +269,8 @@ const rankingNames = new Set([
   'cume_dist',
 ]);
 
+const orderedWindowFunctions = new Set(['lag', 'lead', 'nth_value']);
+
 function requireOrdinaryNulls(call: WindowCall): void {
   if (call.ignoreNulls) {
     throw invalidArgument(
@@ -282,7 +284,11 @@ function validateWindowFrame(
   ordered: boolean,
   frame: WindowSpecification['frame'],
 ): void {
-  if (!ordered && (rankingNames.has(name) || name === 'ntile')) {
+  if (
+    !ordered &&
+    (rankingNames.has(name) || name === 'ntile' ||
+      orderedWindowFunctions.has(name))
+  ) {
     throw invalidArgument(`${name.toUpperCase()} requires window ORDER BY`);
   }
   if (frame) {

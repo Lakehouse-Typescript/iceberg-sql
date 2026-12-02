@@ -12,6 +12,8 @@ function aliases<const Name extends string>(
 const functions = aliases({
   count: 'count',
   count_if: 'count_if',
+  approx_count_distinct: 'approx_count_distinct',
+  approx_distinct: 'approx_count_distinct',
   sum: 'sum',
   avg: 'avg',
   mean: 'avg',
@@ -84,6 +86,7 @@ export function aggregateResult(name: AggregateName, input: SqlType): SqlType {
     case 'count':
     case 'count_if':
     case 'regr_count':
+    case 'approx_count_distinct':
       return 'bigint';
     case 'bool_and':
     case 'bool_or':

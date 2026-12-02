@@ -16,6 +16,7 @@ import {
   matchesRows,
 } from './join-matching.ts';
 import type { ColumnJoinMatch } from './join-matching.ts';
+import { exactMatch, isMutableSqlRow } from './join-execution-match.ts';
 import {
   factorizedAggregateGroups, factorizedAggregateRows,
 } from './join-factorized-aggregate.ts';
@@ -29,8 +30,11 @@ import {
 import { requireValue } from '../../shared/require-value.ts';
 import { memoryEstimateBytes } from '../../runtime/memory-estimates.ts';
 import {
+  comparisonCoercion,
   equal,
+  promoteValue,
   truth,
+  valueType,
   type ComparisonCoercion,
   type HashKey,
   type SqlRow,
@@ -168,39 +172,6 @@ export type JoinMatch = (
   reuseProbeRow?: boolean,
 ) => SqlRow | undefined;
 
-function isMutableSqlRow(row: SqlRow): row is SqlValue[] {
-  return Array.isArray(row);
-}
-
-function exactMatch(
-  { kept, left, leftSlots, rightSlots }: JoinExecutionPlan,
-  { buildRight, probe, combine }: JoinInputPlan,
-): JoinMatch {
-  if (!kept) {
-    return (row, { row: buildRow }) => combine(row, buildRow);
-  }
-  const offset = buildRight ? 0 : left.columns.length;
-  if (
-    kept.length === probe.columns.length &&
-    kept.every((slot, index) => slot === offset + index)
-  ) {
-    return (row) => row;
-  }
-  return (row, { row: buildRow }) => {
-    const leftRow = buildRight ? row : buildRow;
-    const rightRow = buildRight ? buildRow : row;
-    const result = new Array<SqlValue>(kept.length);
-    let index = 0;
-    for (const slot of leftSlots) {
-      result[index++] = joinValue(leftRow, slot);
-    }
-    for (const slot of rightSlots) {
-      result[index++] = joinValue(rightRow, slot);
-    }
-    return result;
-  };
-}
-
 function matcher(plan: JoinExecutionPlan, inputs: JoinInputPlan): JoinMatch {
   const { left, named, predicates, project } = plan;
   const { buildRight, keepBuild, combine } = inputs;
@@ -279,11 +250,24 @@ function matcher(plan: JoinExecutionPlan, inputs: JoinInputPlan): JoinMatch {
     if (
       named &&
       !named.pairs.every(
-        ([a, b]) =>
-          equal(
-            joinValue(output, a),
-            joinValue(output, left.columns.length + b),
-          ) === true,
+        ([a, b]) => {
+          const leftValue = joinValue(output, a);
+          const rightValue = joinValue(output, left.columns.length + b);
+          const leftType = left.columns[a]?.type;
+          const rightType = plan.right.columns[b]?.type;
+          const type = comparisonCoercion([
+            !leftType || leftType === 'unknown'
+              ? valueType(leftValue)
+              : leftType,
+            !rightType || rightType === 'unknown'
+              ? valueType(rightValue)
+              : rightType,
+          ]);
+          return equal(
+            type ? promoteValue(leftValue, type) : leftValue,
+            type ? promoteValue(rightValue, type) : rightValue,
+          ) === true;
+        },
       )
     ) {
       return;

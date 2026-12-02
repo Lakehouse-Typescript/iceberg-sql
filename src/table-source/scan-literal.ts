@@ -111,6 +111,10 @@ export function comparable(
     case 'integer':
     case 'bigint':
       return integerBound(value, column.type === 'integer');
+    case 'double':
+      return typeof value === 'number' && Number.isFinite(value)
+        ? value
+        : undefined;
     case 'decimal':
       return decimalBound(value, column.icebergType);
     case 'timestamp':

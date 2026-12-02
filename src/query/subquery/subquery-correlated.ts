@@ -14,13 +14,15 @@ import type {
 } from '../../expression/expression.ts';
 import { requireValue } from '../../shared/require-value.ts';
 import type { Relation } from '../../query-plan/plan.ts';
-import type { Expr, SelectFromStatement } from '../../parser/ast.ts';
+import type {
+  Expr, SelectFromStatement,
+} from '../../parser/ast.ts';
 import type { IcebergFieldType } from '../../table-source/source.ts';
 import { bindCorrelated } from './subquery-bind.ts';
 import type {
   CorrelatedExecution,
   RestrictedKey,
-} from './subquery-bind.ts';
+} from './subquery-bind-types.ts';
 import {
   aggregateOrder,
   differingColumn,
@@ -35,8 +37,17 @@ import type {
 } from './subquery-types.ts';
 import { checkComparable, comparisonCoercion } from '../../values/values.ts';
 import type { SqlRow, SqlType } from '../../values/values.ts';
-import { outputColumn } from '../../query-plan/output-column.ts';
 import { windowCalls } from '../window/window.ts';
+import {
+  correlatedOutput,
+  groupingHasEmptySet,
+  projectedColumns,
+  resolvedExists,
+} from './subquery-correlated-groups.ts';
+import {
+  queryBound,
+  resolveAliasReferences,
+} from '../select/select-shaping.ts';
 
 function normalizeMatches(
   matches: readonly Correlation[],
@@ -68,32 +79,6 @@ function normalizeMatches(
     };
   });
   return { normalized, unknownKeys };
-}
-
-function resultColumn(
-  relation: Relation,
-  index: number,
-  deferred: Expr | undefined,
-  context: ExpressionContext,
-) {
-  return deferred
-    ? outputColumn('', deferred, context)
-    : requireValue(relation.columns[index], 'Missing subquery slot');
-}
-
-function correlatedOutput(
-  isExists: boolean,
-  ungrouped: Relation | undefined,
-  grouped: Relation,
-  keyCount: number,
-  deferred: Expr | undefined,
-  context: ExpressionContext,
-) {
-  if (!isExists) {
-    return ungrouped
-      ? resultColumn(ungrouped, 0, undefined, context)
-      : resultColumn(grouped, keyCount, deferred, context);
-  }
 }
 
 function membershipCoercion(operand: SqlType | undefined, result: SqlType) {
@@ -207,11 +192,7 @@ function checkClauses(
   statement: SelectFromStatement,
   residual: readonly Expr[],
 ): void {
-  if (
-    statement.limit ||
-    statement.groupBy ||
-    (statement.distinct && subquery.kind === 'scalar')
-  ) {
+  if (statement.distinct && subquery.kind === 'scalar') {
     throw new SqlError(
       'UNSUPPORTED_FEATURE',
       'Unsupported clauses in correlated subquery',
@@ -238,24 +219,6 @@ function checkClauses(
   }
 }
 
-function resolvedExists(
-  relation: Relation,
-  outerExpressions: readonly Expr[],
-): Resolver {
-  return {
-    type: 'boolean',
-    outerExpressions,
-    plan: {
-      operator: 'Correlated exists',
-      detail: 'Ungrouped aggregate',
-      inputs: [relation.plan],
-    },
-    async bind() {
-      return () => true;
-    },
-  };
-}
-
 function validateUngrouped(
   statement: SelectFromStatement,
   filters: readonly Expr[],
@@ -276,35 +239,25 @@ function isAggregate(
   );
 }
 
-function projectedColumns(
-  keys: readonly Expr[],
-  actual: SelectFromStatement['columns'],
-  references: readonly Expr[],
-  having: Expr | undefined,
-) {
-  const columns: SelectFromStatement['columns'] = keys.map((expr) => ({
-    expr,
-  }));
-  if (having) {
-    const whenPassed = (value: Expr): Expr => ({
-      type: 'case', whens: [{ when: having, value }],
-    });
-    // Keep rejected groups distinct from keys with no input rows.
-    for (const item of actual) {
-      columns.push({ ...item, expr: whenPassed(item.expr) });
-    }
-    const havingSlot = columns.length;
-    columns.push({ expr: whenPassed({ type: 'boolean', value: true }) });
-    return { columns, havingSlot };
-  }
-  columns.push(...actual, ...references.map((expr) => ({ expr })));
-  if (!columns.length) {
-    columns.push({ expr: { type: 'integer', value: '1' } });
-  }
-  return { columns, havingSlot: undefined };
+interface CorrelatedSetup {
+  readonly isExists: boolean;
+  readonly aggregateOrderBy: ReturnType<typeof aggregateOrder>;
+  readonly grouped: boolean;
+  readonly hasAggregate: boolean;
+  readonly limit: number;
+  readonly offset: number;
+  readonly deferred: Expr | undefined;
+  readonly outerContext: ExpressionContext;
+  readonly context: ExpressionContext;
+  readonly projectedRefs: Expr[];
+  readonly outerExpressions: Expr[];
+  readonly normalized: Correlation[];
+  readonly unknownKeys: boolean[];
+  readonly predicate: Evaluate[];
+  readonly ungrouped: Relation | undefined;
 }
 
-export function correlated(
+function prepareCorrelated(
   subquery: Subquery,
   statement: SelectFromStatement,
   matches: readonly Correlation[],
@@ -314,12 +267,22 @@ export function correlated(
   outer: readonly ScopeColumn[],
   parameters: SqlRow,
   plan: PlanQuery,
-  operandType?: SqlType,
-): Resolver {
+): CorrelatedSetup {
   checkClauses(subquery, statement, residual);
   const isExists = subquery.kind === 'exists';
-  const orderBy = aggregateOrder(statement);
-  const hasAggregate = isAggregate(statement, orderBy);
+  const aggregateOrderBy = aggregateOrder(statement);
+  const grouped = Boolean(statement.groupBy);
+  const hasAggregate = grouped || isAggregate(statement, aggregateOrderBy);
+  const limit = queryBound(
+    statement.limit?.limit,
+    { columns: [], parameters },
+    Infinity,
+  );
+  const offset = queryBound(
+    statement.limit?.offset,
+    { columns: [], parameters },
+    0,
+  );
   if (!isExists && hasAggregate && residual.length) {
     throw new SqlError(
       'UNSUPPORTED_FEATURE',
@@ -349,25 +312,93 @@ export function correlated(
   const predicate = residual.map((test) =>
     compileExpression(test, context),
   );
-  const ungrouped = validateUngrouped(
-    statement, filters, plan, hasAggregate && isExists,
-  );
-  if (ungrouped && !statement.having) {
-    return resolvedExists(ungrouped, outerExpressions);
-  }
+  const ungrouped = grouped
+    ? undefined
+    : validateUngrouped(
+      statement, filters, plan, hasAggregate && isExists,
+    );
+  return {
+    isExists,
+    aggregateOrderBy,
+    grouped,
+    hasAggregate,
+    limit,
+    offset,
+    deferred,
+    outerContext,
+    context,
+    projectedRefs,
+    outerExpressions,
+    normalized,
+    unknownKeys,
+    predicate,
+    ungrouped,
+  };
+}
+
+interface CorrelatedPlan {
+  readonly execution: CorrelatedExecution;
+  readonly output: ReturnType<typeof correlatedOutput>;
+  readonly type: SqlType;
+  readonly keys: Expr[];
+}
+
+function planCorrelated(
+  subquery: Subquery,
+  statement: SelectFromStatement,
+  filters: readonly Expr[],
+  residual: readonly Expr[],
+  inner: readonly ScopeColumn[],
+  outer: readonly ScopeColumn[],
+  plan: PlanQuery,
+  setup: CorrelatedSetup,
+  operandType: SqlType | undefined,
+): CorrelatedPlan {
+  const {
+    isExists,
+    aggregateOrderBy,
+    grouped,
+    hasAggregate,
+    limit,
+    offset,
+    deferred,
+    outerContext,
+    context,
+    projectedRefs,
+    normalized,
+    unknownKeys,
+    predicate,
+    ungrouped,
+  } = setup;
   const keys = normalized.map(({ inner }) => inner);
-  const actual = isExists || deferred ? [] : statement.columns;
+  const actual = (isExists && !statement.distinct) || deferred
+    ? []
+    : statement.columns;
+  const havingExpression = statement.having
+    ? resolveAliasReferences(statement.having, statement.columns)
+    : undefined;
   const { columns, havingSlot } = projectedColumns(
-    keys, actual, projectedRefs, statement.having,
+    keys, actual, projectedRefs, havingExpression,
   );
+  const hasPagination = limit !== Infinity || offset > 0;
+  let orderBy = statement.orderBy;
+  if (!hasPagination) {orderBy = aggregateOrderBy;}
+  if (havingSlot !== undefined && !grouped) {orderBy = undefined;}
   const query: SelectFromStatement = {
     ...statement,
     where: conjunction(filters),
     having: undefined,
     columns,
     distinct: undefined,
-    groupBy: hasAggregate ? { items: keys } : undefined,
-    orderBy: havingSlot === undefined ? orderBy : undefined,
+    groupBy: hasAggregate
+      ? {
+        ...statement.groupBy,
+        items: statement.groupBy?.items ?? [],
+        columns: [...keys, ...(statement.groupBy?.columns ?? [])],
+      }
+      : undefined,
+    orderBy,
+    limit: undefined,
   };
   const original = plan(query, hasAggregate, true);
   const project = deferred ? compileExpression(deferred, context) : undefined;
@@ -380,7 +411,8 @@ export function correlated(
   );
   const differing =
     isExists &&
-    [...context.referenceTypes.values()].every((type) => type !== 'unknown')
+    [...(context.referenceTypes?.values() ?? [])]
+      .every((type) => type !== 'unknown')
       ? differingColumn(residual, inner, outer)
       : undefined;
   const restrictedKey = chooseRestrictedKey(
@@ -400,6 +432,12 @@ export function correlated(
     comparison: membershipCoercion(operandType, type),
     differing,
     hasAggregate,
+    grouped,
+    emptyGroup: groupingHasEmptySet(statement.groupBy),
+    distinct: Boolean(statement.distinct),
+    resultWidth: actual.length,
+    limit,
+    offset,
     havingSlot,
     restrictedKey,
     original,
@@ -407,18 +445,48 @@ export function correlated(
     filters,
     plan,
   };
+  return { execution, output, type, keys };
+}
+
+export function correlated(
+  subquery: Subquery,
+  statement: SelectFromStatement,
+  matches: readonly Correlation[],
+  residual: readonly Expr[],
+  filters: readonly Expr[],
+  inner: readonly ScopeColumn[],
+  outer: readonly ScopeColumn[],
+  parameters: SqlRow,
+  plan: PlanQuery,
+  operandType?: SqlType,
+): Resolver {
+  const setup = prepareCorrelated(
+    subquery, statement, matches, residual, filters, inner, outer,
+    parameters, plan,
+  );
+  if (setup.ungrouped && !statement.having) {
+    return resolvedExists(
+      setup.ungrouped,
+      setup.outerExpressions,
+      setup.limit > 0 && setup.offset === 0,
+    );
+  }
+  const { execution, output, type, keys } = planCorrelated(
+    subquery, statement, filters, residual, inner, outer, plan, setup,
+    operandType,
+  );
   return {
     type: subquery.kind === 'scalar' ? type : 'boolean',
     fieldType:
       subquery.kind === 'scalar'
         ? (output?.icebergFieldType ?? output?.icebergType)
         : undefined,
-    outerExpressions,
-    usesOuterKeySet: Boolean(restrictedKey),
+    outerExpressions: setup.outerExpressions,
+    usesOuterKeySet: Boolean(execution.restrictedKey),
     plan: {
       operator: `Correlated ${subquery.kind}`,
       detail: `${keys.length} equality keys`,
-      inputs: [original.plan],
+      inputs: [execution.original.plan],
     },
     bind: (signal, outerRows) =>
       bindCorrelated(execution, signal, outerRows),

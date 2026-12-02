@@ -1,13 +1,10 @@
-import type {
-  Evaluate, ExpressionContext,
-} from '../../expression/expression.ts';
+import type { Evaluate } from '../../expression/expression.ts';
 import {
   batchesFor, filterBatch, flattenBatches, mapBatch, transformBatches,
 } from '../../query-plan/plan.ts';
 import type { Relation } from '../../query-plan/plan.ts';
 import { truth } from '../../values/values.ts';
 import type { SqlRow } from '../../values/values.ts';
-import type { Expr, ExprCall } from '../../parser/ast.ts';
 import { measureBatches, measureRows } from '../../runtime/profile.ts';
 import {
   emptyLimitRows, filteredBatches, filteredRows, paginate,
@@ -23,63 +20,13 @@ import {
   prepareWhereSubqueries,
 } from '../subquery/subquery-evaluate.ts';
 import { requireValue } from '../../shared/require-value.ts';
-
-async function* prepareWhereRows(
-  input: SqlRows,
-  expressions: readonly Expr[],
-  context: ExpressionContext,
-): AsyncGenerator<SqlRow, void, unknown> {
-  for await (const row of input) {
-    await prepareWhereSubqueries(expressions, row, context);
-    yield row;
-  }
-}
-
-async function* prepareAggregateRows(
-  input: SqlRows,
-  keys: readonly Expr[],
-  calls: readonly ExprCall[],
-  context: ExpressionContext,
-): AsyncGenerator<SqlRow, void, unknown> {
-  for await (const row of input) {
-    await prepareSubqueriesInExpressions(keys, row, context);
-    for (const call of calls) {
-      await prepareAggregateCallSubqueries(call, row, context);
-    }
-    yield row;
-  }
-}
-
-async function* prepareWindowRows(
-  input: SqlRows,
-  windows: PreparedSelect['windowInputs'],
-  context: ExpressionContext,
-): AsyncGenerator<SqlRow, void, unknown> {
-  for await (const row of input) {
-    for (const { call, expressions } of windows) {
-      await prepareSubqueriesInExpressions(expressions, row, context);
-      if (call.function.name === 'lead' || call.function.name === 'lag') {
-        await prepareSubqueriesInExpressions(
-          call.args.slice(0, 2), row, context,
-        );
-      } else {
-        await prepareAggregateCallSubqueries(call, row, context);
-      }
-    }
-    yield row;
-  }
-}
-
-async function* prepareProjectionRows(
-  input: SqlRows,
-  expressions: readonly Expr[],
-  context: ExpressionContext,
-): AsyncGenerator<SqlRow, void, unknown> {
-  for await (const row of input) {
-    await prepareSubqueriesInExpressions(expressions, row, context);
-    yield row;
-  }
-}
+import { puffinDistinctAggregateRow } from './select-runtime-distinct.ts';
+import {
+  prepareAggregateRows,
+  prepareProjectionRows,
+  prepareWhereRows,
+  prepareWindowRows,
+} from './select-runtime-prepare.ts';
 
 function filteredInputBatches(
   selection: PreparedSelect,
@@ -336,7 +283,7 @@ function prepareSelectInputRows(
     input = aggregate(input, signal, aggregateBatches);
   }
   if (havingStep && having) {
-    const expression = selection.statement.having;
+    const expression = selection.havingExpression;
     if (expression &&
       hasSubqueryExpression(expression, selection.aggregateContext)) {
       input = prepareWhereRows(input, [expression], selection.aggregateContext);
@@ -383,45 +330,18 @@ function prepareSelectInputRows(
   return input;
 }
 
-export function selectRuntime(
+
+function selectRows(
   selection: PreparedSelect,
   stages: SelectStages,
-  estimatedRows: number | undefined,
-  includeEmptyAggregate: boolean,
-): Relation {
-  const {
-    source,
-    columns,
-    projections,
-    predicate,
-    aggregation,
-    grouping,
-    windows,
-    distinct,
-    items,
-    windowOperations,
-    maximumInputRank,
-    limit,
-    offset,
-  } = selection;
-  const {
-    plan,
-    aggregateStep,
-    windowStep,
-    sortStep,
-    limitStep,
-    filterStep,
-  } = stages;
-  const project = (row: SqlRow) =>
-    projections.map(({ evaluate }) => evaluate(row));
+  project: (row: SqlRow) => SqlRow,
+  projectBatches: ReturnType<typeof directBatches>,
+  canSortBatches: boolean,
+): (signal?: AbortSignal, maximumRank?: number) => SqlRows {
+  const { source, predicate, limit, offset } = selection;
+  const { limitStep, filterStep } = stages;
   const hasSubqueries = selection.subqueries.size > 0;
-  const projectBatches = directBatches(
-    selection, source, stages, project, predicate, hasSubqueries,
-  );
-  const canSortBatches =
-    sortStep && !aggregateStep && !windowStep &&
-    !distinct && !(maximumInputRank && source.rowNumber) && source.batches;
-  function rows(signal?: AbortSignal, maximumRank?: number): SqlRows {
+  return (signal, maximumRank) => {
     if (!limit) {
       return emptyLimitRows(limitStep, signal);
     }
@@ -429,12 +349,18 @@ export function selectRuntime(
       return flattenBatches(projectBatches(signal), signal);
     }
     const sourceRows =
-      maximumInputRank && source.rowNumber
-        ? source.rowNumber.rows(maximumInputRank, signal)
+      selection.maximumInputRank && source.rowNumber
+        ? source.rowNumber.rows(selection.maximumInputRank, signal)
         : source.rows(signal);
-    let input = prepareSelectInputRows(
-      selection, stages, sourceRows, signal, hasSubqueries, maximumRank,
-    );
+    const statisticsRow = puffinDistinctAggregateRow(selection);
+    let input = statisticsRow
+      ? (async function* () {
+        signal?.throwIfAborted();
+        yield statisticsRow;
+      })()
+      : prepareSelectInputRows(
+        selection, stages, sourceRows, signal, hasSubqueries, maximumRank,
+      );
     const projectionExpressions = [
       ...selection.items.map(({ expr }) => expr),
       ...selection.orderItems.map(({ by }) => by),
@@ -464,7 +390,48 @@ export function selectRuntime(
     return limitStep
       ? measureRows(limitStep, paginate(result, offset, limit), signal)
       : result;
-  }
+  };
+}
+
+export function selectRuntime(
+  selection: PreparedSelect,
+  stages: SelectStages,
+  estimatedRows: number | undefined,
+  includeEmptyAggregate: boolean,
+): Relation {
+  const {
+    source,
+    columns,
+    projections,
+    predicate,
+    aggregation,
+    grouping,
+    windows,
+    distinct,
+    items,
+    windowOperations,
+    maximumInputRank,
+  } = selection;
+  const {
+    plan,
+    aggregateStep,
+    windowStep,
+    sortStep,
+    limitStep,
+  } = stages;
+  const project = (row: SqlRow) =>
+    projections.map(({ evaluate }) => evaluate(row));
+  const hasSubqueries = selection.subqueries.size > 0;
+  const projectBatches = directBatches(
+    selection, source, stages, project, predicate, hasSubqueries,
+  );
+  const canSortBatches = Boolean(
+    sortStep && !aggregateStep && !windowStep &&
+    !distinct && !(maximumInputRank && source.rowNumber) && source.batches,
+  );
+  const rows = selectRows(
+    selection, stages, project, projectBatches, canSortBatches,
+  );
   const rankSlot =
     windows?.bounded &&
     !aggregation &&
@@ -483,9 +450,22 @@ export function selectRuntime(
     ...(projectBatches && { batches: projectBatches }),
     ...(includeEmptyAggregate &&
       aggregation &&
-      !grouping.sets && {
-        emptyAggregate() {
-          return project(aggregation.emptyRow());
+      (!grouping.sets || grouping.emptySetMask !== undefined) && {
+        emptyAggregate(groupKeys?: SqlRow) {
+          const aggregateRow = aggregation.emptyRow();
+          if (!grouping.sets || grouping.emptySetMask === undefined) {
+            return project(aggregateRow);
+          }
+          const width = grouping.keys.length;
+          const keys = Array.from({ length: width }, (_, index) =>
+            groupKeys?.[index] ?? null,
+          );
+          const all = (1n << BigInt(width)) - 1n;
+          return project([
+            ...aggregateRow,
+            ...keys,
+            all ^ grouping.emptySetMask,
+          ]);
         },
       }),
     rows: (signal) => rows(signal),

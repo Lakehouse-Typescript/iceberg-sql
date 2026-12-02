@@ -6,14 +6,15 @@ import type { Evaluate } from '../../expression/expression.ts';
 import { batchesFor, flattenBatches } from '../../query-plan/plan.ts';
 import type { Relation, RowBatch } from '../../query-plan/plan.ts';
 import { requireValue } from '../../shared/require-value.ts';
-import type { Expr, ExprRef, SelectFromStatement } from '../../parser/ast.ts';
 import { outerKeyPredicate } from './subquery-expressions.ts';
 import { conjunction } from '../../expression/expression.ts';
+import type { BoundSubquery } from './subquery-types.ts';
+import { bindCandidates } from './subquery-bind-candidates.ts';
 import type {
-  BoundSubquery,
-  PlanQuery,
-  SubqueryKind,
-} from './subquery-types.ts';
+  Batches,
+  CorrelatedExecution,
+  RowKeys,
+} from './subquery-bind-types.ts';
 import {
   checkComparable,
   equal,
@@ -21,11 +22,9 @@ import {
   pairHashKey,
   promoteValue,
   rowKey,
-  truth,
   valueType,
 } from '../../values/values.ts';
 import type {
-  ComparisonCoercion,
   HashKey,
   SqlRow,
   SqlType,
@@ -33,7 +32,6 @@ import type {
 } from '../../values/values.ts';
 import {
   cooperativeYield,
-  cooperativeYieldDue,
   cooperativeYieldInterval,
   cooperativeYieldsEnabled,
 } from '../../runtime/cooperative.ts';
@@ -43,40 +41,6 @@ import {
   restrictedRelationEstimateDivisor,
 } from './subquery-policy.ts';
 import { memoryEstimateBytes } from '../../runtime/memory-estimates.ts';
-
-export interface RestrictedKey {
-  readonly field: ExprRef;
-  readonly index: number;
-  readonly distinct: number;
-}
-
-export interface CorrelatedExecution {
-  readonly kind: SubqueryKind;
-  readonly keyCount: number;
-  readonly unknownKeys: readonly boolean[];
-  readonly outerKeys: readonly Evaluate[];
-  readonly outerWidth: number;
-  readonly predicate: readonly Evaluate[];
-  readonly project: Evaluate | undefined;
-  readonly comparison: ComparisonCoercion | undefined;
-  readonly differing: number | undefined;
-  readonly hasAggregate: boolean;
-  readonly havingSlot: number | undefined;
-  readonly restrictedKey: RestrictedKey | undefined;
-  readonly original: Relation;
-  readonly query: SelectFromStatement;
-  readonly filters: readonly Expr[];
-  readonly plan: PlanQuery;
-}
-
-type Batches = AsyncIterable<RowBatch, unknown, unknown>;
-type KeyOf = (row: SqlRow) => HashKey | null;
-
-interface RowKeys {
-  readonly singleKey: boolean;
-  readonly inner: KeyOf;
-  readonly outer: KeyOf;
-}
 
 function makeKey(values: SqlRow): HashKey | null {
   if (values.includes(null)) {
@@ -276,106 +240,6 @@ async function bindDiffering(
   };
 }
 
-function isMembership(kind: SubqueryKind): boolean {
-  return kind === 'IN' || kind === 'NOT IN';
-}
-
-async function bindCandidates(
-  execution: CorrelatedExecution,
-  relation: Relation,
-  batches: Batches,
-  keys: RowKeys,
-  signal: AbortSignal | undefined,
-): Promise<BoundSubquery> {
-  const groups = new Map<HashKey, SqlRow[]>();
-  const memory = subqueryMemory(signal, 'Correlated subquery');
-  for await (const row of flattenBatches(batches, signal)) {
-    const key = keys.inner(row);
-    if (key === null) {
-      continue;
-    }
-    const values = row.slice(execution.keyCount);
-    memory?.row(values, memoryEstimateBytes.rowReference);
-    const bucket = groups.get(key);
-    if (bucket) {
-      bucket.push(values);
-    } else {
-      memory?.value(key, memoryEstimateBytes.correlatedGroupKey);
-      groups.set(key, [values]);
-    }
-  }
-  const { kind, hasAggregate, keyCount, predicate, outerWidth, project } =
-    execution;
-  const { comparison } = execution;
-  const matches =
-    comparison === undefined
-      ? equal
-      : (leftValue: SqlValue, rightValue: SqlValue) =>
-          equal(
-            promoteValue(leftValue, comparison),
-            promoteValue(rightValue, comparison),
-          );
-  const membership = isMembership(kind);
-  const negate = kind === 'NOT IN';
-  return async (row, operand) => {
-    const key = keys.outer(row);
-    const candidates = key === null ? undefined : groups.get(key);
-    if (!candidates && membership && hasAggregate) {
-      const match = matches(
-        requireValue(operand, 'Missing subquery operand')(row),
-        relation.emptyAggregate?.()[keyCount] ?? null,
-      );
-      return match === null ? null : match !== negate;
-    }
-    const outer = predicate.length ? row.slice(0, outerWidth) : [];
-    let result: SqlValue = null;
-    let found = false;
-    let probe: SqlValue = null;
-    let unknown = false;
-    let work = 0;
-    for (const candidate of candidates ?? []) {
-      if (cooperativeYieldDue(signal, ++work)) {
-        await cooperativeYield(signal);
-      }
-      const values = predicate.length
-        ? [...outer, ...candidate]
-        : candidate;
-      if (!predicate.every((test) => truth(test(values)) === true)) {
-        continue;
-      }
-      if (kind === 'exists') {
-        return true;
-      }
-      const value = project
-        ? project(values)
-        : requireValue(candidate[0], 'Missing subquery value');
-      if (membership) {
-        if (!found) {
-          probe = requireValue(operand, 'Missing subquery operand')(row);
-        }
-        const match = matches(probe, value);
-        if (match === true) {
-          return !negate;
-        }
-        unknown ||= match === null;
-      } else {
-        if (found) {
-          throw new SqlError(
-            'CARDINALITY_VIOLATION',
-            'Scalar subquery returned more than one row',
-          );
-        }
-        result = value;
-      }
-      found = true;
-    }
-    if (membership) {
-      return unknown ? null : negate;
-    }
-    return kind === 'exists' ? false : result;
-  };
-}
-
 async function bindScalar(
   relation: Relation,
   batches: Batches,
@@ -450,7 +314,8 @@ async function bindHaving(
     const key = keys.outer(row);
     const group = (key === null ? undefined : groups.get(key)) ??
       relation.emptyAggregate?.();
-    const passes = group?.[havingSlot] === true;
+    const passes = execution.offset === 0 && execution.limit > 0 &&
+      group?.[havingSlot] === true;
     if (kind === 'exists') {
       return passes;
     }
@@ -480,18 +345,29 @@ export async function bindCorrelated(
   const { keyCount, unknownKeys, outerKeys, kind, predicate, differing } =
     execution;
   const keys = correlationKeys(keyCount, unknownKeys, outerKeys);
-  if (execution.havingSlot !== undefined) {
+  if (execution.havingSlot !== undefined && !execution.grouped) {
     return bindHaving(
       execution, relation, batches, keys, execution.havingSlot, signal,
     );
   }
-  if (kind === 'exists' && predicate.length === 0) {
+  if (
+    kind === 'exists' && predicate.length === 0 &&
+    execution.limit === Infinity && execution.offset === 0
+  ) {
     return bindExists(relation, batches, keys, signal);
   }
-  if (differing !== undefined) {
+  if (
+    differing !== undefined && !execution.grouped &&
+    execution.limit === Infinity && execution.offset === 0
+  ) {
     return bindDiffering(batches, keys, keyCount, differing, signal);
   }
-  if (kind === 'exists' || isMembership(kind) || execution.project) {
+  if (
+    kind === 'exists' || kind === 'IN' || kind === 'NOT IN' ||
+    execution.project ||
+    (kind === 'scalar' && (execution.grouped || execution.limit !== Infinity ||
+      execution.offset > 0))
+  ) {
     return bindCandidates(execution, relation, batches, keys, signal);
   }
   return bindScalar(relation, batches, keys, keyCount, signal);

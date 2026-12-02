@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { requireValue } from '../../../src/shared/require-value.ts';
 import {
   SqlSession,
   date,
@@ -22,8 +23,17 @@ import type {
 import type { SqlRow } from '../../../src/values/values.ts';
 import { localFilters } from '../../../src/query/join/join.ts';
 import { filterKeyLimit } from '../../../src/query/join/join-keys.ts';
+import {
+  estimateScanFilterRows,
+  estimateSqlFilterRows,
+} from '../../../src/query-plan/filter-estimate.ts';
 import { lowerScan } from '../../../src/query-plan/plan.ts';
 import { parseSql } from '../../../src/parser/parse.ts';
+import {
+  applyOuterDimensionBeforeFanout,
+} from '../../../src/session/session-from-optimizer.ts';
+import type { Relation } from '../../../src/query-plan/plan.ts';
+import { columnVector } from '../../../src/table-source/source.ts';
 import { loadPartitionProgram } from '../../helpers/fixture-values.ts';
 
 function session(): SqlSession {
@@ -52,6 +62,21 @@ function session(): SqlSession {
       memoryTable([{ name: 'v', type: 'double' }], [[1], [1.5]]),
     );
 }
+
+test('validates in-memory table schemas and column vectors', () => {
+  const columns: readonly Column[] = [{ name: 'id', type: 'integer' }];
+  for (const create of [
+    () => memoryTable(columns, [], 0),
+    () => memoryTable([
+      ...columns,
+      { name: 'id', type: 'integer' },
+    ], []),
+    () => memoryTable(columns, [[1, 2]]),
+  ]) {
+    assert.throws(create, { sqlCode: 'INVALID_ARGUMENT' });
+  }
+  assert.throws(() => columnVector([]).get(0), /Missing column value/);
+});
 
 test('hash joins preserve exact integral keys across numeric types', async () => {
   const sql = new SqlSession();
@@ -113,6 +138,144 @@ test('outer joins mark null-extended output columns nullable', async () => {
   assert.equal(right.columns[1]?.nullable, false);
 });
 
+test('keeps a left dimension join ahead of a fanout join', async () => {
+  const sql = new SqlSession()
+    .register('orders', memoryTable([
+      { name: 'id', type: 'integer' },
+      { name: 'dimension_id', type: 'integer' },
+    ], [[1, 10], [2, 20]]))
+    .register('items', memoryTable([
+      { name: 'order_id', type: 'integer' },
+      { name: 'item_id', type: 'integer' },
+    ], [[1, 101], [1, 102], [2, 201]]))
+    .register('dimensions', memoryTable([
+      { name: 'id', type: 'integer' },
+      { name: 'label', type: 'string' },
+    ], [[10, 'ten']]));
+
+  const result = await sql.query(`
+    SELECT o.id, d.label, i.item_id
+    FROM orders o
+    INNER JOIN items i ON o.id = i.order_id
+    LEFT JOIN dimensions d ON o.dimension_id = d.id
+    ORDER BY o.id, i.item_id
+  `);
+  assert.deepEqual(result.rows, [
+    [1, 'ten', 101],
+    [1, 'ten', 102],
+    [2, null, 201],
+  ]);
+
+  const inputRelation = (columns: Relation['columns']): Relation => ({
+    columns,
+    plan: { operator: 'Scan' },
+    async *rows() {},
+  });
+  const optimizerInputs: Relation[] = [
+    inputRelation([
+      { name: 'id', type: 'integer', qualifier: 'a' },
+      { name: 'dimension_id', type: 'integer', qualifier: 'a' },
+    ]),
+    inputRelation([{ name: 'order_id', type: 'integer', qualifier: 'b' }]),
+    inputRelation([
+      { name: 'id', type: 'integer', qualifier: 'c' },
+      { name: 'label', type: 'string', qualifier: 'c' },
+    ]),
+  ];
+  const declined = (
+    query: string,
+    provided: readonly (Relation | undefined)[] = optimizerInputs,
+  ) => {
+    const statement = parseSql(query);
+    if (statement.type !== 'select') {
+      throw new Error('Expected a SELECT statement');
+    }
+    const complete: Relation[] = [];
+    for (const input of provided) {
+      if (!input) {
+        return;
+      }
+      complete.push(input);
+    }
+    return applyOuterDimensionBeforeFanout(
+      statement.from ?? [], complete, [], statement, 1_000,
+    );
+  };
+  for (const query of [
+    'SELECT a.id FROM a INNER JOIN b ON a.id = b.id',
+    'SELECT * FROM a INNER JOIN b ON a.id = b.id ' +
+      'LEFT JOIN c ON a.id = c.id',
+    'SELECT a.id FROM a LEFT JOIN b ON a.id = b.id ' +
+      'LEFT JOIN c ON a.id = c.id',
+    'SELECT a.id FROM a INNER JOIN b ON a.id = b.id ' +
+      'INNER JOIN c ON a.id = c.id',
+    'SELECT a.id FROM a INNER JOIN b USING (id) ' +
+      'LEFT JOIN c ON a.id = c.id',
+    'SELECT a.id FROM a INNER JOIN b ON a.id = b.id ' +
+      'LEFT JOIN c USING (id)',
+  ]) {
+    assert.equal(declined(query), undefined, query);
+  }
+  const baseQuery =
+    'SELECT a.id FROM a INNER JOIN b ON a.id = b.order_id ' +
+    'LEFT JOIN c ON a.dimension_id = c.id';
+  assert.equal(
+    declined(baseQuery, []),
+    undefined,
+  );
+  const firstOptimizerInput = requireValue(
+    optimizerInputs[0], 'Expected an optimizer input',
+  );
+  const thirdOptimizerInput = requireValue(
+    optimizerInputs[2], 'Expected a third optimizer input',
+  );
+  assert.equal(declined(baseQuery, [
+    firstOptimizerInput, undefined, thirdOptimizerInput,
+  ]), undefined);
+  assert.equal(declined(baseQuery, [
+    firstOptimizerInput,
+    requireValue(optimizerInputs[1], 'Expected a second optimizer input'),
+    undefined,
+  ]), undefined);
+  assert.equal(
+    declined(baseQuery.replace('SELECT a.id', 'SELECT missing')),
+    undefined,
+  );
+  assert.equal(
+    declined(baseQuery.replace('SELECT a.id', 'SELECT id')),
+    undefined,
+  );
+  assert.equal(
+    declined(baseQuery.replace('a.id = b.order_id', 'a.missing = b.order_id')),
+    undefined,
+  );
+  assert.equal(
+    declined(baseQuery.replace(
+      'a.dimension_id = c.id', 'b.order_id = c.id',
+    )),
+    undefined,
+  );
+  assert.equal(
+    declined(baseQuery.replace(
+      'a.dimension_id = c.id', 'order_id = c.id',
+    )),
+    undefined,
+  );
+  assert.equal(
+    declined(baseQuery.replace(
+      'a.dimension_id = c.id',
+      'a.dimension_id = (SELECT id FROM c)',
+    )),
+    undefined,
+  );
+  assert.equal(
+    declined(baseQuery.replace(
+      'a.dimension_id = c.id', 'CAST(a.id AS unsupported) = c.id',
+    )),
+    undefined,
+  );
+});
+
 test('uses small subqueries as hash join build inputs without column stats', async () => {
   const columns: readonly Column[] = [{ name: 'id', type: 'integer' }];
   const rows = Array.from({ length: 256 }, (_, index) => [index + 1]);
@@ -140,6 +303,37 @@ test('uses small subqueries as hash join build inputs without column stats', asy
       'ON f.id = s.id ORDER BY f.id';
     assert.deepEqual((await db.query(sql)).rows, expected, sql);
   }
+});
+
+test('preserves multi-column set multiplicities and empty pages', async () => {
+  const sql = new SqlSession();
+  assert.deepEqual(
+    (await sql.query(
+      "VALUES (1, 'a'), (1, 'a'), (2, 'b') " +
+        "UNION VALUES (1, 'a'), (3, 'c') ORDER BY 1",
+    )).rows,
+    [[1, 'a'], [2, 'b'], [3, 'c']],
+  );
+  assert.deepEqual(
+    (await sql.query(
+      "VALUES (1, 'a'), (1, 'a'), (2, 'b') " +
+        "INTERSECT ALL VALUES (1, 'a') ORDER BY 1",
+    )).rows,
+    [[1, 'a']],
+  );
+  assert.deepEqual(
+    (await sql.query(
+      "VALUES (1, 'a'), (1, 'a'), (2, 'b') " +
+        "EXCEPT ALL VALUES (1, 'a') ORDER BY 1",
+    )).rows,
+    [[1, 'a'], [2, 'b']],
+  );
+  assert.deepEqual(
+    (await sql.query(
+      'SELECT value FROM VALUES (1), (2) AS t(value) ORDER BY value LIMIT 0',
+    )).rows,
+    [],
+  );
 });
 
 test('passes small hash key sets to an Iceberg-style probe and keeps outer rows', async () => {
@@ -292,7 +486,25 @@ test('correlated IN and NOT IN respect equality keys, residual filters, NULLs, a
   ]);
 });
 
-test('rejects window functions in correlated subqueries', async () => {
+test('coerces correlated key types in either direction and supports outer-only predicates', async () => {
+  const sql = new SqlSession();
+  const result = await sql.query(`
+    WITH big_outer(id) AS (VALUES (CAST(1 AS BIGINT))),
+      int_inner(id) AS (VALUES (1)),
+      int_outer(id) AS (VALUES (1)),
+      big_inner(id) AS (VALUES (CAST(1 AS BIGINT)))
+    SELECT big_outer.id IN (
+        SELECT int_inner.id FROM int_inner WHERE int_inner.id = big_outer.id
+      ),
+      int_outer.id IN (
+        SELECT big_inner.id FROM big_inner WHERE big_inner.id = int_outer.id
+      ),
+      EXISTS (SELECT 1 FROM int_inner WHERE big_outer.id > 0)
+    FROM big_outer CROSS JOIN int_outer`);
+  assert.deepEqual(result.rows, [[true, true, true]]);
+});
+
+test('rejects unsupported correlated subquery clauses', async () => {
   const sql = new SqlSession();
   const source = `WITH a(k) AS (VALUES (1), (2)),
     b(k, v) AS (VALUES (1, 10), (2, 20))
@@ -310,6 +522,40 @@ test('rejects window functions in correlated subqueries', async () => {
     sqlCode: 'UNSUPPORTED_FEATURE',
     message: /window functions in correlated subqueries are unsupported/i,
   });
+  const clauseCases: readonly {
+    readonly query: string;
+    readonly code: 'UNSUPPORTED_FEATURE' | 'INVALID_ARGUMENT';
+  }[] = [
+    {
+      query: `WITH a(k) AS (VALUES (1)), b(k) AS (VALUES (1))
+        SELECT (SELECT DISTINCT b.k FROM b WHERE b.k = a.k) FROM a`,
+      code: 'UNSUPPORTED_FEATURE',
+    },
+    {
+      query: `WITH a(k) AS (VALUES (1)), b(k) AS (VALUES (1))
+        SELECT EXISTS (SELECT 1 FROM b WHERE b.k > a.k HAVING count(*) > 0)
+        FROM a`,
+      code: 'UNSUPPORTED_FEATURE',
+    },
+    {
+      query: `WITH a(k) AS (VALUES (1)), b(k, v) AS (VALUES (1, 10))
+        SELECT (SELECT b.k, b.v FROM b WHERE b.k = a.k) FROM a`,
+      code: 'INVALID_ARGUMENT',
+    },
+    {
+      query: `WITH a(k) AS (VALUES (1)), b(k, v) AS (VALUES (1, 10))
+        SELECT a.k IN (SELECT b.k, b.v FROM b WHERE b.k = a.k) FROM a`,
+      code: 'INVALID_ARGUMENT',
+    },
+    {
+      query: `WITH a(k) AS (VALUES (1)), b(k, v) AS (VALUES (1, 10))
+        SELECT (SELECT sum(b.v) FROM b WHERE b.v > a.k) FROM a`,
+      code: 'UNSUPPORTED_FEATURE',
+    },
+  ];
+  for (const { query, code } of clauseCases) {
+    await assert.rejects(sql.query(query), { sqlCode: code });
+  }
 });
 
 test('evaluates correlated scalar and IN projections after filtering non-equality matches', async () => {
@@ -1068,6 +1314,55 @@ test('estimates emitted scan rows for enforced point predicates', () => {
     }),
     2,
   );
+
+  const scanColumns: readonly Column[] = [
+    { name: 'id', type: 'integer', distinctValues: 4 },
+    { name: 'other', type: 'integer', distinctValues: 4 },
+  ];
+  const first = { op: 'eq', column: ['id'], value: 1 } satisfies ScanPredicate;
+  const second = { op: 'eq', column: ['id'], value: 2 } satisfies ScanPredicate;
+  assert.equal(estimateScanFilterRows(8, scanColumns, [
+    { op: 'or', predicates: [first, second] },
+  ]), 4);
+  assert.equal(estimateScanFilterRows(8, scanColumns, [
+    { op: 'and', predicates: [first, second] },
+  ]), 0);
+  assert.equal(estimateScanFilterRows(8, scanColumns, [
+    { op: 'or', predicates: [
+      first,
+      { op: 'eq', column: ['other'], value: 2 },
+    ] },
+  ]), 8);
+  assert.equal(estimateScanFilterRows(8, scanColumns, [
+    { op: 'runtime', evaluate: () => true },
+  ], true), 2);
+  assert.equal(estimateScanFilterRows(8, scanColumns, [
+    { op: 'runtime', evaluate: () => true },
+  ]), 8);
+  assert.equal(estimateScanFilterRows(8, scanColumns, [
+    {
+      op: 'and',
+      predicates: [
+        { op: 'runtime', evaluate: () => true },
+        first,
+      ],
+    },
+  ], true), 2);
+  assert.equal(estimateScanFilterRows(8, scanColumns, [
+    { op: 'in', column: ['id'], values: [] },
+  ]), 0);
+  assert.equal(estimateScanFilterRows(8, scanColumns, [
+    { op: 'is-null', column: ['id'] },
+  ], true), 2);
+  assert.equal(estimateScanFilterRows(8, scanColumns, [
+    { op: 'eq', column: ['nested', 'id'], value: 1 },
+  ], true), 2);
+  assert.equal(estimateScanFilterRows(8, scanColumns, [
+    { op: 'eq', column: ['missing'], value: 1 },
+  ], true), 2);
+  assert.equal(estimateScanFilterRows(undefined, scanColumns, [first]),
+    undefined);
+  assert.equal(estimateScanFilterRows(0, scanColumns, [first]), 0);
 });
 
 test('combines SQL point filters on the same input column', async () => {
@@ -1113,6 +1408,73 @@ test('combines SQL point filters on the same input column', async () => {
   );
   assert.equal(disjoint.estimatedRows, 0);
   assert.deepEqual(await Array.fromAsync(disjoint.rows()), []);
+
+  const estimate = (
+    filters: readonly string[],
+    estimateColumns: readonly Column[] = [
+      { name: 'id', type: 'integer', distinctValues: 4 },
+      { name: 'other', type: 'integer', distinctValues: 4 },
+    ],
+    useHeuristics = true,
+    parameters: SqlRow = [],
+  ) => estimateSqlFilterRows(
+    100,
+    estimateColumns,
+    conditions(filters).map(({ expression }) => expression),
+    parameters,
+    useHeuristics,
+  );
+  assert.equal(estimate(['id = 1 OR id = 2']), 50);
+  assert.equal(estimate(['id = 1 AND id = 2']), 0);
+  assert.equal(estimate(['1 = id']), 25);
+  assert.equal(estimate(['id IN (1, 2, NULL)']), 50);
+  assert.equal(estimate(['id = $1'], undefined, true, [2]), 25);
+  assert.equal(estimate(["id = 'two'" ]), 25);
+  assert.equal(estimate(["other LIKE 'ab%'" ]), 10);
+  assert.equal(estimate(['id = 1 OR other = 2']), 25);
+  assert.equal(estimate(['id = 1'], [
+    { name: 'id', type: 'integer' },
+  ]), 25);
+  assert.equal(estimate(['id = 1'], [
+    { name: 'id', type: 'integer' },
+  ], false), 100);
+  assert.equal(estimate(['id = 1'], undefined, false), 25);
+  assert.equal(estimate(["label = 'active'"], [
+    { name: 'label', type: 'string', distinctValues: 4 },
+  ]), 25);
+  assert.equal(estimate(['active = TRUE'], [
+    { name: 'active', type: 'boolean', distinctValues: 4 },
+  ]), 25);
+  assert.equal(estimate(['amount = 1.25'], [
+    { name: 'amount', type: 'decimal', distinctValues: 4 },
+  ]), 25);
+  assert.equal(estimate(['label = 1'], [
+    { name: 'label', type: 'string', distinctValues: 4 },
+  ]), 25);
+  assert.equal(estimate(['id IN (1, 2, 3, 4, 5)']), 100);
+  assert.equal(estimate(['id > 1'], undefined, false), 100);
+  assert.equal(estimate(['TRUE']), 25);
+  const point = conditions(['id = 1'])[0]?.expression;
+  assert(point);
+  assert.equal(
+    estimateSqlFilterRows(0, [
+      { name: 'id', type: 'integer', distinctValues: 4 },
+    ], [point], [], true),
+    0,
+  );
+  assert.equal(
+    estimateSqlFilterRows(100, [
+      { name: 'id', type: 'integer', distinctValues: 4 },
+    ], [], [], true),
+    100,
+  );
+  assert.equal(
+    estimateSqlFilterRows(1, [
+      { name: 'name', type: 'string', distinctValues: 4 },
+    ], conditions(["name LIKE 'a%'"]).map(({ expression }) => expression), [],
+      true),
+    1,
+  );
 });
 
 test('uses an exact count on a pruning-only provider and scans to apply a residual filter', async () => {
@@ -1654,6 +2016,33 @@ test('constant conditional branches skip scalar subquery execution', async () =>
   const db = new SqlSession().register('items', memoryTable(
     [{ name: 'n', type: 'integer' }], [[1], [2]],
   ));
+  const prepared = await db.query(
+    'SELECT FALSE AND EXISTS (SELECT 1), TRUE OR EXISTS (SELECT 1), ' +
+      'TRUE AND EXISTS (SELECT 1), FALSE OR EXISTS (SELECT 1), ' +
+      'IF(FALSE, (SELECT 1), (SELECT 2)), ' +
+      'IF(TRUE, (SELECT 3), (SELECT 4)), ' +
+      'COALESCE(5, (SELECT 6)), COALESCE(NULL, (SELECT 7)), ' +
+      'CASE WHEN FALSE THEN (SELECT 8) ELSE (SELECT 9) END, ' +
+      'CASE 1 WHEN 1 THEN (SELECT 10) ELSE (SELECT 11) END',
+  );
+  assert.deepEqual(prepared.rows, [[
+    false, true, true, true, 2, 3, 5, 7, 9, 10,
+  ]]);
+  assert.deepEqual(
+    (await db.query('SELECT 1 WHERE FALSE AND EXISTS (SELECT 1)')).rows,
+    [],
+  );
+  assert.deepEqual(
+    (await db.query(
+      'SELECT COUNT(*) FILTER (WHERE EXISTS (SELECT 1)), ' +
+        'COUNT(1) FILTER (WHERE FALSE)',
+    )).rows,
+    [[1n, 0n]],
+  );
+  assert.deepEqual(
+    (await db.query('SELECT ABS((SELECT -5))')).rows,
+    [[5]],
+  );
   const { rows } = await db.query(
     'SELECT CASE WHEN FALSE THEN (SELECT n FROM items) ELSE 3 END, ' +
     'IF(TRUE, 4, (SELECT n FROM items)), ' +

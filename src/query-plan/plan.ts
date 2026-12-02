@@ -96,7 +96,7 @@ export interface Relation {
     distinctSlot: number,
     signal?: AbortSignal,
   ) => AsyncIterable<FactorizedAggregateGroup, unknown, unknown> | undefined;
-  emptyAggregate?(): SqlRow;
+  emptyAggregate?(groupKeys?: SqlRow): SqlRow;
 }
 
 export interface FactorizedAggregateGroup {

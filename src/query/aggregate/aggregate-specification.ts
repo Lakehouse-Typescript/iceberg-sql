@@ -1,6 +1,5 @@
 import { invalidArgument, SqlError } from '../../shared/errors.ts';
 import type { Expr, ExprCall } from '../../parser/ast.ts';
-import { rowCoefficient } from './column-aggregate-coefficient.ts';
 import type { RowCoefficient } from './column-aggregate-coefficient.ts';
 import type {
   Evaluate,
@@ -143,6 +142,21 @@ function validateArgumentTypes(
   types: readonly SqlType[],
 ): void {
   const [input = 'unknown', rank] = types;
+  validateNumericArguments(name, label, types, input);
+  validateBooleanArgument(name, label, input);
+  validateBitArgument(name, label, input);
+  validateOrderableArgument(name, label, input, rank);
+  if (name === 'collect_set' && input === 'map') {
+    throw invalidArgument(`${label} expects a value other than a map`);
+  }
+}
+
+function validateNumericArguments(
+  name: AggregateName,
+  label: string,
+  types: readonly SqlType[],
+  input: SqlType,
+): void {
   const numeric = (type: SqlType) =>
     ['unknown', 'integer', 'bigint', 'double', 'decimal'].includes(type);
   if (
@@ -159,26 +173,51 @@ function validateArgumentTypes(
     throw invalidArgument(`${label} expects a numeric or interval argument`);
   }
   if (
+    name === 'approx_count_distinct' &&
+    (input === 'file' || input === 'variant')
+  ) {
+    throw invalidArgument(`${label} expects a value that can be used as a key`);
+  }
+}
+
+function validateBooleanArgument(
+  name: AggregateName,
+  label: string,
+  input: SqlType,
+): void {
+  if (
     (name === 'count_if' || name === 'bool_and' || name === 'bool_or') &&
     input !== 'boolean' &&
     input !== 'unknown'
   ) {
     throw invalidArgument(`${label} expects a boolean argument`);
   }
+}
+
+function validateBitArgument(
+  name: AggregateName,
+  label: string,
+  input: SqlType,
+): void {
   if (
     name.startsWith('bit_') &&
     !['integer', 'bigint', 'unknown'].includes(input)
   ) {
     throw invalidArgument(`${label} expects an integer argument`);
   }
+}
+
+function validateOrderableArgument(
+  name: AggregateName,
+  label: string,
+  input: SqlType,
+  rank: SqlType | undefined,
+): void {
   if (
     ((name === 'min' || name === 'max') && input === 'map') ||
     ((name === 'min_by' || name === 'max_by') && rank === 'map')
   ) {
     throw invalidArgument(`${label} expects an orderable argument`);
-  }
-  if (name === 'collect_set' && input === 'map') {
-    throw invalidArgument(`${label} expects a value other than a map`);
   }
 }
 
@@ -316,6 +355,114 @@ function bindVector(
   }
 }
 
+function approximateDistinctEstimate(
+  call: ExprCall,
+  name: AggregateName,
+  operands: readonly Expr[],
+  context: ExpressionContext,
+): number | undefined {
+  const argument = operands[0];
+  if (
+    name !== 'approx_count_distinct' ||
+    !context.useDistinctStatistics ||
+    call.over ||
+    call.filter ||
+    argument?.type !== 'ref' ||
+    context.computed?.has(argument)
+  ) {
+    return;
+  }
+  const access = columnAccess(context.columns, argument);
+  return access.path.length ? undefined : access.column.distinctValues;
+}
+
+function aggregateFilter(
+  call: ExprCall,
+  label: string,
+  context: ExpressionContext,
+): Evaluate | undefined {
+  const filter = call.filter && compileExpression(call.filter, context);
+  if (
+    call.filter &&
+    !['boolean', 'unknown'].includes(expressionType(call.filter, context))
+  ) {
+    throw invalidArgument(`${label} FILTER expects a boolean predicate`);
+  }
+  return filter || undefined;
+}
+
+function aggregateAdd(
+  call: ExprCall,
+  name: AggregateName,
+  input: SqlType,
+  distinct: boolean,
+  operands: readonly Expr[],
+  read: readonly Evaluate[],
+  kernel: AggregateKernel<Accumulator>,
+  decimalCoefficient: RowCoefficient | undefined,
+  addCount: AggregateKernel<Accumulator>['add'],
+): AggregateSpec['add'] {
+  const argument = operands[0];
+  if (
+    name === 'sum' && input === 'decimal' && !distinct && !call.filter &&
+    decimalCoefficient && kernel.addDecimalCoefficient && argument
+  ) {
+    return (state, row) => {
+      const coefficient = decimalCoefficient.read(row);
+      if (coefficient !== null) {
+        kernel.addDecimalCoefficient?.(
+          state, coefficient, decimalCoefficient.scale,
+        );
+      }
+    };
+  }
+  return rowAccumulator(
+    read, kernel, name === 'count', distinct, addCount,
+  );
+}
+
+function distinctCountAdd(
+  input: SqlType,
+): AggregateKernel<Accumulator>['add'] {
+  const distinctKey =
+    input === 'integer' || input === 'bigint' ? hashKey : keyPart;
+  return (state, value, _other, memory) => {
+    if (value === null) {return;}
+    const keys = distinctKeys(state);
+    const key = distinctKey(value);
+    if (memory) {
+      addDistinctKey(keys, key, memory);
+    } else {
+      keys.add(key);
+    }
+  };
+}
+
+function aggregateVector(
+  bindVectors: boolean,
+  distinct: boolean,
+  distinctCount: boolean,
+  filter: Evaluate | undefined,
+  read: readonly Evaluate[],
+  star: boolean,
+  call: ExprCall,
+  context: ExpressionContext,
+  addCount: AggregateKernel<Accumulator>['add'],
+  kernel: AggregateKernel<Accumulator>,
+): VectorAggregate | undefined {
+  if (
+    !bindVectors || (distinct && !distinctCount) || filter || read.length !== 1
+  ) {
+    return;
+  }
+  return bindVector(
+    star,
+    call.args[0],
+    context,
+    distinctCount ? addCount : kernel.add,
+  );
+}
+
 export function specification(
   call: ExprCall,
   context: ExpressionContext,
@@ -333,6 +480,9 @@ export function specification(
     label,
     context,
   );
+  const distinctEstimate = approximateDistinctEstimate(
+    call, name, operands, context,
+  );
   const kernel = aggregateKernel(
     name,
     input,
@@ -340,73 +490,24 @@ export function specification(
     input === 'decimal' && operands[0]
       ? decimalExpressionType(operands[0], context)
       : undefined,
+    distinctEstimate,
   );
-  const filter = call.filter && compileExpression(call.filter, context);
-  if (
-    call.filter &&
-    !['boolean', 'unknown'].includes(expressionType(call.filter, context))
-  ) {
-    throw invalidArgument(`${label} FILTER expects a boolean predicate`);
-  }
+  const filter = aggregateFilter(call, label, context);
   const read: Evaluate[] = star
     ? [() => 1]
     : operands.map((argument) => compileExpression(argument, context));
-  const distinct = call.distinct === 'distinct';
+  const distinct =
+    call.distinct === 'distinct' && name !== 'approx_count_distinct';
   const distinctCount = name === 'count' && distinct;
-  const distinctKey =
-    input === 'integer' || input === 'bigint' ? hashKey : keyPart;
-  const addCount: AggregateKernel<Accumulator>['add'] = (
-    state, value, _other, memory,
-  ) => {
-    if (value !== null) {
-      const keys = distinctKeys(state);
-      const key = distinctKey(value);
-      if (memory) {
-        addDistinctKey(keys, key, memory);
-      } else {
-        keys.add(key);
-      }
-    }
-  };
-  const directDecimalSum =
-    name === 'sum' &&
-    input === 'decimal' &&
-    !distinct &&
-    !call.filter &&
-    decimalCoefficient &&
-    kernel.addDecimalCoefficient;
-  const add = directDecimalSum
-    ? (state: Accumulator, row: SqlRow) => {
-        const coefficient = decimalCoefficient.read(row);
-        if (coefficient !== null) {
-          kernel.addDecimalCoefficient?.(
-            state,
-            coefficient,
-            decimalCoefficient.scale,
-          );
-        }
-      }
-    : rowAccumulator(
-        read,
-        kernel,
-        name === 'count',
-        distinct,
-        addCount,
-      );
-  let vector: VectorAggregate | undefined;
-  if (
-    bindVectors &&
-    (!distinct || distinctCount) &&
-    !filter &&
-    read.length === 1
-  ) {
-    vector = bindVector(
-      star,
-      call.args[0],
-      context,
-      distinctCount ? addCount : kernel.add,
-    );
-  }
+  const addCount = distinctCountAdd(input);
+  const add = aggregateAdd(
+    call, name, input, distinct, operands, read, kernel,
+    decimalCoefficient, addCount,
+  );
+  const vector = aggregateVector(
+    bindVectors, distinct, distinctCount, filter, read, star, call, context,
+    addCount, kernel,
+  );
   return aggregateOperations(
     name,
     distinct,
@@ -418,56 +519,4 @@ export function specification(
     distinctCount,
     kernel,
   );
-}
-
-export function prepareAggregateSpecifications(
-  calls: readonly ExprCall[],
-  context: ExpressionContext,
-  aggregateContext: ExpressionContext,
-  bindVectors: boolean,
-) {
-  const decimalCoefficients = new Map<ExprCall, RowCoefficient>();
-  for (const call of calls) {
-    if (
-      call.function.name !== 'sum' ||
-      call.distinct ||
-      call.filter
-    ) {
-      continue;
-    }
-    const [argument] = call.args;
-    if (!argument || argument.type !== 'binary') {
-      continue;
-    }
-    const coefficient = rowCoefficient(argument, context);
-    if (coefficient) {
-      decimalCoefficients.set(call, coefficient);
-    }
-  }
-  const computed = new Map(context.computed);
-  const signatures = new Map<string, number>();
-  const specs: AggregateSpec[] = [];
-  const uniqueCalls: ExprCall[] = [];
-  for (const call of calls) {
-    const signature = JSON.stringify(call);
-    let index = signatures.get(signature);
-    if (index === undefined) {
-      index = specs.length;
-      signatures.set(signature, index);
-      specs.push(
-        specification(
-          call,
-          aggregateContext,
-          bindVectors,
-          decimalCoefficients.get(call),
-        ),
-      );
-      uniqueCalls.push(call);
-    }
-    const slot = context.columns.length + index;
-    computed.set(call, (row) =>
-      requireValue(row[slot], 'Missing aggregate output'),
-    );
-  }
-  return { computed, specs, uniqueCalls };
 }

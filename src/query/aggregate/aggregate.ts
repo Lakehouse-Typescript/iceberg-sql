@@ -34,9 +34,9 @@ import type {
   VectorAggregate,
 } from './aggregate-specification.ts';
 import {
-  prepareAggregateSpecifications,
   specification,
 } from './aggregate-specification.ts';
+import { prepareAggregateSpecifications } from './aggregate-prepare.ts';
 import { requireValue } from '../../shared/require-value.ts';
 import { memoryEstimateBytes } from '../../runtime/memory-estimates.ts';
 import { workingMemory } from '../../runtime/working-memory.ts';
@@ -81,9 +81,14 @@ async function prepareFrameTree(
     width *= 2;
   }
   memory?.adjust(width * 2 * memoryEstimateBytes.aggregateState);
-  const tree: Accumulator[] = new Array(width * 2);
-  const stateAt = (index: number) =>
-    requireValue(tree[index], 'Missing frame aggregate state');
+  const tree: (Accumulator | Error | undefined)[] = new Array(width * 2);
+  const stateAt = (index: number) => {
+    const value = tree[index];
+    if (value instanceof Error) {
+      throw value;
+    }
+    return requireValue(value, 'Missing frame aggregate state');
+  };
   for (let i = 0; i < width; i++) {
     if (cooperativeYieldDue(signal, i + 1)) {
       await cooperativeYield(signal);
@@ -99,7 +104,13 @@ async function prepareFrameTree(
     if (cooperativeYieldDue(signal, width - i)) {
       await cooperativeYield(signal);
     }
-    tree[i] = spec.merge(stateAt(2 * i), stateAt(2 * i + 1));
+    try {
+      tree[i] = spec.merge(stateAt(2 * i), stateAt(2 * i + 1));
+    } catch (error) {
+      tree[i] = error instanceof Error
+        ? error
+        : new SqlError('INTERNAL_ERROR', String(error));
+    }
   }
   let previousStart = -1,
     previousEnd = -1;

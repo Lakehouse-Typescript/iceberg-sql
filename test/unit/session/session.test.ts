@@ -24,6 +24,13 @@ import type {
 } from '../../../src/index.ts';
 import { parseSql } from '../../../src/parser/parse.ts';
 import { mutationRequest } from '../../../src/session/mutation.ts';
+import { requireValue } from '../../../src/shared/require-value.ts';
+import {
+  rename,
+  reuse,
+  valuesRelation,
+} from '../../../src/session/session-relations.ts';
+import type { Relation } from '../../../src/query-plan/plan.ts';
 import type {
   IcebergColumnBatch,
   IcebergScanOptions,
@@ -31,6 +38,88 @@ import type {
 import type {
   IcebergRow,
 } from '../../../src/iceberg/write/writable-table-source.ts';
+
+test('relabels and reuses relations while retaining VALUES type metadata', async () => {
+  const parseValues = (sql: string) => {
+    const statement = parseSql(sql);
+    if (statement.type !== 'values') {
+      throw new Error('Expected VALUES statement');
+    }
+    return statement;
+  };
+  const floats = valuesRelation(
+    parseValues('VALUES (CAST(1 AS FLOAT)), (CAST(2 AS FLOAT))'),
+    [],
+  );
+  assert.equal(floats.columns[0]?.icebergType, 'float');
+  assert.deepEqual(await Array.fromAsync(floats.rows()), [[1], [2]]);
+
+  const columns: Relation['columns'] = [
+    { name: 'id', type: 'integer' },
+    { name: 'label', type: 'string' },
+  ];
+  const recursivePlan: Relation['plan'] = { operator: 'RecursiveUnion' };
+  const relation: Relation = {
+    columns,
+    plan: recursivePlan,
+    async *rows() {
+      yield [1, 'one'];
+    },
+    projectSlots(slots) {
+      return {
+        columns: slots.map((slot) => requireValue(
+          columns[slot], 'Expected a projected column',
+        )),
+        plan: recursivePlan,
+        async *rows() {
+          yield slots.map((slot) => [1, 'one'][slot] ?? null);
+        },
+      };
+    },
+    async runColumnPartitions<T>(): Promise<readonly T[] | undefined> {
+      return [];
+    },
+    rowNumber: {
+      slot: 0,
+      async *rows() {
+        yield [1, 'one'];
+      },
+    },
+    leftJoinCounts: {
+      leftWidth: 1,
+      async count() {
+        return undefined;
+      },
+    },
+    emptyAggregate() {
+      return [0];
+    },
+  };
+  const aliased = rename(relation, 'q', [{ name: 'key' }], 'lake');
+  assert.deepEqual(
+    aliased.columns.map(({ name, qualifier, namespace }) =>
+      [name, qualifier, namespace]),
+    [['key', 'q', 'lake'], ['label', 'q', 'lake']],
+  );
+  assert.equal(aliased.runColumnPartitions, undefined);
+  assert.equal(aliased.rowNumber, relation.rowNumber);
+  assert.equal(aliased.leftJoinCounts, relation.leftJoinCounts);
+  assert.equal(aliased.emptyAggregate, relation.emptyAggregate);
+  assert.deepEqual(aliased.projectSlots?.([0])?.columns, [
+    { name: 'key', type: 'integer', qualifier: 'q', namespace: 'lake' },
+  ]);
+  assert.equal(rename(relation, 'q').runColumnPartitions,
+    relation.runColumnPartitions);
+  assert.throws(() => rename(relation, 'q', [
+    { name: 'a' }, { name: 'b' }, { name: 'c' },
+  ]), { sqlCode: 'INVALID_ARGUMENT' });
+
+  assert.equal(reuse(relation), relation);
+  const cached = reuse(relation, true, true);
+  assert.equal(cached.rowNumber, relation.rowNumber);
+  assert.deepEqual(await Array.fromAsync(cached.rows()), [[1, 'one']]);
+  assert.deepEqual(await Array.fromAsync(cached.rows()), [[1, 'one']]);
+});
 
 test('rejects case-only column collisions at registration', async () => {
   const db = new SqlSession();
@@ -44,6 +133,45 @@ test('rejects case-only column collisions at registration', async () => {
   const result = await db.query('SELECT * FROM items');
   assert.equal(result.columns[0]?.name, 'ID');
   assert.deepEqual((await db.query('SELECT id FROM items')).rows, [[1]]);
+});
+
+test('pushes exact scan terms and retains unsupported filters locally', async () => {
+  const scans: IcebergScanOptions[] = [];
+  const table = icebergSource({
+    exactColumnPredicates: true,
+    schema: {
+      fields: [
+        { id: 1, name: 'id', type: 'int' },
+        { id: 2, name: 'label', type: 'string' },
+      ],
+    },
+    async *scanColumns(options) {
+      scans.push(options);
+      const rows = options.where?.op === 'eq' && options.where.value === 1
+        ? [[1, 'keep']]
+        : [[1, 'keep'], [2, '']];
+      yield {
+        rowCount: rows.length,
+        columns: {
+          id: rows.map(([id]) => id),
+          label: rows.map(([, label]) => label),
+        },
+      };
+    },
+  });
+  const db = new SqlSession().register('items', table);
+  const exact = await db.query('SELECT id FROM items WHERE id = 1');
+  assert.deepEqual(exact.rows, [[1]]);
+  assert.deepEqual(scans[0]?.where, {
+    op: 'eq', column: ['id'], value: 1,
+  });
+  const result = await db.query(
+    'SELECT id FROM items WHERE id = 1 AND length(label) > 0',
+  );
+  assert.deepEqual(result.rows, [[1]]);
+  assert.deepEqual(scans[1]?.where, {
+    op: 'eq', column: ['id'], value: 1,
+  });
 });
 
 test('captures one registered table provider view per statement', async () => {
