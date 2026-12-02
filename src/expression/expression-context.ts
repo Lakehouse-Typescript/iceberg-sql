@@ -19,8 +19,10 @@ export interface ExpressionContext {
 export interface SubqueryExpression {
   readonly type: SqlType;
   readonly fieldType?: IcebergFieldType | undefined;
+  readonly operand?: Expr | undefined;
   readonly outerExpressions: readonly Expr[];
   compile(context: ExpressionContext): Evaluate;
+  prepare(row: SqlRow, context: ExpressionContext): Promise<SqlValue>;
 }
 
 export type Compile<Input> = (expression: Expr) => Evaluate<Input>;

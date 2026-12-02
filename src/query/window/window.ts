@@ -34,6 +34,10 @@ import { requireValue } from '../../shared/require-value.ts';
 import { rowBytes, workingMemory } from '../../runtime/working-memory.ts';
 import { memoryEstimateBytes } from '../../runtime/memory-estimates.ts';
 import type { MemoryReservation } from '../../runtime/working-memory.ts';
+import {
+  cooperativeYield,
+  cooperativeYieldDue,
+} from '../../runtime/cooperative.ts';
 
 function partitionKey(
   partition: readonly ReturnType<typeof compileExpression>[],
@@ -143,6 +147,7 @@ function boundedRanking({ partition, order }: WindowSpec) {
     const memory = workingMemory(signal)?.reserve('Window');
     const groups = new Map<HashKey, ReturnType<typeof rankingHeap>>();
     let position = 0;
+    let work = 0;
     const add = (row: SqlRow) => {
       signal?.throwIfAborted();
       const key = partitionKey(partition, row);
@@ -161,8 +166,14 @@ function boundedRanking({ partition, order }: WindowSpec) {
       await forEachRow(() => input, batches, add, signal);
       const output: { row: SqlRow; position: number }[] = [];
       for (const group of groups.values()) {
+        if (cooperativeYieldDue(signal, ++work)) {
+          await cooperativeYield(signal);
+        }
         const sorted = await group.sorted(signal);
         for (const [index, { row, position }] of sorted.entries()) {
+          if (cooperativeYieldDue(signal, ++work)) {
+            await cooperativeYield(signal);
+          }
           memory?.adjust(
             memoryEstimateBytes.windowOutputRow +
               row.length * memoryEstimateBytes.valueSlot,
@@ -173,8 +184,11 @@ function boundedRanking({ partition, order }: WindowSpec) {
       await sortInterruptibly(
         output, (a, b) => a.position - b.position, signal,
       );
+      work = 0;
       for (const { row } of output) {
-        signal?.throwIfAborted();
+        if (cooperativeYieldDue(signal, ++work)) {
+          await cooperativeYield(signal);
+        }
         yield row;
       }
     } finally {
@@ -193,15 +207,18 @@ interface PartitionRow extends Position {
   readonly position: number;
 }
 
-function collectPartitions(
+async function collectPartitions(
   rows: readonly WindowRow[],
   { partition, order }: WindowSpec,
   signal?: AbortSignal,
   memory?: MemoryReservation,
-): Map<HashKey, PartitionRow[]> {
+): Promise<Map<HashKey, PartitionRow[]>> {
   const groups = new Map<HashKey, PartitionRow[]>();
+  let work = 0;
   for (const [position, output] of rows.entries()) {
-    signal?.throwIfAborted();
+    if (cooperativeYieldDue(signal, ++work)) {
+      await cooperativeYield(signal);
+    }
     const { row } = output;
     const key = partitionKey(partition, row);
     const participant = {
@@ -221,14 +238,18 @@ function collectPartitions(
   return groups;
 }
 
-function peerEnd(
+async function peerEnd(
   start: number,
   group: readonly PartitionRow[],
   first: PartitionRow,
   order: readonly OrderKey[],
-): number {
+  signal?: AbortSignal,
+): Promise<number> {
   let end = start + 1;
   for (let next = group[end]; next; next = group[++end]) {
+    if (cooperativeYieldDue(signal, end - start)) {
+      await cooperativeYield(signal);
+    }
     if (compareOrder(first.order, next.order, order) !== 0) {
       break;
     }
@@ -261,8 +282,11 @@ async function evaluatePartition(
     );
   }
   if (rowNumber) {
+    let work = 0;
     for (const [index, { output }] of group.entries()) {
-      signal?.throwIfAborted();
+      if (cooperativeYieldDue(signal, ++work)) {
+        await cooperativeYield(signal);
+      }
       outputMemory?.adjust(memoryEstimateBytes.windowOutputValue);
       output.values[slot] = index + 1;
     }
@@ -276,22 +300,27 @@ async function evaluatePartition(
     group.length * memoryEstimateBytes.valueSlot +
       memoryEstimateBytes.container,
   );
-  const evaluate = operation(
+  const prepared = operation(
     rows,
     edge,
     signal,
     partitionMemory,
   );
+  const evaluate = prepared instanceof Promise ? await prepared : prepared;
   let denseRank = 1;
   let start = 0;
+  let work = 0;
   for (let first = group[start]; first; first = group[start]) {
     const end = peerSensitive
-      ? peerEnd(start, group, first, order)
+      ? await peerEnd(start, group, first, order, signal)
       : start + 1;
     for (let index = start; index < end; index++) {
-      signal?.throwIfAborted();
+      if (cooperativeYieldDue(signal, ++work)) {
+        await cooperativeYield(signal);
+      }
       const row = requireValue(group[index], 'Missing window partition row');
-      const result = evaluate(index, [start, end], denseRank);
+      const pending = evaluate(index, [start, end], denseRank);
+      const result = pending instanceof Promise ? await pending : pending;
       outputMemory?.value(result, memoryEstimateBytes.valueSlot);
       row.output.values[slot] = result;
     }
@@ -313,8 +342,12 @@ async function evaluateWindows(
   const budget = workingMemory(signal);
   const index = budget?.reserve('Window');
   try {
-    const partitions = collectPartitions(rows, first, signal, index);
+    const partitions = await collectPartitions(rows, first, signal, index);
+    let work = 0;
     for (const group of partitions.values()) {
+      if (cooperativeYieldDue(signal, ++work)) {
+        await cooperativeYield(signal);
+      }
       if (first.order.length) {
         await sortInterruptibly(
           group,
@@ -323,8 +356,19 @@ async function evaluateWindows(
           signal,
         );
       }
-      const partitionRows = group.map(({ output }) => output.row);
+      const partitionRows: SqlRow[] = [];
+      for (let row = 0; row < group.length; row++) {
+        if (cooperativeYieldDue(signal, ++work)) {
+          await cooperativeYield(signal);
+        }
+        partitionRows.push(
+          requireValue(group[row], 'Missing window partition row').output.row,
+        );
+      }
       for (const spec of specs) {
+        if (cooperativeYieldDue(signal, ++work)) {
+          await cooperativeYield(signal);
+        }
         const partition = budget?.reserve('Window');
         try {
           await evaluatePartition(
@@ -414,12 +458,18 @@ export function prepareWindows(
       };
       try {
         await forEachRow(() => input, batches, add, signal);
+        let work = 0;
         for (const group of windowGroups) {
+          if (cooperativeYieldDue(signal, ++work)) {
+            await cooperativeYield(signal);
+          }
           await evaluateWindows(rows, group, signal, memory);
         }
         const output: (WindowRow | undefined)[] = rows;
         for (let index = 0; index < output.length; index++) {
-          signal?.throwIfAborted();
+          if (cooperativeYieldDue(signal, index + 1)) {
+            await cooperativeYield(signal);
+          }
           const { row, values } = requireValue(
             output[index], 'Missing window output row',
           );

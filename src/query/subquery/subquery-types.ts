@@ -14,7 +14,10 @@ export interface Subquery {
   readonly skipped: boolean;
 }
 
-export type BoundSubquery = (row: SqlRow, operand?: Evaluate) => SqlValue;
+export type BoundSubquery = (
+  row: SqlRow,
+  operand?: Evaluate,
+) => SqlValue | Promise<SqlValue>;
 
 export interface Resolver {
   readonly plan: PlanStep;

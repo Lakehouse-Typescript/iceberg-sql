@@ -16,6 +16,13 @@ import { integer, search } from './window-frame.ts';
 import { requireValue } from '../../shared/require-value.ts';
 import type { MemoryReservation } from '../../runtime/working-memory.ts';
 import { memoryEstimateBytes } from '../../runtime/memory-estimates.ts';
+import {
+  cooperativeYield,
+  cooperativeYieldDue,
+} from '../../runtime/cooperative.ts';
+import {
+  prepareSubqueriesInExpression,
+} from '../subquery/subquery-evaluate.ts';
 
 export type WindowCall = ExprCall & { over: WindowSpecification };
 
@@ -28,14 +35,14 @@ type PartitionReader = (
   position: number,
   peers: readonly [number, number],
   denseRank: number,
-) => SqlValue;
+) => SqlValue | Promise<SqlValue>;
 
 export type WindowOperation = (
   rows: readonly SqlRow[],
   frame: FrameBounds,
   signal?: AbortSignal,
   memory?: MemoryReservation,
-) => PartitionReader;
+) => PartitionReader | Promise<PartitionReader>;
 
 function validateArity(
   call: WindowCall,
@@ -103,7 +110,13 @@ function navigation(
   const offset = distance ? compileExpression(distance, context) : () => 1;
   const fallback = missing ? compileExpression(missing, context) : () => null;
   const type = expressionType(call, context);
-  return (rows, _frame, signal, memory) => {
+  const fallbackValue = async (row: SqlRow) => {
+    if (missing) {
+      await prepareSubqueriesInExpression(missing, row, context);
+    }
+    return promoteValue(fallback(row), type);
+  };
+  return async (rows, _frame, signal, memory) => {
     const operandExpression = requireValue(
       operand,
       'Missing window navigation operand',
@@ -113,7 +126,7 @@ function navigation(
       operandExpression.type === 'ref' &&
       !context.computed?.has(operandExpression)
     ) {
-      return (position) => {
+      return async (position) => {
         const row = requireValue(rows[position], 'Missing window row');
         const steps =
           integer(offset(row), name, -Number.MAX_SAFE_INTEGER) *
@@ -125,14 +138,21 @@ function navigation(
         const target = rows[index];
         return target
           ? promoteValue(input(target), type)
-          : promoteValue(fallback(row), type);
+          : await fallbackValue(row);
       };
     }
-    const values = readValues(rows, input, type, signal, memory);
+    const values = await readValues(
+      rows,
+      input,
+      type,
+      signal,
+      memory,
+      (row) => prepareSubqueriesInExpression(operandExpression, row, context),
+    );
     const valid = call.ignoreNulls
-      ? nonNullPositions(values, memory)
+      ? await nonNullPositions(values, signal, memory)
       : undefined;
-    return (position) => {
+    return async (position) => {
       const row = requireValue(rows[position], 'Missing window row');
       const steps =
         integer(offset(row), name, -Number.MAX_SAFE_INTEGER) *
@@ -148,34 +168,47 @@ function navigation(
       }
       return index !== undefined && index >= 0 && index < values.length
         ? requireValue(values[index], 'Missing window navigation value')
-        : promoteValue(fallback(row), type);
+        : await fallbackValue(row);
     };
   };
 }
 
-function readValues(
+async function readValues(
   rows: readonly SqlRow[],
   evaluate: ReturnType<typeof compileExpression>,
   type: ReturnType<typeof expressionType>,
   signal?: AbortSignal,
   memory?: MemoryReservation,
-): SqlValue[] {
-  return rows.map((row) => {
-    signal?.throwIfAborted();
+  prepare?: (row: SqlRow) => Promise<void>,
+): Promise<SqlValue[]> {
+  const values: SqlValue[] = [];
+  for (let index = 0; index < rows.length; index++) {
+    if (cooperativeYieldDue(signal, index + 1)) {
+      await cooperativeYield(signal);
+    }
+    const row = requireValue(rows[index], 'Missing window row');
+    if (prepare) {
+      await prepare(row);
+    }
     const value = promoteValue(evaluate(row), type);
-        memory?.value(value, memoryEstimateBytes.valueSlot);
-    return value;
-  });
+    memory?.value(value, memoryEstimateBytes.valueSlot);
+    values.push(value);
+  }
+  return values;
 }
 
-function nonNullPositions(
+async function nonNullPositions(
   values: readonly SqlValue[],
+  signal?: AbortSignal,
   memory?: MemoryReservation,
-): number[] {
+): Promise<number[]> {
   const positions: number[] = [];
   for (const [index, value] of values.entries()) {
+    if (cooperativeYieldDue(signal, index + 1)) {
+      await cooperativeYield(signal);
+    }
     if (value !== null) {
-        memory?.adjust(memoryEstimateBytes.valueSlot);
+      memory?.adjust(memoryEstimateBytes.valueSlot);
       positions.push(index);
     }
   }
@@ -201,10 +234,17 @@ function nthValue(
   const input = compileExpression(operand, context);
   const type = expressionType(call, context);
   const ordinal = positiveOffset(call, context, 1);
-  return (rows, frame, signal, memory) => {
-    const values = readValues(rows, input, type, signal, memory);
+  return async (rows, frame, signal, memory) => {
+    const values = await readValues(
+      rows,
+      input,
+      type,
+      signal,
+      memory,
+      (row) => prepareSubqueriesInExpression(operand, row, context),
+    );
     const valid = call.ignoreNulls
-      ? nonNullPositions(values, memory)
+      ? await nonNullPositions(values, signal, memory)
       : undefined;
     return (position, peers) => {
       const [start, end] = frame(position, peers);
@@ -282,10 +322,12 @@ export function operation(
         frame.end.type === 'unbounded-following'));
   if (firstValueFullPartition) {
     const aggregate = specification(call, context);
-    return (rows, _frame, signal, memory) => {
+    return async (rows, _frame, signal, memory) => {
       const state = aggregate.create();
-      for (const row of rows) {
-        signal?.throwIfAborted();
+      for (const [index, row] of rows.entries()) {
+        if (cooperativeYieldDue(signal, index + 1)) {
+          await cooperativeYield(signal);
+        }
         aggregate.add(state, row, memory);
       }
       const value = aggregate.finish(state);
@@ -311,9 +353,10 @@ export function operation(
       prefixAggregate || trailingCountFrame,
       trailingCountFrame,
     );
-    return (rows, frame, signal, memory) => {
-      const evaluate = aggregate(rows, signal, memory);
-      return (position, peers) => evaluate(...frame(position, peers));
+    return async (rows, frame, signal, memory) => {
+      const evaluate = await aggregate(rows, signal, memory);
+      return async (position, peers) =>
+        await evaluate(...frame(position, peers));
     };
   }
   if (call.filter || call.distinct) {

@@ -33,6 +33,7 @@ import type {
 } from '../../values/values.ts';
 import {
   cooperativeYield,
+  cooperativeYieldDue,
   cooperativeYieldInterval,
   cooperativeYieldsEnabled,
 } from '../../runtime/cooperative.ts';
@@ -316,7 +317,7 @@ async function bindCandidates(
           );
   const membership = isMembership(kind);
   const negate = kind === 'NOT IN';
-  return (row, operand) => {
+  return async (row, operand) => {
     const key = keys.outer(row);
     const candidates = key === null ? undefined : groups.get(key);
     if (!candidates && membership && hasAggregate) {
@@ -331,8 +332,11 @@ async function bindCandidates(
     let found = false;
     let probe: SqlValue = null;
     let unknown = false;
+    let work = 0;
     for (const candidate of candidates ?? []) {
-      signal?.throwIfAborted();
+      if (cooperativeYieldDue(signal, ++work)) {
+        await cooperativeYield(signal);
+      }
       const values = predicate.length
         ? [...outer, ...candidate]
         : candidate;

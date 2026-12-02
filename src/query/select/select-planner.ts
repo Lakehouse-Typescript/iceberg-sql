@@ -19,6 +19,7 @@ import { orderCapacity, orderKeys } from '../../runtime/ordering.ts';
 import {
   prepareWindows, windowCalls, windowsByName,
 } from '../window/window.ts';
+import type { WindowCall } from '../window/window-operation.ts';
 import type { SqlRow } from '../../values/values.ts';
 import { outputColumn } from '../../query-plan/output-column.ts';
 import { bindGroupingOutputs, groupingPlan } from '../aggregate/grouping.ts';
@@ -33,8 +34,44 @@ import {
 } from './select-shaping.ts';
 import { bindWhere } from './select-stream.ts';
 import { sameIdentifier } from '../../parser/identifiers.ts';
+import { hasSubqueryExpression } from '../subquery/subquery-evaluate.ts';
 
 const maxPartitionedTopNCapacity = 4_096;
+
+function validateDistinctOrder(
+  items: ReturnType<typeof expandColumns>,
+  orderItems: readonly { by: Expr }[],
+  context: ExpressionContext,
+): void {
+  const selectedKey = (expression: Expr) => {
+    const item = items.find((candidate) => candidate.expr === expression);
+    return item?.sourceSlot !== undefined
+      ? JSON.stringify({ column: item.sourceSlot, path: [] })
+      : expressionKey(expression, context.columns);
+  };
+  const selected = new Set(items.map(({ expr }) => selectedKey(expr)));
+  if (orderItems.some(({ by }) => !selected.has(selectedKey(by)))) {
+    throw invalidArgument(
+      'ORDER BY expressions must appear in the SELECT DISTINCT list',
+    );
+  }
+}
+
+function windowInputs(
+  calls: readonly WindowCall[],
+  resolve: ReturnType<typeof windowsByName>,
+) {
+  return calls.map((call) => {
+    const resolved = resolve(call.over);
+    return {
+      call,
+      expressions: [
+        ...(resolved.partitionBy ?? []),
+        ...(resolved.orderBy ?? []).map(({ by }) => by),
+      ],
+    };
+  });
+}
 
 export interface SelectInput {
   readonly source: Relation;
@@ -46,6 +83,7 @@ export interface SelectInput {
 function prepareInput(
   statement: SelectFromStatement,
   source: Relation,
+  residual: readonly Expr[],
   parameters: SqlRow,
   subqueries: ReadonlyMap<Expr, SubqueryExpression>,
   maxStringLength: number,
@@ -81,22 +119,7 @@ function prepareInput(
   }));
   const distinct = statement.distinct === 'distinct';
   if (distinct) {
-    const selectedKey = (expression: Expr) => {
-      const item = items.find((candidate) => candidate.expr === expression);
-      return item?.sourceSlot !== undefined
-        ? JSON.stringify({ column: item.sourceSlot, path: [] })
-        : expressionKey(expression, context.columns);
-    };
-    const selected = new Set(items.map(({ expr }) => selectedKey(expr)));
-    if (
-      orderItems.some(
-        ({ by }) => !selected.has(selectedKey(by)),
-      )
-    ) {
-      throw invalidArgument(
-        'ORDER BY expressions must appear in the SELECT DISTINCT list',
-      );
-    }
+    validateDistinctOrder(items, orderItems, context);
   }
   const resultExpressions = [
     ...items.map(({ expr }) => expr),
@@ -104,6 +127,7 @@ function prepareInput(
   ];
   const windowOperations = windowCalls(resultExpressions);
   const resolveWindow = windowsByName(statement.windows);
+  const inputs = windowInputs(windowOperations, resolveWindow);
   for (const { over } of windowOperations) {
     if (over.base) {
       resultExpressions.push(...windowExpressions(resolveWindow(over)));
@@ -113,7 +137,12 @@ function prepareInput(
     resultExpressions.push(statement.having);
   }
   const calls = collectAggregates(resultExpressions);
-  const sourceColumns = subqueries.size ? undefined : source.columnBatches;
+  const rawExpressions = [...residual, ...grouping.keys, ...calls];
+  const sourceColumns = rawExpressions.some((expression) =>
+    hasSubqueryExpression(expression, context),
+  )
+    ? undefined
+    : source.columnBatches;
   const aggregation =
     statement.groupBy || calls.length || statement.having
       ? prepareAggregation(
@@ -153,6 +182,7 @@ function prepareInput(
     orderItems,
     distinct,
     windowOperations,
+    windowInputs: inputs,
     calls,
     sourceColumns,
     aggregation,
@@ -171,7 +201,7 @@ export function prepareSelect(
   maxStringLength: number,
 ) {
   const input = prepareInput(
-    statement, source, parameters, subqueries, maxStringLength,
+    statement, source, residual, parameters, subqueries, maxStringLength,
   );
   const {
     items,

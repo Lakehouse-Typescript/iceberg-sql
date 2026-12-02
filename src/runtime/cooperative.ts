@@ -44,6 +44,22 @@ export function cooperativeYieldsEnabled(
   return signal !== undefined && !disabledSignals.has(signal);
 }
 
+export function cooperativeYieldDue(
+  signal: AbortSignal | undefined,
+  work: number,
+): boolean {
+  if (!signal) {
+    return false;
+  }
+  if (
+    work % cooperativeYieldInterval === 0 && cooperativeYieldsEnabled(signal)
+  ) {
+    return true;
+  }
+  signal.throwIfAborted();
+  return false;
+}
+
 export function cooperativeYieldsDisabled(signal: AbortSignal): boolean {
   return disabledSignals.has(signal);
 }

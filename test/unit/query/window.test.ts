@@ -221,3 +221,60 @@ test('window SUM only overflows when the requested frame overflows', async () =>
     sqlCode: 'NUMERIC_OUT_OF_RANGE',
   });
 });
+
+test('navigates across partitions with null treatment and frame values', async () => {
+  const sql = new SqlSession();
+  const result = await sql.query(`SELECT id,
+      LAG(value) IGNORE NULLS OVER (ORDER BY id),
+      LEAD(value) IGNORE NULLS OVER (ORDER BY id),
+      LEAD(value, 2, -1) OVER (ORDER BY id),
+      NTH_VALUE(value, 2) IGNORE NULLS OVER (ORDER BY id
+        ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)
+    FROM VALUES (1, 10), (2, NULL), (3, 30), (4, NULL), (5, 50) AS t(id, value)
+    ORDER BY id`);
+  assert.deepEqual(result.rows, [
+    [1, null, 30, 30, null],
+    [2, 10, 30, null, null],
+    [3, 10, 50, 50, 30],
+    [4, 30, 50, -1, 30],
+    [5, 30, null, -1, 30],
+  ]);
+});
+
+test('covers single-row ranks, oversized tiles, and invalid non-aggregate clauses', async () => {
+  const sql = new SqlSession();
+  assert.deepEqual(
+    (await sql.query(`SELECT PERCENT_RANK() OVER (ORDER BY x),
+      CUME_DIST() OVER (ORDER BY x), NTILE(4) OVER (ORDER BY x)
+      FROM VALUES (1) AS t(x)`)).rows,
+    [[0, 1, 1]],
+  );
+  assert.deepEqual(
+    (await sql.query(`SELECT NTILE(8) OVER (ORDER BY x)
+      FROM VALUES (1), (2), (3) AS t(x)`)).rows,
+    [[1], [2], [3]],
+  );
+  await assert.rejects(
+    sql.explain(
+      'SELECT ROW_NUMBER() IGNORE NULLS OVER (ORDER BY x) ' +
+        'FROM VALUES (1) AS t(x)',
+    ),
+    { sqlCode: 'INVALID_ARGUMENT', message: /does not take IGNORE NULLS/ },
+  );
+  await assert.rejects(
+    sql.explain(
+      'SELECT ROW_NUMBER() FILTER (WHERE x > 0) OVER (ORDER BY x) ' +
+        'FROM VALUES (1) AS t(x)',
+    ),
+    {
+      sqlCode: 'INVALID_ARGUMENT',
+      message: /FILTER and DISTINCT require an aggregate/,
+    },
+  );
+  await assert.rejects(
+    sql.explain(
+      'SELECT NTH_VALUE(x, 0) OVER (ORDER BY x) FROM VALUES (1) AS t(x)',
+    ),
+    { sqlCode: 'INVALID_ARGUMENT', message: /integer >= 1/ },
+  );
+});

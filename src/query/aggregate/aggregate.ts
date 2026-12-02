@@ -39,12 +39,21 @@ import {
 } from './aggregate-specification.ts';
 import { requireValue } from '../../shared/require-value.ts';
 import { memoryEstimateBytes } from '../../runtime/memory-estimates.ts';
+import { workingMemory } from '../../runtime/working-memory.ts';
 import {
   executeGroupingSets,
   executeRowAggregates,
 } from './aggregate-groups.ts';
 import type { Group, GroupOperations } from './aggregate-groups.ts';
 import type { MemoryReservation } from '../../runtime/working-memory.ts';
+import {
+  cooperativeYield,
+  cooperativeYieldDue,
+} from '../../runtime/cooperative.ts';
+import {
+  hasSubqueryExpression,
+  prepareAggregateCallSubqueries,
+} from '../subquery/subquery-evaluate.ts';
 
 export function collectAggregates(expressions: readonly Expr[]): ExprCall[] {
   const result: ExprCall[] = [];
@@ -57,6 +66,69 @@ export function collectAggregates(expressions: readonly Expr[]): ExprCall[] {
   }
   expressions.forEach(visit);
   return result;
+}
+
+async function prepareFrameTree(
+  spec: AggregateSpec,
+  empty: Accumulator,
+  rows: readonly SqlRow[],
+  signal: AbortSignal | undefined,
+  memory: MemoryReservation | undefined,
+  prepare: ((row: SqlRow) => Promise<boolean>) | undefined,
+) {
+  let width = 1;
+  while (width < rows.length) {
+    width *= 2;
+  }
+  memory?.adjust(width * 2 * memoryEstimateBytes.aggregateState);
+  const tree: Accumulator[] = new Array(width * 2);
+  const stateAt = (index: number) =>
+    requireValue(tree[index], 'Missing frame aggregate state');
+  for (let i = 0; i < width; i++) {
+    if (cooperativeYieldDue(signal, i + 1)) {
+      await cooperativeYield(signal);
+    }
+    const row = rows[i];
+    const state = row ? spec.create() : empty;
+    if (row && (!prepare || await prepare(row))) {
+      spec.add(state, row, memory);
+    }
+    tree[width + i] = state;
+  }
+  for (let i = width - 1; i > 0; i--) {
+    if (cooperativeYieldDue(signal, width - i)) {
+      await cooperativeYield(signal);
+    }
+    tree[i] = spec.merge(stateAt(2 * i), stateAt(2 * i + 1));
+  }
+  let previousStart = -1,
+    previousEnd = -1;
+  let value: SqlValue = null;
+  return (start: number, end: number): SqlValue => {
+    if (previousStart === start && previousEnd === end) {
+      return value;
+    }
+    let left = empty;
+    let right = empty;
+    for (
+      let leftNodeIndex = start + width,
+        rightNodeIndex = end + width;
+      leftNodeIndex < rightNodeIndex;
+      leftNodeIndex = Math.floor(leftNodeIndex / 2),
+        rightNodeIndex = Math.floor(rightNodeIndex / 2)
+    ) {
+      if (leftNodeIndex % 2) {
+        left = spec.merge(left, stateAt(leftNodeIndex++));
+      }
+      if (rightNodeIndex % 2) {
+        right = spec.merge(stateAt(--rightNodeIndex), right);
+      }
+    }
+    previousStart = start;
+    previousEnd = end;
+    value = spec.finish(spec.merge(left, right));
+    return value;
+  };
 }
 
 export function prepareFrameAggregate(
@@ -73,7 +145,10 @@ export function prepareFrameAggregate(
   }
   const spec = specification(call, context);
   const empty = spec.create();
-  return (
+  const prepare = hasSubqueryExpression(call, context)
+    ? (row: SqlRow) => prepareAggregateCallSubqueries(call, row, context)
+    : undefined;
+  return async (
     rows: readonly SqlRow[],
     signal?: AbortSignal,
     memory?: MemoryReservation,
@@ -82,15 +157,17 @@ export function prepareFrameAggregate(
       if (!prefixRange) {
         const state = spec.create();
         let cursor = 0;
+        let work = 0;
         let value = spec.finish(state);
-        return (_start: number, end: number) => {
+        return async (_start: number, end: number) => {
           while (cursor < end) {
-            signal?.throwIfAborted();
-            spec.add(
-              state,
-              requireValue(rows[cursor], 'Missing window input row'),
-              memory,
-            );
+            if (cooperativeYieldDue(signal, ++work)) {
+              await cooperativeYield(signal);
+            }
+            const row = requireValue(rows[cursor], 'Missing window input row');
+            if (!prepare || await prepare(row)) {
+              spec.add(state, row, memory);
+            }
             cursor++;
             value = spec.finish(state);
           }
@@ -101,12 +178,13 @@ export function prepareFrameAggregate(
       const state = spec.create();
       memory?.adjust(rows.length * memoryEstimateBytes.valueSlot);
       for (let index = 0; index < rows.length; index++) {
-        signal?.throwIfAborted();
-        spec.add(
-          state,
-          requireValue(rows[index], 'Missing window input row'),
-          memory,
-        );
+        if (cooperativeYieldDue(signal, index + 1)) {
+          await cooperativeYield(signal);
+        }
+        const row = requireValue(rows[index], 'Missing window input row');
+        if (!prepare || await prepare(row)) {
+          spec.add(state, row, memory);
+        }
         values[index] = spec.finish(state);
       }
       const emptyValue = spec.finish(spec.create());
@@ -126,54 +204,7 @@ export function prepareFrameAggregate(
         return right - left;
       };
     }
-    let width = 1;
-    while (width < rows.length) {
-      width *= 2;
-    }
-    memory?.adjust(width * 2 * memoryEstimateBytes.aggregateState);
-    const tree: Accumulator[] = new Array(width * 2);
-    const stateAt = (index: number) =>
-      requireValue(tree[index], 'Missing frame aggregate state');
-    for (let i = 0; i < width; i++) {
-      signal?.throwIfAborted();
-      const row = rows[i];
-      const state = row ? spec.create() : empty;
-      if (row) {
-        spec.add(state, row, memory);
-      }
-      tree[width + i] = state;
-    }
-    for (let i = width - 1; i > 0; i--) {
-      tree[i] = spec.merge(stateAt(2 * i), stateAt(2 * i + 1));
-    }
-    let previousStart = -1,
-      previousEnd = -1;
-    let value: SqlValue = null;
-    return (start: number, end: number): SqlValue => {
-      if (previousStart === start && previousEnd === end) {
-        return value;
-      }
-      let left = empty;
-      let right = empty;
-      for (
-        let leftNodeIndex = start + width,
-          rightNodeIndex = end + width;
-        leftNodeIndex < rightNodeIndex;
-        leftNodeIndex = Math.floor(leftNodeIndex / 2),
-          rightNodeIndex = Math.floor(rightNodeIndex / 2)
-      ) {
-        if (leftNodeIndex % 2) {
-          left = spec.merge(left, stateAt(leftNodeIndex++));
-        }
-        if (rightNodeIndex % 2) {
-          right = spec.merge(stateAt(--rightNodeIndex), right);
-        }
-      }
-      previousStart = start;
-      previousEnd = end;
-      value = spec.finish(spec.merge(left, right));
-      return value;
-    };
+    return prepareFrameTree(spec, empty, rows, signal, memory, prepare);
   };
 }
 
@@ -203,21 +234,32 @@ function vectorExecution(
       input: AsyncIterable<ColumnBatch, unknown, unknown>,
       signal?: AbortSignal,
     ) {
-      let count = 0n;
-      for await (const { rowCount } of input) {
-        signal?.throwIfAborted();
-        count += BigInt(rowCount);
+      const memory = workingMemory(signal)?.reserve('Aggregate');
+      try {
+        memory?.adjust(
+          memoryEstimateBytes.aggregateBase +
+            vectors.length * memoryEstimateBytes.aggregateState +
+            context.columns.length * memoryEstimateBytes.valueSlot,
+        );
+        let count = 0n;
+        for await (const { rowCount } of input) {
+          signal?.throwIfAborted();
+          count += BigInt(rowCount);
+        }
+        yield [
+          ...context.columns.map(() => null),
+          ...vectors.map(() => count),
+        ];
+      } finally {
+        memory?.release();
       }
-      yield [
-        ...context.columns.map(() => null),
-        ...vectors.map(() => count),
-      ];
     };
   }
   const add = (
     group: Group,
     columns: readonly ColumnVector[],
     row: number,
+    memory?: MemoryReservation,
   ) => {
     for (const [index, { slot, add }] of vectors.entries()) {
       add(
@@ -226,30 +268,48 @@ function vectorExecution(
           ? 1
           : requireValue(columns[slot], 'Missing aggregate column').get(row),
         null,
+        memory,
       );
     }
   };
   const collect = indices
-    ? groupColumnBatches(indices, context.columns, initial, add)
-    : groupExpressionColumnBatches(
+    ? (
+      input: AsyncIterable<ColumnBatch, unknown, unknown>,
+      signal: AbortSignal | undefined,
+      memory: MemoryReservation | undefined,
+    ) =>
+      groupColumnBatches(indices, context.columns, initial, add)(
+        input, signal, Infinity, memory,
+      )
+    : (
+      input: AsyncIterable<ColumnBatch, unknown, unknown>,
+      signal: AbortSignal | undefined,
+      memory: MemoryReservation | undefined,
+    ) =>
+      groupExpressionColumnBatches(
         keys,
         context.columns,
         initial,
         add,
         expressionColumnSlots(grouping.keys, context),
         keyTypes,
-      );
+      )(input, signal, memory);
   return async function* (
     input: AsyncIterable<ColumnBatch, unknown, unknown>,
     signal?: AbortSignal,
   ) {
-    const groups = requireValue(
-      await collect(input, signal),
-      'Missing vector aggregate groups',
-    );
-    for (const group of groups) {
-      signal?.throwIfAborted();
-      yield result(group);
+    const memory = workingMemory(signal)?.reserve('Aggregate');
+    try {
+      const groups = requireValue(
+        await collect(input, signal, memory),
+        'Missing vector aggregate groups',
+      );
+      for (const group of groups) {
+        signal?.throwIfAborted();
+        yield result(group);
+      }
+    } finally {
+      memory?.release();
     }
   };
 }

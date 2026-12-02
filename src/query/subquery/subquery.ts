@@ -13,6 +13,7 @@ import {
   findColumnAccess,
 } from '../../expression/expression.ts';
 import type {
+  Evaluate,
   ExpressionContext,
   ScopeColumn,
   SubqueryExpression,
@@ -23,6 +24,7 @@ import type {
   RowBatch,
   RuntimeFilter,
 } from '../../query-plan/plan.ts';
+import { SqlError } from '../../shared/errors.ts';
 import { measureWork, profiled } from '../../runtime/profile.ts';
 import { requireValue } from '../../shared/require-value.ts';
 import type { Expr, SelectFromStatement } from '../../parser/ast.ts';
@@ -41,7 +43,7 @@ import type {
   Resolver,
   Subquery,
 } from './subquery-types.ts';
-import type { SqlRow, SqlType } from '../../values/values.ts';
+import type { SqlRow, SqlType, SqlValue } from '../../values/values.ts';
 
 export {
   hasProjectionAggregate,
@@ -131,19 +133,60 @@ function prepareEntry(
     operandType,
   );
   let evaluate: BoundSubquery | undefined;
+  const rowResults = new WeakMap<SqlRow, { value: SqlValue }>();
+  const operandEvaluators = new WeakMap<ExpressionContext, Evaluate>();
+  const operandEvaluator = (context: ExpressionContext) => {
+    if (!operand) {
+      return;
+    }
+    let probe = operandEvaluators.get(context);
+    if (!probe) {
+      probe = compileExpression(operand, context);
+      operandEvaluators.set(context, probe);
+    }
+    return probe;
+  };
   subqueries.set(subquery.expression, {
     type: resolver.type,
     fieldType: resolver.fieldType,
+    operand,
     outerExpressions: resolver.outerExpressions ?? [],
     compile(context: ExpressionContext) {
-      const probe = operand
-        ? compileExpression(operand, context)
-        : undefined;
-      return (row) =>
-        requireValue(evaluate, 'Subquery evaluated before binding')(
+      const probe = operandEvaluator(context);
+      return (row) => {
+        const prepared = rowResults.get(row);
+        if (prepared) {
+          return prepared.value;
+        }
+        const value = requireValue(
+          evaluate,
+          'Subquery evaluated before binding',
+        )(
           row,
           probe,
         );
+        if (value instanceof Promise) {
+          throw new SqlError(
+            'INTERNAL_ERROR',
+            'Async subquery evaluation was not prepared',
+          );
+        }
+        rowResults.set(row, { value });
+        return value;
+      };
+    },
+    async prepare(row, context) {
+      const prepared = rowResults.get(row);
+      if (prepared) {
+        return prepared.value;
+      }
+      const probe = operandEvaluator(context);
+      const value = await requireValue(
+        evaluate,
+        'Subquery evaluated before binding',
+      )(row, probe);
+      rowResults.set(row, { value });
+      return value;
     },
   });
   const column =
