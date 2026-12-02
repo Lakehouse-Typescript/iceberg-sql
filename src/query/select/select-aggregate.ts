@@ -21,12 +21,19 @@ import type {
 } from '../aggregate/column-partition.ts';
 import type { ColumnBatch } from '../../table-source/source.ts';
 import { requireValue } from '../../shared/require-value.ts';
+import { memoryEstimateBytes } from '../../runtime/memory-estimates.ts';
+import { hasSubqueryExpression } from '../subquery/subquery-evaluate.ts';
 import {
   bindWhere, filterColumnBatches, filteredBatches,
 } from './select-stream.ts';
 import type { SqlRows } from './select-stream.ts';
 import type { PreparedSelect, SelectStages } from './select-planner.ts';
 import { workingMemory } from '../../runtime/working-memory.ts';
+import {
+  reserveColumnGroup,
+  reserveGroupedCountPart,
+  reserveOrderedColumnPart,
+} from './select-aggregate-memory.ts';
 
 function factorizedJoinSlots(selection: PreparedSelect) {
   const {
@@ -38,7 +45,6 @@ function factorizedJoinSlots(selection: PreparedSelect) {
     statement,
     windows,
     distinct,
-    subqueries,
   } = selection;
   if (
     (!source.factorizedAggregateGroups && !source.factorizedAggregateRows) ||
@@ -47,7 +53,10 @@ function factorizedJoinSlots(selection: PreparedSelect) {
     statement.having ||
     windows ||
     distinct ||
-    subqueries.size
+    grouping.keys.some((expression) =>
+      hasSubqueryExpression(expression, context),
+    ) ||
+    calls.some((call) => hasSubqueryExpression(call, context))
   ) {
     return;
   }
@@ -183,42 +192,58 @@ async function* mergeJoinedCounts(
   outputs: readonly ('rows' | 'matches')[],
   signal?: AbortSignal,
 ) {
+  const memory = workingMemory(signal)?.reserve('Aggregate');
   const groups = new Map<
     HashKey,
     { row: SqlRow; matches: bigint; rows: bigint }
   >();
   const empty = Array.from({ length: width }, () => null);
   const countRows = outputs.includes('rows');
-  if (!keys.length) {
-    groups.set('', { row: empty, matches: 0n, rows: 0n });
-  }
-  for await (const batch of input) {
-    for await (const { row, count } of batch) {
-      signal?.throwIfAborted();
-      let key: HashKey = '';
-      const [only] = keys;
-      if (keys.length === 1 && only !== undefined) {
-        key = hashKey(row[only] ?? null);
-      } else if (keys.length) {
-        key = rowKey(keys.map((slot) => row[slot] ?? null));
-      }
-      const group = groups.get(key);
-      const rows = countRows ? count || 1n : 0n;
-      if (group) {
-        group.matches += count;
-        group.rows += rows;
-      } else {
-        groups.set(key, { row, matches: count, rows });
+  try {
+    if (!keys.length) {
+      groups.set('', { row: empty, matches: 0n, rows: 0n });
+      memory?.row(
+        empty,
+        memoryEstimateBytes.aggregateGroupRow +
+          2 * memoryEstimateBytes.aggregateState,
+      );
+    }
+    for await (const batch of input) {
+      for await (const { row, count } of batch) {
+        signal?.throwIfAborted();
+        let key: HashKey = '';
+        const [only] = keys;
+        if (keys.length === 1 && only !== undefined) {
+          key = hashKey(row[only] ?? null);
+        } else if (keys.length) {
+          key = rowKey(keys.map((slot) => row[slot] ?? null));
+        }
+        const group = groups.get(key);
+        const rows = countRows ? count || 1n : 0n;
+        if (group) {
+          group.matches += count;
+          group.rows += rows;
+        } else {
+          memory?.value(key, memoryEstimateBytes.hashEntryKey);
+          memory?.row(
+            row,
+            memoryEstimateBytes.aggregateGroupRow +
+              2 * memoryEstimateBytes.aggregateState,
+          );
+          groups.set(key, { row, matches: count, rows });
+        }
       }
     }
-  }
-  for (const group of groups.values()) {
-    signal?.throwIfAborted();
-    yield [
-      ...group.row,
-      ...empty.slice(group.row.length),
-      ...outputs.map((output) => group[output]),
-    ];
+    for (const group of groups.values()) {
+      signal?.throwIfAborted();
+      yield [
+        ...group.row,
+        ...empty.slice(group.row.length),
+        ...outputs.map((output) => group[output]),
+      ];
+    }
+  } finally {
+    memory?.release();
   }
 }
 
@@ -236,6 +261,7 @@ export function aggregateExecutor(
     context,
     predicate,
     residual,
+    subqueries,
   } = selection;
   const { aggregateStep, filterStep } = stages;
   if (!aggregation || !aggregateStep) {
@@ -266,11 +292,13 @@ export function aggregateExecutor(
           leftJoinCounts.leftWidth,
         )
       : undefined;
-  return (input: SqlRows, signal?: AbortSignal): SqlRows => {
+  return (
+    input: SqlRows,
+    signal?: AbortSignal,
+    inputBatches?: AsyncIterable<RowBatch, unknown, unknown>,
+  ): SqlRows => {
     let output: SqlRows;
-    const budgeted = workingMemory(signal) !== undefined;
     const weighted =
-      !budgeted &&
       factorized &&
       source.factorizedAggregateRows?.(
         factorized.groupingSlots,
@@ -278,7 +306,6 @@ export function aggregateExecutor(
         signal,
       );
     const factorizedGroups =
-      !budgeted &&
       factorized &&
       source.factorizedAggregateGroups?.(
         factorized.groupingSlots,
@@ -293,7 +320,7 @@ export function aggregateExecutor(
         source.columns.length,
         signal,
       );
-    } else if (columns && !budgeted) {
+    } else if (columns) {
       output = executeColumnAggregation(
         columns,
         source,
@@ -303,9 +330,9 @@ export function aggregateExecutor(
         signal,
         filterStep,
       );
-    } else if (vectorColumns && !budgeted) {
+    } else if (vectorColumns) {
       output = vectorColumns(aggregateBatches(signal), signal);
-    } else if (leftJoinCounts && joinCountSlots && !budgeted) {
+    } else if (leftJoinCounts && joinCountSlots) {
       const { column, groupSlots, outputs } = joinCountSlots;
       output = (async function* () {
         const counts = await leftJoinCounts.count(column, signal);
@@ -326,13 +353,15 @@ export function aggregateExecutor(
         }
       })();
     } else {
-      const batches = filteredBatches(
-        source,
-        predicate,
-        !grouping.sets,
-        signal,
-        filterStep,
-      );
+      const batches = inputBatches ?? (subqueries.size
+        ? undefined
+        : filteredBatches(
+          source,
+          predicate,
+          !grouping.sets,
+          signal,
+          filterStep,
+        ));
       output = aggregation.execute(input, signal, batches);
     }
     return measureRows(aggregateStep, output, signal);
@@ -384,40 +413,58 @@ async function partitionAggregation(
   | Iterable<SqlRow, unknown, unknown>
   | undefined
 > {
-  if (columns.groupedCounts) {
-    const job: GroupedRowCountInput = {
-      aggregation: columns.input,
-      groupCounts: true,
-    };
-    const parts = await run<GroupedRowCounts | undefined>(
-      program,
-      job,
-      signal,
-      profileSteps,
-    );
-    if (parts?.every((part) => part !== undefined)) {
-      return columns.groupedCounts.merge(parts, signal);
+  const memory = workingMemory(signal)?.reserve('Aggregate');
+  try {
+    let rows:
+      | AsyncIterable<SqlRow, unknown, unknown>
+      | Iterable<SqlRow, unknown, unknown>
+      | undefined;
+    if (columns.groupedCounts) {
+      const job: GroupedRowCountInput = {
+        aggregation: columns.input,
+        groupCounts: true,
+      };
+      const parts = await run<GroupedRowCounts | undefined>(
+        program, job, signal, profileSteps,
+      );
+      if (parts?.every((part) => part !== undefined)) {
+        parts.forEach((part) => reserveGroupedCountPart(part, memory));
+        rows = columns.groupedCounts.merge(parts, signal, memory);
+      }
+    } else if (columns.parallel) {
+      const parts = await run<ColumnGroup[] | undefined>(
+        program, columns.input, signal, profileSteps,
+      );
+      if (parts?.every((part) => part !== undefined)) {
+        parts.forEach((part) =>
+          part.forEach((group) => reserveColumnGroup(group, memory)),
+        );
+        rows = columns.merge(parts, signal, memory);
+      }
+    } else if (columns.ordered && having) {
+      const job: OrderedColumnInput = { aggregation: columns.input, having };
+      const parts = await run<OrderedColumnGroups | undefined>(
+        program, job, signal, profileSteps,
+      );
+      if (parts?.every((part) => part !== undefined)) {
+        for (const part of parts) {
+          reserveOrderedColumnPart(part, memory);
+        }
+        rows = columns.ordered.merge(parts, signal);
+      }
     }
-  } else if (columns.parallel) {
-    const parts = await run<ColumnGroup[] | undefined>(
-      program,
-      columns.input,
-      signal,
-      profileSteps,
-    );
-    if (parts?.every((part) => part !== undefined)) {
-      return columns.merge(parts, signal);
+    if (rows) {
+      return (async function* () {
+        try {
+          yield* rows;
+        } finally {
+          memory?.release();
+        }
+      })();
     }
-  } else if (columns.ordered && having) {
-    const job: OrderedColumnInput = { aggregation: columns.input, having };
-    const parts = await run<OrderedColumnGroups | undefined>(
-      program,
-      job,
-      signal,
-      profileSteps,
-    );
-    if (parts?.every((part) => part !== undefined)) {
-      return columns.ordered.merge(parts, signal);
-    }
+  } catch (error) {
+    memory?.release();
+    throw error;
   }
+  memory?.release();
 }

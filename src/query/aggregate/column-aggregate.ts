@@ -27,6 +27,9 @@ import {
   prepareOrderedGroups,
 } from './column-aggregate-partitions.ts';
 import { requireValue } from '../../shared/require-value.ts';
+import { workingMemory } from '../../runtime/working-memory.ts';
+import type { MemoryReservation } from '../../runtime/working-memory.ts';
+import { memoryEstimateBytes } from '../../runtime/memory-estimates.ts';
 import {
   maxCompactGroupColumns,
   maxCompactGroupKeyColumns,
@@ -136,6 +139,24 @@ function prepareTotals(
   return { totals, output, countRows };
 }
 
+async function* executeColumnGroups(
+  accumulate: ReturnType<typeof groupColumnBatches<ColumnGroup>>,
+  finish: (groups: Iterable<ColumnGroup>) => Generator<SqlRow, void, unknown>,
+  input: AsyncIterable<ColumnBatch, unknown, unknown>,
+  signal?: AbortSignal,
+): AsyncGenerator<SqlRow, void, unknown> {
+  const memory = workingMemory(signal)?.reserve('Aggregate');
+  try {
+    const groups = requireValue(
+      await accumulate(input, signal, Infinity, memory),
+      'Missing accumulated column groups',
+    );
+    yield* finish(groups);
+  } finally {
+    memory?.release();
+  }
+}
+
 export function prepareColumnAggregation(
   keys: readonly Expr[],
   calls: readonly ExprCall[],
@@ -174,8 +195,10 @@ export function prepareColumnAggregation(
   const merge = function* (
     parts: readonly (readonly ColumnGroup[])[],
     signal?: AbortSignal,
+    memory?: MemoryReservation,
   ): Generator<SqlRow, void, unknown> {
     const groups = new Map<string, ColumnGroup>();
+    memory?.adjust(memoryEstimateBytes.container);
     for (const part of parts) {
       for (const group of part) {
         signal?.throwIfAborted();
@@ -188,6 +211,8 @@ export function prepareColumnAggregation(
         if (existing) {
           mergeGroup(existing, group);
         } else {
+          memory?.value(key, memoryEstimateBytes.hashEntryKey);
+          memory?.adjust(memoryEstimateBytes.hashEntryValue);
           groups.set(key, group);
         }
       }
@@ -239,16 +264,11 @@ export function prepareColumnAggregation(
     groupedCounts,
     ordered,
     parallel: estimate <= maxParallelAggregationEstimate,
-    async *execute(
+    execute(
       input: AsyncIterable<ColumnBatch, unknown, unknown>,
       signal?: AbortSignal,
     ) {
-      yield* finish(
-        requireValue(
-          await accumulate(input, signal),
-          'Missing accumulated column groups',
-        ),
-      );
+      return executeColumnGroups(accumulate, finish, input, signal);
     },
   };
 }

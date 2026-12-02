@@ -23,6 +23,38 @@ import {
   cooperativeYieldInterval,
   cooperativeYieldsEnabled,
 } from '../../runtime/cooperative.ts';
+import { memoryEstimateBytes } from '../../runtime/memory-estimates.ts';
+import type { MemoryReservation } from '../../runtime/working-memory.ts';
+
+function groupStateBytes(group: object): number {
+  const accumulators = Reflect.get(group, 'accumulators');
+  if (Array.isArray(accumulators)) {
+    return Math.max(1, accumulators.length) *
+      memoryEstimateBytes.aggregateState;
+  }
+  const totals = Reflect.get(group, 'totals');
+  const small = Reflect.get(group, 'small');
+  const counts = Reflect.get(group, 'counts');
+  if (Array.isArray(totals) && small instanceof Float64Array &&
+    Array.isArray(counts)) {
+    return memoryEstimateBytes.aggregateState +
+      totals.length * 8 + small.byteLength + counts.length * 16;
+  }
+  return memoryEstimateBytes.aggregateState;
+}
+
+function reserveGroup(
+  memory: MemoryReservation | undefined,
+  group: object,
+  key: SqlValue,
+): void {
+  const example = Reflect.get(group, 'example') ?? Reflect.get(group, 'row');
+  memory?.row(
+    Array.isArray(example) ? example : [],
+    memoryEstimateBytes.aggregateGroupRow + groupStateBytes(group),
+  );
+  memory?.value(key, memoryEstimateBytes.hashEntryKey);
+}
 
 export interface ColumnGroup {
   example: SqlRow;
@@ -42,12 +74,15 @@ function expressionKey(value: SqlValue, type: SqlType | undefined): SqlValue {
 function expressionGroupIndex<Group extends object>(
   index: ExpressionGroupIndex<Group>,
   key: SqlValue,
+  memory?: MemoryReservation,
 ): ExpressionGroupIndex<Group> {
   const entry = index.get(key);
   if (entry instanceof Map) {
     return entry;
   }
   const next: ExpressionGroupIndex<Group> = new Map();
+  memory?.value(key, memoryEstimateBytes.hashEntryKey);
+  memory?.adjust(memoryEstimateBytes.container);
   index.set(key, next);
   return next;
 }
@@ -58,12 +93,14 @@ function expressionLeafGroup<Group extends object>(
   example: SqlRow,
   create: (example: SqlRow) => Group,
   groups: Group[],
+  memory?: MemoryReservation,
 ): Group {
   const entry = index.get(key);
   if (entry && !(entry instanceof Map)) {
     return entry;
   }
   const group = create(example.slice());
+  reserveGroup(memory, group, key);
   index.set(key, group);
   groups.push(group);
   return group;
@@ -76,6 +113,7 @@ function expressionGroupAt<Group extends object>(
   example: SqlRow,
   create: (example: SqlRow) => Group,
   groups: Group[],
+  memory?: MemoryReservation,
 ): Group {
   let index = root;
   for (let position = 0; position < values.length - 1; position++) {
@@ -83,6 +121,7 @@ function expressionGroupAt<Group extends object>(
     index = expressionGroupIndex(
       index,
       expressionKey(value, keyTypes?.[position]),
+      memory,
     );
   }
   const position = values.length - 1;
@@ -93,6 +132,7 @@ function expressionGroupAt<Group extends object>(
     example,
     create,
     groups,
+    memory,
   );
 }
 
@@ -167,6 +207,7 @@ function groupIndex<Group extends object>(
   row: number,
   byKey: Map<SqlValue, Group>,
   pairs: Map<SqlValue, Map<SqlValue, Group>>,
+  memory?: MemoryReservation,
 ): Map<SqlValue, Group> {
   if (!leadingKey) {
     return byKey;
@@ -175,16 +216,35 @@ function groupIndex<Group extends object>(
   let pair = pairs.get(key);
   if (!pair) {
     pair = new Map();
+    memory?.value(key, memoryEstimateBytes.hashEntryKey);
+    memory?.adjust(memoryEstimateBytes.container);
     pairs.set(key, pair);
   }
   return pair;
+}
+
+function addUngroupedGroup<Group extends object>(
+  columns: readonly ScopeColumn[],
+  create: (example: SqlRow) => Group,
+  memory: MemoryReservation | undefined,
+  groups: Group[],
+): Group {
+  const group = create(columns.map(() => null));
+  reserveGroup(memory, group, '');
+  groups.push(group);
+  return group;
 }
 
 export function groupColumnBatches<Group extends object>(
   indices: readonly number[],
   columns: readonly ScopeColumn[],
   create: (example: SqlRow) => Group,
-  add: (group: Group, vectors: readonly ColumnVector[], row: number) => void,
+  add: (
+    group: Group,
+    vectors: readonly ColumnVector[],
+    row: number,
+    memory?: MemoryReservation,
+  ) => void,
   addBatchRows?: (group: Group, rows: number) => void,
   bindBatch?: BindAddRows<Group>,
   bindUngroupedBatch?: BindAddBatches<Group>,
@@ -215,16 +275,14 @@ export function groupColumnBatches<Group extends object>(
     input: AsyncIterable<ColumnBatch, unknown, unknown>,
     signal?: AbortSignal,
     maximumGroups = Infinity,
+    memory?: MemoryReservation,
   ): Promise<Group[] | undefined> => {
     const groups: Group[] = [];
     const byKey = new Map<SqlValue, Group>();
     const pairs = new Map<SqlValue, Map<SqlValue, Group>>();
     const ungrouped = indices.length
       ? undefined
-      : create(columns.map(() => null));
-    if (ungrouped) {
-      groups.push(ungrouped);
-    }
+      : addUngroupedGroup(columns, create, memory, groups);
     let processed = 0;
     for await (const { rowCount, vectors } of input) {
       if (rowCount === 0) {
@@ -242,25 +300,34 @@ export function groupColumnBatches<Group extends object>(
         addBatch(ungrouped, rowCount);
         continue;
       }
-      const addRow = bindBatch?.(vectors) ??
-        ((group: Group, row: number) => add(group, vectors, row));
+      const boundAddRow = bindBatch?.(vectors);
       const addToGroup = (row: number): boolean => {
         if (ungrouped) {
-          addRow(ungrouped, row);
+          if (boundAddRow) {
+            boundAddRow(ungrouped, row);
+          } else {
+            add(ungrouped, vectors, row, memory);
+          }
           return true;
         }
-        const index = groupIndex(readLeadingKey, row, byKey, pairs);
+        const index = groupIndex(readLeadingKey, row, byKey, pairs, memory);
         const key = readKey(row);
         let group = index.get(key);
         if (!group) {
-          group = create(vectors.map((vector) => vector.get(row)));
-          index.set(key, group);
-          groups.push(group);
-          if (groups.length > maximumGroups) {
+          if (groups.length >= maximumGroups) {
             return false;
           }
+          const example = vectors.map((vector) => vector.get(row));
+          group = create(example);
+          reserveGroup(memory, group, key);
+          index.set(key, group);
+          groups.push(group);
         }
-        addRow(group, row);
+        if (boundAddRow) {
+          boundAddRow(group, row);
+        } else {
+          add(group, vectors, row, memory);
+        }
         return true;
       };
       if (!signal) {
@@ -291,13 +358,19 @@ export function groupExpressionColumnBatches<Group extends object>(
   keys: readonly Evaluate[],
   columns: readonly ScopeColumn[],
   create: (example: SqlRow) => Group,
-  add: (group: Group, vectors: readonly ColumnVector[], row: number) => void,
+  add: (
+    group: Group,
+    vectors: readonly ColumnVector[],
+    row: number,
+    memory?: MemoryReservation,
+  ) => void,
   keySlots?: readonly number[] | undefined,
   keyTypes?: readonly SqlType[],
 ) {
   return async (
     input: AsyncIterable<ColumnBatch, unknown, unknown>,
     signal?: AbortSignal,
+    memory?: MemoryReservation,
   ): Promise<Group[]> => {
     const groups: Group[] = [];
     const byKey: ExpressionGroupIndex<Group> = new Map();
@@ -327,9 +400,11 @@ export function groupExpressionColumnBatches<Group extends object>(
             example,
             create,
             groups,
+            memory,
           );
         } else if (!groups.length) {
           group = create(example.slice());
+          reserveGroup(memory, group, '');
           groups.push(group);
         } else {
           group = groups[0];
@@ -338,6 +413,7 @@ export function groupExpressionColumnBatches<Group extends object>(
           requireValue(group, 'Missing expression aggregate group'),
           vectors,
           row,
+          memory,
         );
       }
     }

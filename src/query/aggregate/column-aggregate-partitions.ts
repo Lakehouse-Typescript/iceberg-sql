@@ -10,6 +10,7 @@ import type { ColumnGroup } from './column-groups.ts';
 import { compact, exactArithmetic } from './column-aggregate-coefficient.ts';
 import type { ExactCoefficient } from './column-aggregate-coefficient.ts';
 import { requireValue } from '../../shared/require-value.ts';
+import type { MemoryReservation } from '../../runtime/working-memory.ts';
 import {
   maxGroupedCountPartitionGroups,
   maxOrderedGroupsForPartitionResult,
@@ -114,6 +115,7 @@ export function prepareGroupedCounts(
     async *merge(
       parts: readonly GroupedRowCounts[],
       signal?: AbortSignal,
+      memory?: MemoryReservation,
     ): AsyncGenerator<SqlRow, void, unknown> {
       const width = columns.length;
       const collect = groupColumnBatches(
@@ -141,7 +143,7 @@ export function prepareGroupedCounts(
       })();
       yield* finish(
         requireValue(
-          await collect(batches, signal),
+          await collect(batches, signal, Infinity, memory),
           'Missing merged count groups',
         ),
       );
