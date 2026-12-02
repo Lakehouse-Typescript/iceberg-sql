@@ -15,6 +15,7 @@ import {
   isDecimal,
   isInterval,
   isTimestamp,
+  promoteValue,
 } from '../values/values.ts';
 import type { SqlRow, SqlValue } from '../values/values.ts';
 import { isIntervalType } from '../values/interval.ts';
@@ -114,6 +115,9 @@ export function comparable(
       return decimalBound(value, column.icebergType);
     case 'timestamp':
     case 'timestamptz':
+      if (typeof value === 'string') {
+        value = promoteValue(value, column.type);
+      }
       return timestampBound(
         value,
         column.icebergType,

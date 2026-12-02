@@ -124,6 +124,7 @@ export function sparkScalar(
   name: string,
   args: readonly SqlType[],
   maxStringLength?: number,
+  floatArguments?: readonly boolean[],
 ): ScalarCall | undefined {
   switch (name) {
     case 'floor':
@@ -196,7 +197,7 @@ export function sparkScalar(
           day(requireValue(start, 'Missing start date')),
       );
     default:
-      return stringCall(name, args, maxStringLength) ??
+      return stringCall(name, args, maxStringLength, floatArguments) ??
         regexCall(name, args, maxStringLength);
   }
 }

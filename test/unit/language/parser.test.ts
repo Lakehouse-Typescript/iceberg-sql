@@ -8,7 +8,7 @@ import {
   memoryTable,
 } from '../../../src/index.ts';
 
-test('matches escaped wildcards and escape characters in LIKE patterns', async () => {
+test('matches LIKE patterns and validates operands and escape characters', async () => {
   const db = new SqlSession();
   const match = await db.query(
     String.raw`SELECT '100%' LIKE '100\%', '100x' LIKE '100\%', ` +
@@ -29,6 +29,14 @@ test('matches escaped wildcards and escape characters in LIKE patterns', async (
   await assert.rejects(
     db.query("SELECT 'a' LIKE 'a!' ESCAPE '!'"),
     /Invalid escape sequence/,
+  );
+  await assert.rejects(
+    db.query("SELECT 1 LIKE '1'"),
+    { sqlCode: 'INVALID_ARGUMENT', message: /LIKE expects string operands/ },
+  );
+  await assert.rejects(
+    db.query("SELECT 'a' LIKE 1"),
+    { sqlCode: 'INVALID_ARGUMENT', message: /LIKE expects string operands/ },
   );
 });
 

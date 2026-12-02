@@ -470,6 +470,6 @@ export function scalarCall(
     case 'date_trunc':
       return dateTruncCall(args, first, second);
     default:
-      return sparkScalar(name, args, maxStringLength);
+      return sparkScalar(name, args, maxStringLength, floatArguments);
   }
 }

@@ -35,7 +35,7 @@ import { parameter } from './expression-context.ts';
 import { decimalLiteral, integralLiteral } from '../values/decimal-type.ts';
 import type { DecimalType } from '../values/decimal-type.ts';
 import {
-  bindTryCast, cast, sparkFloatString,
+  bindTryCast, cast, sparkFloatString, validateCastTarget,
 } from './expression-cast.ts';
 import { bindBinary } from './expression-binary.ts';
 import {
@@ -351,6 +351,7 @@ function bindCast<Input>(
   empty: Input,
   context: ExpressionContext,
 ): Evaluate<Input> {
+  validateCastTarget(expression.to.name);
   const operand = compile(expression.operand);
   const type = expression.to;
   const tolerant = expression.onError === 'null';

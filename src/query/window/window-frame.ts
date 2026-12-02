@@ -16,7 +16,7 @@ import {
   isInterval,
   valueType,
 } from '../../values/values.ts';
-import type { SqlRow, SqlValue } from '../../values/values.ts';
+import type { SqlRow, SqlType, SqlValue } from '../../values/values.ts';
 import { interval } from '../../values/interval.ts';
 import type { SqlInterval } from '../../values/interval.ts';
 import { requireValue } from '../../shared/require-value.ts';
@@ -24,6 +24,8 @@ import { requireValue } from '../../shared/require-value.ts';
 type Bound = {
   type: WindowBound['type'];
   offset?: NonNullable<ReturnType<typeof numericOffset>> | SqlInterval;
+  offsetType?: SqlType;
+  resultType?: SqlType;
 };
 export type Frame = { unit: 'rows' | 'range'; start: Bound; end: Bound };
 export type Position = { order: SqlRow };
@@ -93,8 +95,10 @@ export function compileFrame(
     if (keyType === 'date' && !isInterval(offset)) {
       integer(offset, 'Date RANGE offset', 0);
     }
-    checkComparable(keyType, arithmeticType('+', keyType, valueType(offset)));
-    return { type: bound.type, offset };
+    const offsetType = expressionType(bound.offset, context);
+    const resultType = arithmeticType('+', keyType, offsetType);
+    checkComparable(keyType, resultType);
+    return { type: bound.type, offset, offsetType, resultType };
   };
   const first = compile(start);
   const last = compile(end);
@@ -109,7 +113,9 @@ export function compileFrame(
     }
     const value = isInterval(bound.offset)
       ? interval(-bound.offset.value, bound.offset.type)
-      : arithmetic('-', 0, bound.offset);
+      : arithmetic(
+          '-', 0, bound.offset, bound.offsetType ?? valueType(bound.offset),
+        );
     if (value === null) {
       throw new SqlError('INTERNAL_ERROR', 'Missing window frame offset');
     }
@@ -181,7 +187,12 @@ export function frameEdge(
   const key = requireValue(order[0], 'Missing RANGE order');
   const op = before === (key.direction === 1) ? '-' : '+';
   const offset = requireValue(bound.offset, 'Missing RANGE offset');
-  const target = arithmetic(op, value, offset);
+  const target = arithmetic(
+    op,
+    value,
+    offset,
+    requireValue(bound.resultType, 'Missing RANGE arithmetic type'),
+  );
   return search(rows.length, (index) => {
     const result = compareKey(ordered(index), target, key);
     return start ? result < 0 : result <= 0;

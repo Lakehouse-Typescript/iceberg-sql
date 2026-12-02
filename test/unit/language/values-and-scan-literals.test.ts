@@ -143,6 +143,12 @@ function column(
 test('binds only exact string, boolean, date, integer, and decimal literals', () => {
   assert.equal(comparable(column('string'), 'plain', 'eq'), 'plain');
   assert.equal(comparable(column('string', 'uuid'), 'plain', 'eq'), undefined);
+  const uuid = 'f79c3e09-677c-4bbd-a479-3f349cb785e7';
+  assert.equal(comparable(column('string', 'uuid'), uuid, 'eq'), undefined);
+  assert.equal(
+    comparable(column('string', 'uuid'), uuid.toUpperCase(), 'eq'),
+    undefined,
+  );
   assert.equal(comparable(column('string'), '\uD800', 'eq'), undefined);
   assert.equal(comparable(column('boolean'), true, 'eq'), true);
   assert.equal(comparable(column('boolean'), true, 'lt'), undefined);

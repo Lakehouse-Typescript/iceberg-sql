@@ -210,6 +210,19 @@ test('casts doubles and timestamps to Spark-compatible strings', async () => {
   ]]);
 });
 
+test('casts zoned timestamp text back to an unzoned instant', async () => {
+  const sql = new SqlSession();
+  const direct = await sql.query(
+    "SELECT CAST(TIMESTAMPTZ '2024-02-29T12:34:56+02:00' AS TIMESTAMP)",
+  );
+  const roundTrip = await sql.query(
+    "SELECT CAST(CAST(TIMESTAMPTZ '2024-02-29T12:34:56+02:00' AS STRING) " +
+      'AS TIMESTAMP)',
+  );
+  assert.deepEqual(direct.rows, [[timestamp('2024-02-29T10:34:56')]]);
+  assert.deepEqual(roundTrip.rows, direct.rows);
+});
+
 test('preserves common decimal precision and scale for LEAST and GREATEST', async () => {
   const sql = new SqlSession();
   const result = await sql.query(
@@ -309,6 +322,22 @@ test('casts date-only strings to midnight in both timestamp types', async () => 
     sql.query("SELECT CAST('2023-02-29' AS TIMESTAMP_LTZ)"),
     /Invalid timestamp/,
   );
+});
+
+test('rejects unsupported CAST targets when the input has no rows', async () => {
+  const sql = new SqlSession().register(
+    'empty_values',
+    memoryTable([{ name: 'n', type: 'integer' }], []),
+  );
+  for (const expression of ['CAST(n AS nonsense)', 'TRY_CAST(n AS nonsense)']) {
+    await assert.rejects(
+      sql.query(`SELECT ${expression} FROM empty_values`),
+      {
+        sqlCode: 'UNSUPPORTED_FEATURE',
+        message: /Unsupported CAST type: nonsense/,
+      },
+    );
+  }
 });
 
 test('truncates timestamps by UTC calendar units and treats invalid units as null', async () => {

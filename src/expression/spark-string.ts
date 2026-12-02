@@ -9,6 +9,7 @@ import { arity, requireType, strict } from './scalar-signature.ts';
 import type { ScalarCall } from './scalar-signature.ts';
 import { castInteger, isList, sqlString, valueType } from '../values/values.ts';
 import type { SqlType, SqlValue } from '../values/values.ts';
+import { sparkDoubleString, sparkFloatString } from './expression-cast.ts';
 
 const textTypes = new Set<SqlType>([
   'string', 'integer', 'bigint', 'decimal', 'double', 'boolean',
@@ -24,12 +25,23 @@ const textMatches = {
 
 type ScalarValue = Exclude<SqlValue, null>;
 
-function text(value: ScalarValue | undefined): string {
+function text(
+  value: ScalarValue | undefined,
+  declared?: SqlType,
+  float = false,
+): string {
   if (typeof value === 'string') {
     return value;
   }
-  if (value === undefined || !textTypes.has(valueType(value))) {
+  if (value === undefined) {
     throw invalidArgument('Expected a string argument');
+  }
+  const type = declared ?? valueType(value);
+  if (!textTypes.has(type)) {
+    throw invalidArgument('Expected a string argument');
+  }
+  if (typeof value === 'number' && type === 'double') {
+    return float ? sparkFloatString(value) : sparkDoubleString(value);
   }
   return sqlString(value);
 }
@@ -42,6 +54,7 @@ function integer(value: ScalarValue | undefined): number {
 function concatWithSeparator(
   args: readonly SqlType[],
   maximum: number,
+  floatArguments?: readonly boolean[],
 ): ScalarCall {
   const [separator, ...inputs] = args;
   if (!separator) {
@@ -55,13 +68,22 @@ function concatWithSeparator(
       if (separatorValue === null) {
         return null;
       }
-      const separatorText = text(separatorValue);
+      const separatorText = text(
+        separatorValue,
+        separator,
+        floatArguments?.[0],
+      );
       const parts: string[] = [];
       let length = 0;
-      for (const item of values) {
+      for (const [index, item] of values.entries()) {
+        const type = inputs[index] ?? 'unknown';
         for (const value of isList(item) ? item.elements : [item]) {
           if (value !== null) {
-            const part = text(value);
+            const part = text(
+              value,
+              isList(item) ? undefined : type,
+              floatArguments?.[index + 1],
+            );
             if (parts.length) {
               length += separatorText.length;
               checkStringLength(length, maximum, 'concat_ws');
@@ -213,6 +235,7 @@ export function stringCall(
   name: string,
   args: readonly SqlType[],
   maximum = defaultMaxStringLength,
+  floatArguments?: readonly boolean[],
 ): ScalarCall | undefined {
   switch (name) {
     case 'startswith':
@@ -223,16 +246,22 @@ export function stringCall(
       requireType(name, args, textTypes, 'string');
       if (name === 'instr') {
         return strict('integer', ([input, needle]) =>
-          position(text(input), text(needle)),
+          position(
+            text(input, args[0], floatArguments?.[0]),
+            text(needle, args[1], floatArguments?.[1]),
+          ),
         );
       }
       const method = textMatches[name];
       return strict('boolean', ([input, needle]) =>
-        method.call(text(input), text(needle)),
+        method.call(
+          text(input, args[0], floatArguments?.[0]),
+          text(needle, args[1], floatArguments?.[1]),
+        ),
       );
     }
     case 'concat_ws':
-      return concatWithSeparator(args, maximum);
+      return concatWithSeparator(args, maximum, floatArguments);
     case 'lpad':
     case 'rpad':
       arity(name, args, 2, 3);
@@ -241,7 +270,11 @@ export function stringCall(
       requireType(name, args.slice(2), textTypes, 'string padding');
       return strict('string', ([input, length, fill = ' ']) =>
         pad(
-          text(input), integer(length), text(fill), name === 'lpad', maximum,
+          text(input, args[0], floatArguments?.[0]),
+          integer(length),
+          text(fill, args[2], floatArguments?.[2]),
+          name === 'lpad',
+          maximum,
           name,
         ),
       );
@@ -250,14 +283,21 @@ export function stringCall(
       requireType(name, args.slice(0, 2), textTypes, 'string');
       requireType(name, args.slice(2), integerTypes, 'integer index');
       return strict('string', ([input, delimiter, index]) =>
-        splitPart(text(input), text(delimiter), integer(index)),
+        splitPart(
+          text(input, args[0], floatArguments?.[0]),
+          text(delimiter, args[1], floatArguments?.[1]),
+          integer(index),
+        ),
       );
     case 'translate':
       arity(name, args, 3);
       requireType(name, args, textTypes, 'string');
       return strict('string', ([input, matching, replacement]) =>
         translate(
-          text(input), text(matching), text(replacement), maximum,
+          text(input, args[0], floatArguments?.[0]),
+          text(matching, args[1], floatArguments?.[1]),
+          text(replacement, args[2], floatArguments?.[2]),
+          maximum,
         ),
       );
     case 'repeat':
@@ -265,7 +305,7 @@ export function stringCall(
       requireType(name, args.slice(0, 1), textTypes, 'string');
       requireType(name, args.slice(1), integerTypes, 'integer count');
       return strict('string', ([input, count]) => {
-        const value = text(input);
+        const value = text(input, args[0], floatArguments?.[0]);
         const repeat = Math.max(0, integer(count));
         checkStringLength(value.length * repeat, maximum, name);
         return value.repeat(repeat);
@@ -282,7 +322,8 @@ export function stringCall(
         });
       }
       return strict('string', ([input]) =>
-        Array.from(text(input)).reverse().join(''),
+        Array.from(text(input, args[0], floatArguments?.[0]))
+          .reverse().join(''),
       );
   }
 }

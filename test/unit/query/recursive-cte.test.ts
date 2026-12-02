@@ -2,6 +2,10 @@ import type { Column } from '../../../src/index.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { SqlSession, decimal, memoryTable } from '../../../src/index.ts';
+import type { Relation } from '../../../src/query-plan/plan.ts';
+import { resolveLimits } from '../../../src/runtime/limits.ts';
+import { recursiveRelation } from '../../../src/session/recursive-cte.ts';
+import type { IcebergNestedType } from '../../../src/table-source/source.ts';
 
 const countUp =
   'WITH RECURSIVE walk(n) AS (SELECT 1 UNION ALL SELECT n + ' +
@@ -301,4 +305,63 @@ test('recursive operator profiles include the loops and rows from every evaluati
   assert.equal(union.inputs?.[0]?.outputRows, 1n);
   assert.equal(union.inputs?.[1]?.outputRows, 3n);
   assert.equal(union.inputs?.[1]?.loops, 4n);
+});
+
+test('recursive bindings compare nested Iceberg field types', () => {
+  const relation = (type: IcebergNestedType): Relation => ({
+    columns: [{
+      name: 'nested',
+      type: 'struct',
+      icebergType: 'struct',
+      icebergFieldType: type,
+    }],
+    plan: { operator: 'Values' },
+    async *rows() {},
+  });
+  const bind = (left: IcebergNestedType, right: IcebergNestedType) =>
+    recursiveRelation(
+      'nested', relation(left), () => relation(right),
+      resolveLimits(undefined), undefined,
+    );
+  const structure: IcebergNestedType = {
+    type: 'struct',
+    fields: [{
+      name: 'items',
+      type: { type: 'list', element: 'long' },
+    }],
+  };
+  const mapping: IcebergNestedType = {
+    type: 'map',
+    key: 'string',
+    value: {
+      type: 'struct',
+      fields: [{ name: 'score', type: 'decimal(8, 2)' }],
+    },
+  };
+
+  assert.equal(bind(structure, structuredClone(structure)).columns[0]?.type,
+    'struct');
+  assert.equal(bind(
+    { type: 'list', element: structure },
+    { type: 'list', element: structuredClone(structure) },
+  ).columns[0]?.type, 'struct');
+  assert.equal(bind(mapping, structuredClone(mapping)).columns[0]?.type,
+    'struct');
+  assert.throws(
+    () => bind(structure, {
+      type: 'struct', fields: [{ name: 'other', type: 'int' }],
+    }),
+    /requires matching types/,
+  );
+  assert.throws(
+    () => bind(
+      { type: 'list', element: 'int' },
+      { type: 'list', element: 'long' },
+    ),
+    /requires matching types/,
+  );
+  assert.throws(
+    () => bind(mapping, { ...mapping, key: 'long' }),
+    /requires matching types/,
+  );
 });

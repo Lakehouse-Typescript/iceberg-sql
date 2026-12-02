@@ -70,6 +70,14 @@ function unsupportedCast(name: string): SqlError<'UNSUPPORTED_FEATURE'> {
   );
 }
 
+export function validateCastTarget(name: string): SqlType {
+  const target = castType(name);
+  if (target === 'unknown') {
+    throw unsupportedCast(name);
+  }
+  return target;
+}
+
 function canCast(input: SqlType, target: SqlType): boolean {
   if (input === 'unknown') {
     return true;
@@ -114,10 +122,7 @@ export function bindTryCast(
   type: DataType,
   input: SqlType,
 ): (value: SqlValue) => SqlValue {
-  const target = castType(type.name);
-  if (target === 'unknown') {
-    throw unsupportedCast(type.name);
-  }
+  const target = validateCastTarget(type.name);
   checkCastInput(input, target);
   if (target === 'decimal') {
     decimalAtScale(decimal(0n), ...decimalModifiers(type.modifiers));

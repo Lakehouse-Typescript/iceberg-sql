@@ -1,0 +1,69 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import type { SelectStatement, SetStatement } from '../../../src/parser/ast.ts';
+import type { Relation } from '../../../src/query-plan/plan.ts';
+import type { ColumnBatch } from '../../../src/table-source/source.ts';
+import { setRelation } from '../../../src/session/set-operation.ts';
+
+function values(): SelectStatement {
+  return { type: 'values', values: [] };
+}
+
+function statement(all: boolean): SetStatement {
+  return {
+    type: 'set',
+    operation: 'union',
+    all,
+    left: values(),
+    right: values(),
+  };
+}
+
+function relation(
+  type: 'integer' | 'bigint',
+  values: readonly (number | bigint)[],
+): Relation {
+  const vectors = [{
+    get(index: number) {
+      return values[index] ?? null;
+    },
+  }];
+  return {
+    columns: [{ name: 'n', type }],
+    estimatedRows: values.length,
+    plan: { operator: 'Scan' },
+    async *rows() {
+      for (const value of values) {
+        yield [value];
+      }
+    },
+    async *columnBatches() {
+      yield { rowCount: values.length, vectors };
+    },
+  };
+}
+
+function batchValues(batch: ColumnBatch): bigint[] {
+  const vector = batch.vectors[0];
+  assert(vector);
+  return Array.from({ length: batch.rowCount }, (_, index) =>
+    vector.get(index) as bigint,
+  );
+}
+
+test('UNION ALL concatenates and promotes column batches', async () => {
+  const left = relation('integer', [1, 2]);
+  const right = relation('bigint', [3n]);
+  const result = setRelation(statement(true), left, right);
+
+  assert.equal(result.columns[0]?.type, 'bigint');
+  assert(result.columnBatches);
+  assert.deepEqual(
+    (await Array.fromAsync(result.columnBatches())).flatMap(batchValues),
+    [1n, 2n, 3n],
+  );
+  assert.equal(
+    setRelation(statement(false), left, right).columnBatches,
+    undefined,
+  );
+});
