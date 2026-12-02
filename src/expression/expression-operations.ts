@@ -19,9 +19,11 @@ import {
   isTimestamp,
   promoteValue,
   sqlNumber,
+  sqlString,
   truth,
 } from '../values/values.ts';
 import { timestampParts } from '../values/timestamp.ts';
+import { sparkDoubleString, sparkFloatString } from './expression-cast.ts';
 import { scalarCall } from './scalar.ts';
 import { interval, intervalField } from '../values/interval.ts';
 import type { Evaluate } from './expression-columns.ts';
@@ -30,7 +32,7 @@ import {
   floatingDecimalType, promoteDecimalValue,
 } from '../values/decimal-type.ts';
 import type { SqlType, SqlValue } from '../values/values.ts';
-import { requireBooleanType } from './expression-types.ts';
+import { requireBooleanType } from './expression-boolean-type.ts';
 
 const datePartCacheCapacity = 4_096;
 
@@ -266,7 +268,13 @@ export function bindExtract<Input>(
 export function bindSubstring<Input>(
   expression: Extract<Expr, { type: 'substring' }>,
   compile: Compile<Input>,
+  typeOf: TypeOf,
+  isFloat: (expression: Expr) => boolean,
 ): Evaluate<Input> {
+  const valueType = typeOf(expression.value);
+  if (!['string', 'double', 'unknown'].includes(valueType)) {
+    throw invalidArgument('SUBSTRING expects a string');
+  }
   const read = compile(expression.value);
   const start = expression.from ? compile(expression.from) : () => 1;
   const length = expression.for ? compile(expression.for) : undefined;
@@ -277,10 +285,19 @@ export function bindSubstring<Input>(
     if (value === null || from === null || count === null) {
       return null;
     }
-    if (typeof value !== 'string') {
-      throw invalidArgument('SUBSTRING expects a string');
+    let input: string;
+    if (typeof value === 'string') {
+      input = value;
+    } else if (
+      typeof value === 'number' && typeOf(expression.value) === 'double'
+    ) {
+      input = isFloat(expression.value)
+        ? sparkFloatString(value)
+        : sparkDoubleString(value);
+    } else {
+      input = sqlString(value);
     }
-    const characters = Array.from(value);
+    const characters = Array.from(input);
     const position = Math.trunc(sqlNumber(from));
     const offset = position < 0 ? characters.length + position
       : Math.max(0, position - 1);
@@ -334,6 +351,9 @@ function bindScalarCall<Input>(
     argumentTypes,
     maxStringLength,
     expression.args.map(isFloat),
+    expression.args.map((argument) =>
+      argument.type === 'string' ? argument.value : undefined,
+    ),
   );
   if (bound) {
     const args = expression.args.map(compile);

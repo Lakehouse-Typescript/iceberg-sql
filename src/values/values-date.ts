@@ -1,4 +1,5 @@
 import { invalidArgument } from '../shared/errors.ts';
+import { timestampText } from './timestamp.ts';
 import type { SqlDate } from './values-core.ts';
 
 const daysPerGregorianCycle = 146_097n;
@@ -82,13 +83,36 @@ export function date(value: string | number): SqlDate {
   return { kind: 'date', day: Number(daysFromCivil(year, month, day)) };
 }
 
+export function addMonths(value: SqlDate, months: number | bigint): SqlDate {
+  const { year, month, day } = dateParts(value);
+  const index = BigInt(year) * 12n + BigInt(month - 1) + BigInt(months);
+  const shiftedYear = index < 0n && index % 12n !== 0n
+    ? index / 12n - 1n
+    : index / 12n;
+  const shiftedMonth = Number(((index % 12n) + 12n) % 12n) + 1;
+  let shiftedDay = day;
+  while (!validCivilDate(shiftedYear, shiftedMonth, shiftedDay)) {
+    shiftedDay--;
+  }
+  const shifted = daysFromCivil(shiftedYear, shiftedMonth, shiftedDay);
+  if (
+    shifted > BigInt(Number.MAX_SAFE_INTEGER) ||
+    shifted < BigInt(Number.MIN_SAFE_INTEGER)
+  ) {
+    throw invalidArgument('Date is outside the supported range');
+  }
+  return date(Number(shifted));
+}
+
 export function castDate(value: string): SqlDate {
+  const input = value.trim();
   const match =
-    /^([+-]?\d{4,7})(?:-(\d{1,2})(?:-(\d{1,2}))?)?(?:[ T].*)?$/.exec(
-      value.trim(),
-    );
+    /^([+-]?\d{4,7})(?:-(\d{1,2})(?:-(\d{1,2}))?)?([ T].*)?$/.exec(input);
   if (!match) {
     throw invalidArgument(`Invalid date: ${value}`);
+  }
+  if (match[4]) {
+    timestampText(input);
   }
   const year = BigInt(match[1] ?? '0');
   const month = Number(match[2] ?? 1);

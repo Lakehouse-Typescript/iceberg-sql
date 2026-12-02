@@ -29,11 +29,13 @@ const precedence = {
   'NOT LIKE': expressionPrecedence.predicate,
   ILIKE: expressionPrecedence.predicate,
   'NOT ILIKE': expressionPrecedence.predicate,
+  RLIKE: expressionPrecedence.predicate,
   '||': expressionPrecedence.additive,
   '+': expressionPrecedence.additive,
   '-': expressionPrecedence.additive,
   '*': expressionPrecedence.multiplicative,
   '/': expressionPrecedence.multiplicative,
+  DIV: expressionPrecedence.multiplicative,
   '%': expressionPrecedence.multiplicative,
 };
 type Infix = keyof typeof precedence;
@@ -395,7 +397,7 @@ export abstract class ExpressionParser extends TokenParser {
     }
     if (this.has('extract') && this.has('(', 1)) {
       this.position += 2;
-      const field = this.name();
+      const field = { name: this.name().name.toLowerCase() };
       this.expect('from');
       const from = this.expression();
       this.expect(')');
@@ -441,7 +443,7 @@ export abstract class ExpressionParser extends TokenParser {
         this.has('zone', 3) &&
         this.peek(4).kind === 'string';
       if (explicitZone || this.peek(1).kind === 'string') {
-        const type = this.name().name;
+        const type = this.name().name.toLowerCase();
         const explicitTypeZone =
           type === 'timestamp' &&
           (this.has('with') || this.has('without'));

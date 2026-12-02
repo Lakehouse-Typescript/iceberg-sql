@@ -44,10 +44,11 @@ export abstract class LiteralParser extends ExpressionParser {
   }
 
   #intervalQualifier(start: string): SqlIntervalType {
+    start = start.toLowerCase();
     if (!this.take('to')) {
       return intervalType(start);
     }
-    const end = this.name().name;
+    const end = this.name().name.toLowerCase();
     if (start === end) {
       throw invalidArgument(
         'An interval range requires different start and end fields',
@@ -188,7 +189,7 @@ export abstract class LiteralParser extends ExpressionParser {
       parts.push(this.name().name);
     }
     if (this.take('(')) {
-      return this.#call(qualified(parts));
+      return this.#call(qualified(parts.map((part) => part.toLowerCase())));
     }
     const name = parts.pop();
     if (name === undefined) {
@@ -305,7 +306,7 @@ export abstract class LiteralParser extends ExpressionParser {
   }
 
   protected type(): DataType {
-    let { name } = this.name();
+    let name = this.name().name.toLowerCase();
     if (name === 'interval') {
       try {
         return { name: this.#intervalQualifier(this.name().name) };
@@ -361,6 +362,7 @@ export abstract class LiteralParser extends ExpressionParser {
   }
 
   protected timestampType(name: string): string {
+    name = name.toLowerCase();
     if (name === 'timestamp_ntz') {
       return 'timestamp';
     }

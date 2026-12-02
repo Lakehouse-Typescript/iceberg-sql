@@ -5,8 +5,7 @@ import {
   octalRadix,
 } from '../shared/numeric-constants.ts';
 import {
-  extendedUnicodeEscapeDigits, maximumUnicodeCodePoint, octalEscapeLength,
-  unicodeEscapeDigits,
+  extendedUnicodeEscapeDigits, maximumUnicodeCodePoint, unicodeEscapeDigits,
 } from '../shared/unicode-constants.ts';
 
 export interface Token {
@@ -32,7 +31,6 @@ const doubleSymbols = new Set(['<=', '>=', '<>', '!=', '::', '=>', '||']);
 const singleSymbols = '(),.;=<>+-*/%[]:';
 const stringEscapes: Readonly<Record<string, string>> = {
   b: '\b',
-  f: '\f',
   n: '\n',
   r: '\r',
   t: '\t',
@@ -132,15 +130,19 @@ function readEscape(
       return { text: String.fromCodePoint(codePoint), end: end + length };
     }
   }
-  const octal = sql.slice(offset, offset + octalEscapeLength);
-  if (/^[0-3][0-7]{2}$/.test(octal)) {
+  if (/[0-7]/.test(escape)) {
+    const maximumDigits = /[0-3]/.test(escape) ? 3 : 2;
+    let digits = escape;
+    while (
+      digits.length < maximumDigits &&
+      /[0-7]/.test(sql[offset + digits.length] ?? '')
+    ) {
+      digits += sql[offset + digits.length];
+    }
     return {
-      text: String.fromCharCode(Number.parseInt(octal, octalRadix)),
-      end: offset + octalEscapeLength,
+      text: String.fromCharCode(Number.parseInt(digits, octalRadix)),
+      end: offset + digits.length,
     };
-  }
-  if (escape === '0') {
-    return { text: '\0', end };
   }
   if (escape === '%' || escape === '_') {
     return { text: '\\' + escape, end };

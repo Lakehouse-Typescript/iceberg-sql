@@ -14,7 +14,6 @@ import {
 import {
   checkComparable,
   comparisonCoercion,
-  compare,
   decimal,
   equal,
   exactInteger,
@@ -25,7 +24,6 @@ import {
   isList,
   isMap,
   isTimestamp,
-  mergeTypes,
   promoteValue,
   roundDecimal,
   signedInteger,
@@ -37,10 +35,13 @@ import { arity, requireType, strict } from './scalar-signature.ts';
 import type { ScalarCall } from './scalar-signature.ts';
 import { sparkScalar } from './spark-scalar.ts';
 import { sparkDoubleString, sparkFloatString } from './expression-cast.ts';
+import { jsonScalarCall } from './json-scalar.ts';
+import { requireValue } from '../shared/require-value.ts';
 import {
   checkStringLength,
   defaultMaxStringLength,
 } from '../runtime/limits.ts';
+import { greatestLeastCall } from './scalar-extremum.ts';
 
 const numeric = new Set<SqlType>([
   'integer',
@@ -50,6 +51,10 @@ const numeric = new Set<SqlType>([
   'unknown',
 ]);
 const text = new Set<SqlType>(['string', 'unknown']);
+const textCoercible = new Set<SqlType>([
+  'string', 'integer', 'bigint', 'decimal', 'double', 'boolean',
+  'date', 'timestamp', 'timestamptz', 'unknown',
+]);
 const temporal = new Set<SqlType>([
   'timestamp',
   'timestamptz',
@@ -218,22 +223,42 @@ export function concatCall(
   });
 }
 
-function textCall(name: string, args: readonly SqlType[]): ScalarCall {
+function scalarText(
+  value: Exclude<SqlValue, null>,
+  type: SqlType | undefined,
+  float: boolean | undefined,
+): string {
+  if (typeof value === 'string') {
+    return value;
+  }
+  if (typeof value === 'number' && type === 'double') {
+    return float ? sparkFloatString(value) : sparkDoubleString(value);
+  }
+  return sqlString(value);
+}
+
+function textCall(
+  name: string,
+  args: readonly SqlType[],
+  floatArguments?: readonly boolean[],
+): ScalarCall {
   arity(name, args, 1);
-  requireType(name, args, text, 'string');
+  requireType(name, args, textCoercible, 'string');
   const length = name.endsWith('length');
   return strict(length ? 'integer' : 'string', ([value]) => {
-    if (typeof value !== 'string') {
-      throw invalidArgument(`${name.toUpperCase()} expects a string`);
-    }
+    const input = scalarText(
+      requireValue(value, `Missing ${name} argument`),
+      args[0],
+      floatArguments?.[0],
+    );
     if (name === 'lower') {
-      return value.toLowerCase();
+      return input.toLowerCase();
     }
     if (name === 'upper') {
-      return value.toUpperCase();
+      return input.toUpperCase();
     }
     let count = 0;
-    for (const _ of value) {
+    for (const _ of input) {
       count++;
     }
     return count;
@@ -355,12 +380,91 @@ function dateTruncCall(
   );
 }
 
+function trimCall(
+  name: string,
+  args: readonly SqlType[],
+  floatArguments: readonly boolean[] | undefined,
+): ScalarCall {
+  arity(name, args, 1, 2);
+  requireType(name, args, text, 'string');
+  return strict('string', ([value, characters = ' ']) =>
+    trim(
+      scalarText(
+        requireValue(value, `Missing ${name} argument`),
+        args[0],
+        floatArguments?.[0],
+      ),
+      scalarText(
+        requireValue(characters, `Missing ${name} trim characters`),
+        args[1],
+        floatArguments?.[1],
+      ),
+      name !== 'rtrim',
+      name !== 'ltrim',
+    ));
+}
+
+function absoluteCall(
+  name: string,
+  args: readonly SqlType[],
+): ScalarCall {
+  const [type = 'unknown'] = args;
+  arity(name, args, 1);
+  if (!isIntervalType(type)) {
+    requireType(name, args, numeric, 'numeric or interval');
+  }
+  return strict(type, ([value]) => {
+    if (value === undefined) {
+      throw invalidArgument('ABS expects a numeric value');
+    }
+    if (isInterval(value)) {
+      return value.value < 0n ? interval(-value.value, value.type) : value;
+    }
+    if (isDecimal(value)) {
+      return value.coefficient < 0n
+        ? decimal(-value.coefficient, value.scale)
+        : value;
+    }
+    if (typeof value === 'bigint') {
+      return value < 0n ? signedInteger(-value, signed64Bits) : value;
+    }
+    if (typeof value === 'number') {
+      const magnitude = Math.abs(value);
+      return type === 'integer'
+        ? Number(signedInteger(exactInteger(magnitude), signed32Bits))
+        : magnitude;
+    }
+    throw invalidArgument('ABS expects a numeric value');
+  });
+}
+
+function roundCall(
+  name: string,
+  args: readonly SqlType[],
+): ScalarCall {
+  const [type = 'unknown'] = args;
+  arity(name, args, 1, 2);
+  requireType(name, args, numeric, 'numeric');
+  return strict(type, ([value, places = 0]) => {
+    if (value === undefined) {
+      throw invalidArgument('ROUND expects a numeric value');
+    }
+    const scale = Number(signedInteger(exactInteger(places), signed32Bits));
+    return round(value, scale, type);
+  });
+}
+
 export function scalarCall(
   name: string,
   args: readonly SqlType[],
   maxStringLength = defaultMaxStringLength,
   floatArguments?: readonly boolean[],
+  literalArguments?: readonly (string | undefined)[],
 ): ScalarCall | undefined {
+  const json = jsonScalarCall(name, args, literalArguments);
+  if (json) {
+    return json;
+  }
   const [first = 'unknown', second = 'unknown'] = args;
   const specialized = specializedCall(
     name, args, maxStringLength, floatArguments,
@@ -374,99 +478,21 @@ export function scalarCall(
     case 'length':
     case 'char_length':
     case 'character_length':
-      return textCall(name, args);
+      return textCall(name, args, floatArguments);
     case 'trim':
     case 'btrim':
     case 'ltrim':
     case 'rtrim':
-      arity(name, args, 1, 2);
-      requireType(name, args, text, 'string');
-      return strict('string', ([value, characters = ' ']) => {
-        if (typeof value !== 'string' || typeof characters !== 'string') {
-          throw invalidArgument(`${name.toUpperCase()} expects strings`);
-        }
-        return trim(value, characters, name !== 'rtrim', name !== 'ltrim');
-      });
+      return trimCall(name, args, floatArguments);
     case 'nullif':
       return nullIf(args);
     case 'greatest':
-    case 'least': {
-      if (args.length < 2) {
-        throw invalidArgument(
-          `${name.toUpperCase()} expects at least two arguments`,
-        );
-      }
-      const coercion = comparisonCoercion(args);
-      const type = coercion ?? args.reduce(mergeTypes, 'unknown');
-      const direction = name === 'greatest' ? 1 : -1;
-      if (type === 'map') {
-        throw invalidArgument(
-          `${name.toUpperCase()} expects orderable arguments`,
-        );
-      }
-      return {
-        type,
-        evaluate(values) {
-          let best: SqlValue = null;
-          for (const input of values) {
-            const value = coercion || isIntervalType(type)
-              ? promoteValue(input, type)
-              : input;
-            if (
-              value !== null &&
-              (best === null || compare(value, best) * direction > 0)
-            ) {
-              best = value;
-            }
-          }
-          return promoteValue(best, type);
-        },
-      };
-    }
+    case 'least':
+      return greatestLeastCall(name, args);
     case 'abs':
-      arity(name, args, 1);
-      if (!isIntervalType(first)) {
-        requireType(name, args, numeric, 'numeric or interval');
-      }
-      return strict(first, ([value]) => {
-        if (value === undefined) {
-          throw invalidArgument('ABS expects a numeric value');
-        }
-        if (isInterval(value)) {
-          return value.value < 0n
-            ? interval(-value.value, value.type)
-            : value;
-        }
-        if (isDecimal(value)) {
-          return value.coefficient < 0n
-            ? decimal(-value.coefficient, value.scale)
-            : value;
-        }
-        if (typeof value === 'bigint') {
-          return value < 0n
-            ? signedInteger(-value, signed64Bits)
-            : value;
-        }
-        if (typeof value === 'number') {
-          const magnitude = Math.abs(value);
-          return first === 'integer'
-            ? Number(signedInteger(exactInteger(magnitude), signed32Bits))
-            : magnitude;
-        }
-        throw invalidArgument('ABS expects a numeric value');
-      });
+      return absoluteCall(name, args);
     case 'round':
-      arity(name, args, 1, 2);
-      requireType(name, args, numeric, 'numeric');
-      return strict(first, ([value, places = 0]) => {
-        if (value === undefined) {
-          throw invalidArgument('ROUND expects a numeric value');
-        }
-        const scale = Number(
-          signedInteger(exactInteger(places), signed32Bits),
-        );
-        return round(value, scale, first);
-      });
+      return roundCall(name, args);
     case 'date_trunc':
       return dateTruncCall(args, first, second);
     default:

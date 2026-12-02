@@ -8,17 +8,31 @@ import { compileRegex } from './regex-engine.ts';
 import type { CompiledRegex, RegexMatch } from './regex-engine.ts';
 import { arity, requireType, strict } from './scalar-signature.ts';
 import type { ScalarCall } from './scalar-signature.ts';
-import { exactInteger, signedInteger } from '../values/values.ts';
+import { exactInteger, signedInteger, sqlString } from '../values/values.ts';
 import type { SqlType, SqlValue } from '../values/values.ts';
+import { sparkDoubleString, sparkFloatString } from './expression-cast.ts';
 
-const strings = new Set<SqlType>(['string', 'unknown']);
+const strings = new Set<SqlType>([
+  'string', 'integer', 'bigint', 'decimal', 'double', 'boolean',
+  'date', 'timestamp', 'timestamptz', 'unknown',
+]);
 const integers = new Set<SqlType>(['integer', 'unknown']);
 
-function text(value: SqlValue | undefined): string {
-  if (typeof value !== 'string') {
-    throw invalidArgument('Expected a string argument');
+function text(
+  value: SqlValue | undefined,
+  type?: SqlType,
+  float?: boolean,
+): string {
+  if (value === undefined || value === null) {
+    throw invalidArgument('Missing string argument');
   }
-  return value;
+  if (typeof value === 'string') {
+    return value;
+  }
+  if (typeof value === 'number' && type === 'double') {
+    return float ? sparkFloatString(value) : sparkDoubleString(value);
+  }
+  return sqlString(value);
 }
 
 function regex(pattern: string): CompiledRegex {
@@ -190,15 +204,19 @@ export function regexCall(
   name: string,
   args: readonly SqlType[],
   maximum = defaultMaxStringLength,
+  floatArguments?: readonly boolean[],
 ): ScalarCall | undefined {
   switch (name) {
     case 'replace':
       arity(name, args, 2, 3);
       requireType(name, args, strings, 'string');
       return strict('string', ([input, search, replacement = '']) => {
-        const needle = text(search);
+        const needle = text(search, args[1], floatArguments?.[1]);
         return replaceLiteral(
-          text(input), needle, text(replacement), maximum,
+          text(input, args[0], floatArguments?.[0]),
+          needle,
+          text(replacement, args[2], floatArguments?.[2]),
+          maximum,
         );
       });
     case 'regexp':
@@ -211,20 +229,27 @@ export function regexCall(
       if (name === 'regexp_count') {
         return strict(
           'integer',
-          ([input, pattern]) => regex(text(pattern)).count(text(input)),
+          ([input, pattern]) =>
+            regex(text(pattern, args[1], floatArguments?.[1])).count(
+              text(input, args[0], floatArguments?.[0]),
+            ),
         );
       }
       if (name === 'regexp_substr') {
         return strict(
           'string',
           ([input, pattern]) => {
-            const match = regex(text(pattern)).matchAll(text(input)).next();
+            const match = regex(
+              text(pattern, args[1], floatArguments?.[1]),
+            ).matchAll(text(input, args[0], floatArguments?.[0])).next();
             return match.done ? null : match.value[0] || null;
           },
         );
       }
       return strict('boolean', ([input, pattern]) =>
-        regex(text(pattern)).test(text(input)),
+        regex(text(pattern, args[1], floatArguments?.[1])).test(
+          text(input, args[0], floatArguments?.[0]),
+        ),
       );
     case 'regexp_extract':
     case 'regexp_extract_all':
@@ -234,7 +259,11 @@ export function regexCall(
       requireType(name, args.slice(2), integers, 'integer');
       if (name === 'split') {
         return strict('list', ([input, pattern, limit]) =>
-          split(text(input), text(pattern), optionalInteger(limit, -1)),
+          split(
+            text(input, args[0], floatArguments?.[0]),
+            text(pattern, args[1], floatArguments?.[1]),
+            optionalInteger(limit, -1),
+          ),
         );
       }
       if (name === 'regexp_extract_all') {
@@ -242,14 +271,18 @@ export function regexCall(
           return {
             kind: 'list',
             elements: Array.from(
-              regex(text(pattern)).matchAll(text(input)),
+              regex(text(pattern, args[1], floatArguments?.[1])).matchAll(
+                text(input, args[0], floatArguments?.[0]),
+              ),
               (match) => group(match, optionalInteger(index, 1)),
             ),
           };
         });
       }
       return strict('string', ([input, pattern, index]) => {
-        const match = regex(text(pattern)).matchAll(text(input)).next();
+        const match = regex(
+          text(pattern, args[1], floatArguments?.[1]),
+        ).matchAll(text(input, args[0], floatArguments?.[0])).next();
         return match.done ? '' : group(match.value, optionalInteger(index, 1));
       });
     case 'regexp_replace':
@@ -258,9 +291,9 @@ export function regexCall(
       requireType(name, args.slice(3), integers, 'integer');
       return strict('string', ([input, pattern, replacement, position]) =>
         replaceRegex(
-          text(input),
-          text(pattern),
-          text(replacement),
+          text(input, args[0], floatArguments?.[0]),
+          text(pattern, args[1], floatArguments?.[1]),
+          text(replacement, args[2], floatArguments?.[2]),
           optionalInteger(position, 1),
           maximum,
         ),

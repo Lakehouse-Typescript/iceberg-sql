@@ -1,7 +1,40 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { requireValue } from '../../../src/shared/require-value.ts';
 import { SqlSession } from '../../../src/index.ts';
 import { decimal } from '../../../src/values/values.ts';
+import { interval } from '../../../src/values/interval.ts';
+import {
+  expressionFieldType,
+  expressionType,
+} from '../../../src/expression/expression-types.ts';
+import type {
+  ExpressionContext,
+} from '../../../src/expression/expression-context.ts';
+import type { Expr, ExprRef } from '../../../src/parser/ast.ts';
+import { parseSql } from '../../../src/parser/parse.ts';
+import {
+  columnAccess,
+  columnIndex,
+  findColumnAccess,
+  findColumnIndex,
+  matchesQualifier,
+  readColumn,
+  readFields,
+  referencePath,
+  structField,
+  unknownColumn,
+} from '../../../src/expression/expression-columns.ts';
+import type { ScopeColumn } from '../../../src/expression/expression.ts';
+import { orderedStruct } from '../../../src/values/struct-order.ts';
+
+function parsedExpression(sql: string): Expr {
+  const statement = parseSql(`SELECT ${sql}`);
+  assert.equal(statement.type, 'select');
+  const selected = statement.columns[0]?.expr;
+  assert(selected);
+  return selected;
+}
 
 test('evaluates unary predicates, NULLs, and BETWEEN bounds', async () => {
   const { rows } = await new SqlSession().query(
@@ -33,6 +66,10 @@ test('evaluates unary predicates, NULLs, and BETWEEN bounds', async () => {
     'SELECT -amount FROM (VALUES (CAST(3.5 AS DOUBLE))) values_table(amount)',
   );
   assert.deepEqual(floating.rows, [[-3.5]]);
+  assert.deepEqual(
+    (await new SqlSession().query("SELECT -INTERVAL '2' DAY")).rows,
+    [[interval(-172_800_000_000n, 'interval day')]],
+  );
 
   const predicates = await new SqlSession().query(
     'SELECT value IS TRUE, value IS FALSE, value IS NOT FALSE ' +
@@ -54,9 +91,10 @@ test('evaluates searched and simple CASE expressions with null branches', async 
   const { rows } = await new SqlSession().query(
     'SELECT CASE WHEN NULL THEN 1 WHEN TRUE THEN 2 ELSE 3 END, ' +
       'CASE 2 WHEN 1 THEN 10 WHEN 2 THEN 20 ELSE 30 END, ' +
+      'CASE 1 WHEN CAST(1 AS DECIMAL(2, 0)) THEN 40 ELSE 50 END, ' +
       'CASE WHEN FALSE THEN 1 END',
   );
-  assert.deepEqual(rows, [[2, 20, null]]);
+  assert.deepEqual(rows, [[2, 20, 40, null]]);
 });
 
 test('extracts date and timestamp parts and reuses repeated date parts', async () => {
@@ -128,9 +166,12 @@ test('binds rounded floating scales and propagates null scale values', async () 
     'SELECT FLOOR(CAST(1.239 AS DOUBLE), 2), ' +
       'CEIL(CAST(1.231 AS DOUBLE), 2), ' +
       'ROUND(CAST(1.235 AS DOUBLE), 2), ' +
-      'ROUND(1.23, CAST(NULL AS INTEGER))',
+      'ROUND(1.23, CAST(NULL AS INTEGER)), ' +
+      'FLOOR(CAST(NULL AS DOUBLE), 2)',
   );
-  assert.deepEqual(rows, [[decimal('1.23'), decimal('1.24'), 1.24, null]]);
+  assert.deepEqual(rows, [[
+    decimal('1.23'), decimal('1.24'), 1.24, null, null,
+  ]]);
   const roundedColumn = await new SqlSession().query(
     'SELECT ROUND(value, 2) FROM (VALUES (CAST(1.235 AS DOUBLE))) v(value)',
   );
@@ -173,5 +214,192 @@ test('evaluates conditional scalar calls and reports unsupported call forms', as
   await assert.rejects(
     sql.query('SELECT UNKNOWN_FUNCTION(1)'),
     { sqlCode: 'UNSUPPORTED_FEATURE', message: /Unsupported call/ },
+  );
+});
+
+test('resolves qualified and nested column accesses with SQL null behavior', () => {
+  const columns: readonly ScopeColumn[] = [
+    { name: 'id', type: 'integer', qualifier: 'items', namespace: 'db' },
+    {
+      name: 'payload',
+      type: 'struct',
+      qualifier: 'items',
+      namespace: 'db',
+      icebergFieldType: {
+        type: 'struct',
+        fields: [{ id: 3, name: 'value', type: 'long' }],
+      },
+    },
+  ];
+  const id: ExprRef = { type: 'ref', name: 'ID' };
+  const qualifiedId: ExprRef = {
+    type: 'ref', name: 'id', table: { name: 'items', schema: 'db' },
+  };
+  const firstColumn = requireValue(columns[0], 'Expected a first column');
+  assert.equal(matchesQualifier(firstColumn, undefined), true);
+  assert.equal(
+    matchesQualifier({ ...firstColumn, qualifiedOnly: true }), false,
+  );
+  assert.equal(
+    matchesQualifier(firstColumn, { name: 'ITEMS', schema: 'DB' }), true,
+  );
+  assert.equal(
+    matchesQualifier(firstColumn, { name: 'items', schema: 'other' }), false,
+  );
+  assert.equal(findColumnIndex(columns, id), 0);
+  assert.equal(findColumnIndex(columns, qualifiedId), 0);
+  assert.equal(findColumnIndex(columns, { type: 'ref', name: 'missing' }), -1);
+  assert.equal(columnIndex(columns, qualifiedId), 0);
+  assert.throws(() => columnIndex(columns, {
+    type: 'ref', name: 'missing', table: { name: 'items', schema: 'db' },
+  }), {
+    sqlCode: 'COLUMN_NOT_FOUND',
+    message: 'Unknown column: db.items.missing',
+  });
+  assert.throws(() => findColumnIndex([
+    firstColumn, { ...firstColumn, name: 'ID' },
+  ], id), { sqlCode: 'AMBIGUOUS_COLUMN' });
+  assert.deepEqual(referencePath({
+    type: 'ref', name: 'value', table: { name: 'items', schema: 'db' },
+  }), ['db', 'items', 'value']);
+  assert.deepEqual(referencePath({
+    type: 'ref', name: 'value',
+    table: { name: 'items', path: ['catalog', 'db'] },
+  }), ['catalog', 'db', 'items', 'value']);
+  assert.deepEqual(referencePath(id), ['ID']);
+  assert.equal(unknownColumn(qualifiedId).sqlCode, 'COLUMN_NOT_FOUND');
+
+  const value: ExprRef = {
+    type: 'ref', name: 'value', table: { name: 'payload' },
+  };
+  const nested = findColumnAccess(columns, value);
+  assert.equal(nested?.index, 1);
+  assert.deepEqual(nested?.path, ['value']);
+  assert.equal(nested?.column.type, 'bigint');
+  assert.deepEqual(columnAccess(columns, value), nested);
+  assert(nested);
+  const catalogQualified: ExprRef = {
+    type: 'ref',
+    name: 'value',
+    table: { name: 'payload', path: ['catalog', 'db', 'items'] },
+  };
+  const catalogColumn = {
+    ...requireValue(columns[1], 'Expected a nested column'),
+    namespace: 'catalog.db',
+  };
+  assert.deepEqual(
+    findColumnAccess([catalogColumn], catalogQualified)?.path,
+    ['value'],
+  );
+  const absent: ExprRef = {
+    type: 'ref', name: 'child', table: { name: 'missing' },
+  };
+  assert.equal(findColumnAccess(columns, absent), undefined);
+  assert.throws(() => columnAccess(columns, absent), {
+    sqlCode: 'COLUMN_NOT_FOUND',
+  });
+  assert.equal(readColumn(nested)([
+    4,
+    orderedStruct([['value', 9n]]),
+  ]), 9n);
+  assert.equal(
+    readColumn({ index: 0, path: [], column: firstColumn })([null]), null,
+  );
+  assert.equal(readFields(orderedStruct([['Value', 7]]), ['value']), 7);
+  assert.equal(readFields(orderedStruct([['value', 7]]), ['missing']), null);
+  assert.equal(readFields('not a struct', ['value']), null);
+  assert.throws(() => readFields(
+    orderedStruct([['Value', 1], ['VALUE', 2]]), ['value'],
+  ), { sqlCode: 'AMBIGUOUS_COLUMN' });
+  assert.equal(structField(undefined, 'value'), undefined);
+  assert.equal(
+    structField({ type: 'list', element: 'long' }, 'value'), undefined,
+  );
+  assert.equal(structField(columns[1]?.icebergFieldType, 'VALUE')?.id, 3);
+  assert.throws(() => structField({
+    type: 'struct',
+    fields: [
+      { name: 'value', type: 'int' },
+      { name: 'VALUE', type: 'long' },
+    ],
+  }, 'value'), { sqlCode: 'AMBIGUOUS_COLUMN' });
+});
+
+test('infers nested access and DIV types across SQL value families', () => {
+  const context: ExpressionContext = {
+    columns: [
+      {
+        name: 'items',
+        type: 'list',
+        icebergFieldType: {
+          type: 'list', element: 'int', 'element-required': false,
+        },
+      },
+      {
+        name: 'mapping',
+        type: 'map',
+        icebergFieldType: {
+          type: 'map', key: 'string', value: 'long', 'value-required': false,
+        },
+      },
+      {
+        name: 'record',
+        type: 'struct',
+        icebergFieldType: {
+          type: 'struct',
+          fields: [{ name: 'amount', type: 'long' }],
+        },
+      },
+      { name: 'id', type: 'integer' },
+    ],
+    parameters: [null],
+  };
+  const item = parsedExpression('items[1]');
+  const mapValue = parsedExpression("mapping['key']");
+  const nested = parsedExpression('record.amount');
+  assert.equal(expressionType(item, context), 'integer');
+  assert.equal(expressionFieldType(item, context), 'int');
+  assert.equal(expressionType(mapValue, context), 'bigint');
+  assert.equal(expressionFieldType(mapValue, context), 'long');
+  assert.equal(expressionType(nested, context), 'bigint');
+  assert.equal(expressionFieldType(nested, context), 'long');
+  assert.throws(
+    () => expressionType(parsedExpression('id[1]'), context),
+    /Subscripts require a list or map/,
+  );
+  assert.throws(
+    () => expressionType(parsedExpression("items['key']"), context),
+    /Array subscripts require an integer index/,
+  );
+  assert.throws(
+    () => expressionType({
+      type: 'field',
+      value: { type: 'ref', name: 'id' },
+      name: 'amount',
+    }, context),
+    /Field access requires a struct/,
+  );
+
+  assert.equal(expressionType(parsedExpression('9 DIV 2'), context), 'bigint');
+  assert.equal(expressionType(
+    parsedExpression('INTERVAL 1 MONTH DIV INTERVAL 2 YEARS'), context,
+  ), 'bigint');
+  assert.equal(expressionType(
+    parsedExpression('INTERVAL 1 DAY DIV INTERVAL 2 SECONDS'), context,
+  ), 'bigint');
+  assert.equal(expressionType(
+    parsedExpression('INTERVAL 1 DAY DIV $1'), context,
+  ), 'bigint');
+  assert.throws(
+    () => expressionType(
+      parsedExpression('INTERVAL 1 MONTH DIV INTERVAL 1 DAY'), context,
+    ),
+    /DIV expects integral, decimal, or compatible interval arguments/,
+  );
+  assert.throws(
+    () => expressionType(
+      parsedExpression('9 DIV CAST(2.5 AS DOUBLE)'), context,
+    ),
+    /DIV expects integral, decimal, or compatible interval arguments/,
   );
 });

@@ -44,6 +44,7 @@ export {
   castInteger,
   promoteValue,
 } from './values-core.ts';
+export { addMonths } from './values-date.ts';
 export { file } from './values-file.ts';
 export { valueType } from './values-type.ts';
 export { arithmeticType, arithmetic } from './values-arithmetic.ts';

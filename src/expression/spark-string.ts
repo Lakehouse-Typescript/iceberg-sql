@@ -16,7 +16,9 @@ const textTypes = new Set<SqlType>([
   'date', 'timestamp', 'timestamptz', 'unknown',
 ]);
 const textOrList = new Set<SqlType>([...textTypes, 'list']);
-const integerTypes = new Set<SqlType>(['integer', 'string', 'unknown']);
+const integerTypes = new Set<SqlType>([
+  'integer', 'bigint', 'string', 'unknown',
+]);
 const textMatches = {
   startswith: String.prototype.startsWith,
   endswith: String.prototype.endsWith,
@@ -310,6 +312,25 @@ export function stringCall(
         checkStringLength(value.length * repeat, maximum, name);
         return value.repeat(repeat);
       });
+    case 'substr': {
+      arity(name, args, 2, 3);
+      requireType(name, args.slice(0, 1), textTypes, 'string');
+      requireType(name, args.slice(1, 3), integerTypes, 'integer');
+      return strict('string', ([input, start, count]) => {
+        const characters = Array.from(
+          text(input, args[0], floatArguments?.[0]),
+        );
+        const position = integer(start);
+        const offset = position < 0
+          ? characters.length + position
+          : Math.max(0, position - 1);
+        const first = Math.max(0, offset);
+        const end = count === undefined
+          ? undefined
+          : Math.max(first, offset + integer(count));
+        return characters.slice(first, end).join('');
+      });
+    }
     case 'reverse':
       arity(name, args, 1);
       requireType(name, args, textOrList, 'string or list');

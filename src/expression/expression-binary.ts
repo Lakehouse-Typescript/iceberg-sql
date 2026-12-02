@@ -1,27 +1,33 @@
 import {
   getSqlErrorCode, invalidArgument, SqlError,
 } from '../shared/errors.ts';
-import { compileRegex } from './regex-engine.ts';
-import type { CompiledRegex } from './regex-engine.ts';
+import { signed64Bits } from '../values/constants.ts';
+import { calendarInterval } from '../values/interval.ts';
+import { regexCall } from './spark-regex.ts';
+import { likeEvaluator } from './expression-like.ts';
 import type { Expr } from '../parser/ast.ts';
 import type { SqlValue } from '../values/values.ts';
 import {
   arithmetic,
+  power10,
+  signedInteger,
   checkComparable,
   compare,
   comparisonCoercion,
   equal,
   isDecimal,
   isDate,
+  isInterval,
   prepareMembership,
   promoteValue,
   truth,
 } from '../values/values.ts';
+import { asDecimal } from '../values/values-core.ts';
 import { concatCall } from './scalar.ts';
 import type { Evaluate } from './expression-columns.ts';
 import type { Compile, DecimalTypeOf, TypeOf } from './expression-context.ts';
 import { arithmeticCoercion } from '../values/values-arithmetic.ts';
-import { requireBooleanType } from './expression-types.ts';
+import { requireBooleanType } from './expression-boolean-type.ts';
 
 const decimalResultCacheCapacity = 64;
 const decimalResultCacheHitLimit = 64;
@@ -47,82 +53,6 @@ function logical<Input>(
       return second;
     }
     return first === null || second === null ? null : second;
-  };
-}
-
-function likePattern(
-  pattern: string,
-  escape: string,
-  ignoreCase: boolean,
-): CompiledRegex {
-  const tokens: string[] = [];
-  for (let index = 0; index < pattern.length; index++) {
-    let char = pattern.charAt(index);
-    if (char === escape) {
-      char = pattern.charAt(++index);
-      if (char !== escape && char !== '%' && char !== '_') {
-        throw invalidArgument('Invalid escape sequence in LIKE pattern');
-      }
-    } else if (char === '%' || char === '_') {
-      tokens.push(char === '%' ? '.*' : '.');
-      continue;
-    }
-    tokens.push(char.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
-  }
-  try {
-    return compileRegex(`\\A(?:${tokens.join('')})\\z`, {
-      ignoreCase,
-      unicodeCase: ignoreCase,
-      multiline: false,
-      dotAll: true,
-    });
-  } catch (error) {
-    if (!(error instanceof SyntaxError)) {
-      throw error;
-    }
-    throw invalidArgument(`Invalid LIKE pattern: ${error.message}`);
-  }
-}
-
-function constantLike(
-  pattern: string,
-  escape: string,
-  ignoreCase: boolean,
-): (value: string) => boolean {
-  if (
-    ignoreCase ||
-    pattern.includes(escape) ||
-    pattern.includes('_') ||
-    /[\uD800-\uDFFF]/.test(pattern)
-  ) {
-    const regex = likePattern(pattern, escape, ignoreCase);
-    return (value) => regex.test(value);
-  }
-  if (!pattern.includes('%')) {
-    return (value) => value === pattern;
-  }
-  const segments = pattern.split('%');
-  const prefix = segments.shift() ?? '';
-  const suffix = segments.pop() ?? '';
-  const middle = segments.filter(Boolean);
-  return (value) => {
-    const end = value.length - suffix.length;
-    if (
-      end < prefix.length ||
-      !value.startsWith(prefix) ||
-      !value.endsWith(suffix)
-    ) {
-      return false;
-    }
-    let offset = prefix.length;
-    for (const segment of middle) {
-      const index = value.indexOf(segment, offset);
-      if (index < 0 || index + segment.length > end) {
-        return false;
-      }
-      offset = index + segment.length;
-    }
-    return true;
   };
 }
 
@@ -360,49 +290,6 @@ function comparisonEvaluator<Input>(
   };
 }
 
-function likeEvaluator<Input>(
-  op: 'LIKE' | 'NOT LIKE' | 'ILIKE' | 'NOT ILIKE',
-  expression: Extract<Expr, { type: 'binary' }>,
-  left: Evaluate<Input>,
-  right: Evaluate<Input>,
-): Evaluate<Input> {
-  const ignoreCase = op.endsWith('ILIKE');
-  const negate = op.startsWith('NOT');
-  const escape = expression.escape ?? '\\';
-  const normalizedPattern = (pattern: string) =>
-    ignoreCase ? pattern.toLowerCase() : pattern;
-  const normalizedValue = (value: string) =>
-    ignoreCase ? value.toLowerCase() : value;
-  const constant =
-    expression.right.type === 'string'
-      ? constantLike(normalizedPattern(expression.right.value), escape, false)
-      : undefined;
-  if (constant) {
-    return (row) => {
-      const value = left(row);
-      if (value === null) {
-        return null;
-      }
-      if (typeof value !== 'string') {
-        throw invalidArgument('LIKE expects string operands');
-      }
-      return constant(normalizedValue(value)) !== negate;
-    };
-  }
-  return (row) => {
-    const value = left(row);
-    const pattern = right(row);
-    if (value === null || pattern === null) {
-      return null;
-    }
-    if (typeof value !== 'string' || typeof pattern !== 'string') {
-      throw invalidArgument('LIKE expects string operands');
-    }
-    return likePattern(normalizedPattern(pattern), escape, false)
-      .test(normalizedValue(value)) !== negate;
-  };
-}
-
 export function bindBinary<Input>(
   expression: Extract<Expr, { type: 'binary' }>,
   compile: Compile<Input>,
@@ -425,6 +312,14 @@ export function bindBinary<Input>(
     );
   }
   const right = compile(expression.right);
+  if (op === 'DIV') {
+    return divisionEvaluator(left, right);
+  }
+  if (op === 'RLIKE') {
+    return regexEvaluator(
+      expression, typeOf, isFloat, maxStringLength, left, right,
+    );
+  }
   switch (op) {
     case 'AND':
     case 'OR':
@@ -490,4 +385,58 @@ export function bindBinary<Input>(
     'UNSUPPORTED_FEATURE',
     `Unsupported binary operator: ${op}`,
   );
+}
+
+function divisionEvaluator<Input>(
+  left: Evaluate<Input>,
+  right: Evaluate<Input>,
+): Evaluate<Input> {
+  return (row) => {
+    const dividend = left(row);
+    const divisor = right(row);
+    if (dividend === null || divisor === null) {
+      return null;
+    }
+    if (isInterval(dividend) || isInterval(divisor)) {
+      if (
+        !isInterval(dividend) ||
+        !isInterval(divisor) ||
+        calendarInterval(dividend.type) !== calendarInterval(divisor.type)
+      ) {
+        throw invalidArgument('DIV requires compatible interval arguments');
+      }
+      if (divisor.value === 0n) {
+        throw new SqlError('DIVISION_BY_ZERO', 'Division by zero');
+      }
+      return signedInteger(dividend.value / divisor.value, signed64Bits);
+    }
+    const numerator = asDecimal(dividend);
+    const denominator = asDecimal(divisor);
+    if (denominator.coefficient === 0n) {
+      throw new SqlError('DIVISION_BY_ZERO', 'Division by zero');
+    }
+    const quotient = numerator.coefficient * power10(denominator.scale) /
+      (denominator.coefficient * power10(numerator.scale));
+    return signedInteger(quotient, signed64Bits);
+  };
+}
+
+function regexEvaluator<Input>(
+  expression: Extract<Expr, { type: 'binary' }>,
+  typeOf: TypeOf,
+  isFloat: (expression: Expr) => boolean,
+  maxStringLength: number | undefined,
+  left: Evaluate<Input>,
+  right: Evaluate<Input>,
+): Evaluate<Input> {
+  const call = regexCall(
+    'rlike',
+    [typeOf(expression.left), typeOf(expression.right)],
+    maxStringLength,
+    [isFloat(expression.left), isFloat(expression.right)],
+  );
+  if (!call) {
+    throw new SqlError('UNSUPPORTED_FEATURE', 'RLIKE is unavailable');
+  }
+  return (row) => call.evaluate([left(row), right(row)]);
 }

@@ -1,11 +1,12 @@
 import { invalidArgument, SqlError } from '../shared/errors.ts';
 import {
   defaultDecimalPrecision, maximumTimestampPrecision, microsecondPrecision,
-  signed32Bits, signed64Bits,
+  nanosecondsPerSecond, signed32Bits, signed64Bits,
 } from '../values/constants.ts';
 import type { SqlIntervalType } from '../values/interval.ts';
 import type { DataType } from '../parser/ast.ts';
 import type { Decimal, SqlType, SqlValue } from '../values/values.ts';
+import type { SqlTimestamp } from '../values/timestamp.ts';
 import {
   castDate,
   castInteger,
@@ -36,6 +37,12 @@ import {
 import {
   castBooleanText, castFloating, numericTypes,
 } from '../values/values-core.ts';
+import {
+  sparkDoubleString,
+  sparkFloatString,
+} from '../values/values-string.ts';
+
+export { sparkDoubleString, sparkFloatString };
 
 const castTypes: Partial<Record<string, SqlType>> = {
   date: 'date',
@@ -78,6 +85,38 @@ export function validateCastTarget(name: string): SqlType {
   return target;
 }
 
+type CastPredicate = (input: SqlType) => boolean;
+
+const dateCastInputs = new Set<SqlType>([
+  'date', 'timestamp', 'timestamptz', 'string',
+]);
+const integralCastInputs = new Set<SqlType>([
+  'string', 'boolean', 'timestamp', 'timestamptz',
+]);
+const castPredicates: Partial<Record<SqlType, CastPredicate>> = {
+  string: (input) => input !== 'variant',
+  boolean: (input) =>
+    input === 'boolean' || input === 'string' || numericTypes.includes(input),
+  date: (input) => dateCastInputs.has(input),
+  timestamp: (input) =>
+    dateCastInputs.has(input) || numericTypes.includes(input) ||
+    input === 'boolean',
+  timestamptz: (input) =>
+    dateCastInputs.has(input) || numericTypes.includes(input) ||
+    input === 'boolean',
+  integer: (input) =>
+    isIntervalType(input) || numericTypes.includes(input) ||
+    integralCastInputs.has(input),
+  bigint: (input) =>
+    isIntervalType(input) || numericTypes.includes(input) ||
+    integralCastInputs.has(input),
+  decimal: (input) =>
+    isIntervalType(input) || numericTypes.includes(input) ||
+    integralCastInputs.has(input),
+  double: (input) =>
+    numericTypes.includes(input) || integralCastInputs.has(input),
+};
+
 function canCast(input: SqlType, target: SqlType): boolean {
   if (input === 'unknown') {
     return true;
@@ -89,27 +128,7 @@ function canCast(input: SqlType, target: SqlType): boolean {
         calendarInterval(input) === calendarInterval(target))
     );
   }
-  switch (target) {
-    case 'string':
-      return input !== 'variant';
-    case 'boolean':
-      return input === 'boolean' || input === 'string';
-    case 'date':
-    case 'timestamp':
-    case 'timestamptz':
-      return ['date', 'timestamp', 'timestamptz', 'string'].includes(input);
-    case 'integer':
-    case 'bigint':
-    case 'decimal':
-      return (
-        isIntervalType(input) || numericTypes.includes(input) ||
-        input === 'string'
-      );
-    case 'double':
-      return numericTypes.includes(input) || input === 'string';
-    default:
-      return false;
-  }
+  return castPredicates[target]?.(input) ?? false;
 }
 
 function checkCastInput(input: SqlType, target: SqlType): void {
@@ -121,6 +140,7 @@ function checkCastInput(input: SqlType, target: SqlType): void {
 export function bindTryCast(
   type: DataType,
   input: SqlType,
+  stringType?: unknown,
 ): (value: SqlValue) => SqlValue {
   const target = validateCastTarget(type.name);
   checkCastInput(input, target);
@@ -134,7 +154,7 @@ export function bindTryCast(
       checkCastInput(valueType(value), target);
     }
     try {
-      return cast(type, value, input);
+      return cast(type, value, input, stringType);
     } catch (error) {
       if (
         error instanceof SqlError &&
@@ -195,20 +215,105 @@ function castBoolean(value: Exclude<SqlValue, null>): boolean {
   if (typeof value === 'boolean') {
     return value;
   }
+  if (typeof value === 'number') {
+    return value !== 0;
+  }
+  if (typeof value === 'bigint') {
+    return value !== 0n;
+  }
+  if (isDecimal(value)) {
+    return value.coefficient !== 0n;
+  }
   if (typeof value === 'string') {
     return castBooleanText(value);
   }
   throw invalidArgument('Invalid boolean: ' + sqlString(value));
 }
 
+function timestampSeconds(value: SqlTimestamp): bigint {
+  const nanos = value.epochNanoseconds;
+  const whole = nanos / nanosecondsPerSecond;
+  return nanos < 0n && nanos % nanosecondsPerSecond !== 0n
+    ? whole - 1n
+    : whole;
+}
+
+function timestampFromNumeric(value: Exclude<SqlValue, null>): bigint {
+  if (typeof value === 'boolean') {
+    return value ? nanosecondsPerSecond : 0n;
+  }
+  if (typeof value === 'bigint') {
+    return value * nanosecondsPerSecond;
+  }
+  let numeric: Decimal | undefined;
+  if (isDecimal(value)) {
+    numeric = value;
+  } else if (typeof value === 'number' && Number.isFinite(value)) {
+    numeric = decimal(String(value));
+  }
+  if (!numeric) {
+    throw invalidArgument('Invalid numeric timestamp: ' + sqlString(value));
+  }
+  return numeric.coefficient * nanosecondsPerSecond /
+    10n ** BigInt(numeric.scale);
+}
+
+function castTimestampTarget(
+  value: Exclude<SqlValue, null>,
+  name: 'timestamp' | 'timestamptz',
+  modifiers?: readonly number[],
+): SqlValue {
+  if (isTimestamp(value) || isDate(value) || typeof value === 'string') {
+    return castTimestamp(value, name === 'timestamptz', modifiers);
+  }
+  return timestamp(timestampFromNumeric(value), name === 'timestamptz');
+}
+
+function castIntegerTarget(
+  value: Exclude<SqlValue, null>,
+  bits: number,
+): SqlValue {
+  const asNumber = bits === signed32Bits;
+  if (isTimestamp(value)) {
+    const result = signedInteger(timestampSeconds(value), bits);
+    return asNumber ? Number(result) : result;
+  }
+  if (typeof value === 'boolean') {
+    if (asNumber) {
+      return Number(value);
+    }
+    return value ? 1n : 0n;
+  }
+  if (isInterval(value)) {
+    const integer = value.value / intervalEndUnit(value.type);
+    return asNumber ? Number(signedInteger(integer, bits)) : integer;
+  }
+  const integer = castInteger(value, bits);
+  return asNumber ? Number(integer) : integer;
+}
+
+function castTextTarget(
+  value: Exclude<SqlValue, null>,
+  input: SqlType | undefined,
+  stringType: unknown,
+): string {
+  return input === 'double' && typeof value === 'number'
+    ? sparkDoubleString(value)
+    : sqlString(value, stringType);
+}
+
 export function cast(
   { name, modifiers }: DataType,
   value: SqlValue,
   input?: SqlType,
+  stringType?: unknown,
 ): SqlValue {
   if (value === null) {
     return null;
   }
+  const target = validateCastTarget(name);
+  const source = input && input !== 'unknown' ? input : valueType(value);
+  checkCastInput(source, target);
   if (isIntervalType(name)) {
     return castInterval(name, value, input);
   }
@@ -217,23 +322,15 @@ export function cast(
       return castToDate(value);
     case 'timestamp':
     case 'timestamptz':
-      return castTimestamp(value, name === 'timestamptz', modifiers);
+      return castTimestampTarget(value, name, modifiers);
     case 'decimal':
     case 'numeric':
       return castDecimal(value, modifiers);
     case 'bigint':
-      return isInterval(value)
-        ? value.value / intervalEndUnit(value.type)
-        : castInteger(value, signed64Bits);
     case 'int':
     case 'integer':
-      return Number(
-        isInterval(value)
-          ? signedInteger(
-              value.value / intervalEndUnit(value.type),
-              signed32Bits,
-            )
-          : castInteger(value, signed32Bits),
+      return castIntegerTarget(
+        value, name === 'bigint' ? signed64Bits : signed32Bits,
       );
     case 'double':
     case 'double precision':
@@ -243,10 +340,7 @@ export function cast(
     case 'text':
     case 'string':
     case 'varchar':
-      if (input === 'double' && typeof value === 'number') {
-        return sparkDoubleString(value);
-      }
-      return sqlString(value);
+      return castTextTarget(value, input, stringType);
     case 'boolean':
       return castBoolean(value);
     default:
@@ -254,75 +348,13 @@ export function cast(
   }
 }
 
-export function sparkDoubleString(value: number): string {
-  if (Number.isNaN(value)) {
-    return 'NaN';
-  }
-  if (value === Infinity) {
-    return 'Infinity';
-  }
-  if (value === -Infinity) {
-    return '-Infinity';
-  }
-  if (Object.is(value, -0)) {
-    return '-0.0';
-  }
-  if (value === 0) {
-    return '0.0';
-  }
-  const magnitude = Math.abs(value);
-  if (magnitude >= 1e7 || magnitude < 1e-3) {
-    const [mantissa = '', exponent = '0'] = value.toExponential().split('e');
-    const decimalMantissa = mantissa.includes('.') ? mantissa : `${mantissa}.0`;
-    return `${decimalMantissa}E${Number(exponent)}`;
-  }
-  const text = String(value);
-  return Number.isInteger(value) ? `${text}.0` : text;
-}
-
-export function sparkFloatString(value: number): string {
-  const rounded = Math.fround(value);
-  if (Number.isNaN(rounded)) {
-    return 'NaN';
-  }
-  if (rounded === Infinity) {
-    return 'Infinity';
-  }
-  if (rounded === -Infinity) {
-    return '-Infinity';
-  }
-  if (Object.is(rounded, -0)) {
-    return '-0.0';
-  }
-  if (rounded === 0) {
-    return '0.0';
-  }
-  const magnitude = Math.abs(rounded);
-  const scientific = magnitude >= 1e7 || magnitude < 1e-3;
-  for (let precision = 1; precision <= 9; precision++) {
-    const candidate = rounded.toPrecision(precision);
-    if (Math.fround(Number(candidate)) !== rounded) {
-      continue;
-    }
-    if (scientific) {
-      if (precision < 2) {
-        continue;
-      }
-      const [mantissa = '', exponent = '0'] = Number(candidate)
-        .toExponential(precision - 1)
-        .split('e');
-      const decimalMantissa = mantissa.includes('.')
-        ? mantissa
-        : `${mantissa}.0`;
-      return `${decimalMantissa}E${Number(exponent)}`;
-    }
-    const text = Number(candidate).toString();
-    return Number.isInteger(rounded) ? `${text}.0` : text;
-  }
-  return sparkDoubleString(rounded);
-}
-
 function castDouble(value: Exclude<SqlValue, null>): number {
+  if (typeof value === 'boolean') {
+    return Number(value);
+  }
+  if (isTimestamp(value)) {
+    return Number(value.epochNanoseconds) / Number(nanosecondsPerSecond);
+  }
   return typeof value === 'number' ||
     typeof value === 'bigint' || isDecimal(value)
     ? sqlNumber(value)
@@ -394,6 +426,10 @@ function castDecimal(
     result = value.type.endsWith('second')
       ? decimal(value.value, microsecondPrecision)
       : decimal(value.value / intervalEndUnit(value.type));
+  } else if (isTimestamp(value)) {
+    result = decimal(value.epochNanoseconds, maximumTimestampPrecision);
+  } else if (typeof value === 'boolean') {
+    result = decimal(value ? 1n : 0n);
   } else {
     result = isDecimal(value) ? value : decimal(sqlString(value).trim());
   }

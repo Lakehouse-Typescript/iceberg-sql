@@ -24,8 +24,9 @@ import {
   readFields,
 } from './expression-columns.ts';
 import {
-  expressionFieldType, expressionType, requireBooleanType,
+  expressionFieldType, expressionType,
 } from './expression-types.ts';
+import { requireBooleanType } from './expression-boolean-type.ts';
 import { inferDecimalType } from './expression-decimal-types.ts';
 import { isConstant } from './expression-tree.ts';
 import type {
@@ -267,7 +268,12 @@ function bindExpressionValue<Input>(
     case 'extract':
       return bindExtract(expression, compile);
     case 'substring':
-      return bindSubstring(expression, compile);
+      return bindSubstring(
+        expression,
+        compile,
+        typeOf,
+        (operand) => expressionFieldType(operand, context) === 'float',
+      );
     case 'call':
       return bindCall(expression, compile, typeOf, bindings.empty, {
         decimalTypeOf,
@@ -358,12 +364,15 @@ function bindCast<Input>(
   const stringify = ['string', 'text', 'varchar'].includes(type.name);
   const floatInput = stringify &&
     expressionFieldType(expression.operand, context) === 'float';
+  const stringType = stringify
+    ? expressionFieldType(expression.operand, context)
+    : undefined;
   const input = tolerant || isIntervalType(type.name) || stringify
     ? typeOf(expression.operand)
     : 'unknown';
   const convert = tolerant
-    ? bindTryCast(type, input)
-    : (value: SqlValue) => cast(type, value, input);
+    ? bindTryCast(type, input, stringType)
+    : (value: SqlValue) => cast(type, value, input, stringType);
   const convertValue = (value: SqlValue) =>
     floatInput && typeof value === 'number'
       ? sparkFloatString(value)

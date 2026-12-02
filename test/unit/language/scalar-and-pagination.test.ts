@@ -13,7 +13,11 @@ import type {
   SqlRow,
   TableProvider,
 } from '../../../src/index.ts';
+import type { ScopeColumn } from '../../../src/expression/expression.ts';
+import type { Expr } from '../../../src/parser/ast.ts';
 import { parseSql } from '../../../src/parser/parse.ts';
+import { run as runTopNPartition } from
+  '../../../src/query/select/top-n-partition.ts';
 import { requireValue } from '../../../src/shared/require-value.ts';
 import { loadPartitionProgram } from '../../helpers/fixture-values.ts';
 
@@ -306,7 +310,7 @@ test('rounds exact decimal and integer values and integrates scalar functions wi
   );
 });
 
-test('casts date-only strings to midnight in both timestamp types', async () => {
+test('casts temporal, numeric, boolean, and interval values across types', async () => {
   const sql = new SqlSession();
   const { rows } = await sql.query(`
     SELECT CAST(' 2024-02-29 ' AS TIMESTAMP_LTZ),
@@ -321,6 +325,98 @@ test('casts date-only strings to midnight in both timestamp types', async () => 
   await assert.rejects(
     sql.query("SELECT CAST('2023-02-29' AS TIMESTAMP_LTZ)"),
     /Invalid timestamp/,
+  );
+
+  const boundaries = await sql.query(
+    "SELECT CAST(TRUE AS INT), CAST(TRUE AS BIGINT), " +
+      "CAST(FALSE AS BOOLEAN), CAST('false' AS BOOLEAN), " +
+      "CAST(1.25 AS DOUBLE), CAST('1.25' AS DOUBLE), " +
+      "CAST(1.23456789 AS FLOAT), CAST(123 AS DECIMAL(5,2)), " +
+      "CAST(FALSE AS DECIMAL(2,1)), CAST(1.5 AS TIMESTAMPTZ), " +
+      "CAST(TIMESTAMP '1969-12-31T23:59:59.5Z' AS BIGINT), " +
+      "CAST(TIMESTAMP '1969-12-31T23:59:59.5Z' AS INTEGER), " +
+      "CAST(DATE '2024-02-29' AS TIMESTAMP), " +
+      "CAST(DATE '2024-02-29' AS DATE), " +
+      "CAST(TIMESTAMP '2024-02-29T12:00:00Z' AS DATE), " +
+      "CAST(TIMESTAMP '2024-02-29T12:00:00' AS TIMESTAMP), " +
+      "CAST('2024-02-29' AS DATE), CAST(0 AS BOOLEAN), " +
+      "CAST(CAST(0 AS BIGINT) AS BOOLEAN), " +
+      "CAST(CAST(0 AS DECIMAL(2,1)) AS BOOLEAN), " +
+      "CAST(TRUE AS DOUBLE), " +
+      "CAST(TIMESTAMP '1970-01-01T00:00:01Z' AS DOUBLE), " +
+      "CAST(INTERVAL '1.5' SECOND AS DECIMAL(10,2)), " +
+      "CAST(INTERVAL '2' DAY AS DECIMAL(10,1)), " +
+      "CAST(TIMESTAMP '1970-01-01T00:00:01Z' AS DECIMAL(20,9)), " +
+      "CAST(INTERVAL '2' DAY AS BIGINT), CAST(2 AS INTERVAL DAY), " +
+      "CAST(CAST(2 AS BIGINT) AS INTERVAL DAY), " +
+      "CAST('2' AS INTERVAL DAY), " +
+      "CAST(INTERVAL '2' DAY AS INTERVAL DAY TO SECOND), " +
+      "CAST(INTERVAL '2' DAY AS INTEGER), " +
+      "CAST('2024-02-29T12:34:56.789' AS TIMESTAMP(2)), " +
+      "TRY_CAST('no' AS INTEGER), TRY_CAST('999999999999' AS INTEGER)",
+  );
+  assert.deepEqual(boundaries.rows, [[
+    1,
+    1n,
+    false,
+    false,
+    1.25,
+    1.25,
+    Math.fround(1.23456789),
+    decimal('123.00'),
+    decimal('0.0'),
+    timestamp(1_500_000_000n, true),
+    -1n,
+    -1,
+    timestamp('2024-02-29T00:00:00'),
+    { kind: 'date', day: 19782 },
+    { kind: 'date', day: 19782 },
+    timestamp('2024-02-29T12:00:00'),
+    { kind: 'date', day: 19782 },
+    false,
+    false,
+    false,
+    1,
+    1,
+    decimal('1.50'),
+    decimal('2.0'),
+    decimal('1.000000000'),
+    2n,
+    { kind: 'interval', type: 'interval day', value: 172_800_000_000n },
+    { kind: 'interval', type: 'interval day', value: 172_800_000_000n },
+    { kind: 'interval', type: 'interval day', value: 172_800_000_000n },
+    {
+      kind: 'interval',
+      type: 'interval day to second',
+      value: 172_800_000_000n,
+    },
+    2,
+    timestamp('2024-02-29T12:34:56.79'),
+    null,
+    null,
+  ]]);
+  const dynamicTryCasts = await sql.query(
+    'SELECT TRY_CAST($1 AS INTEGER), TRY_CAST($2 AS INTEGER), ' +
+      'TRY_CAST($3 AS TIMESTAMPTZ)',
+    { parameters: [1, 'bad', Infinity] },
+  );
+  assert.deepEqual(dynamicTryCasts.rows, [[
+    1, null, null,
+  ]]);
+
+  await assert.rejects(
+    sql.query("SELECT CAST(1 AS DECIMAL(3,2,1))"),
+    {
+      sqlCode: 'INVALID_ARGUMENT',
+      message: /Expected DECIMAL\(precision, scale\)/,
+    },
+  );
+  await assert.rejects(
+    sql.query("SELECT CAST('2024-01-01' AS TIMESTAMP(10))"),
+    {
+      sqlCode: 'INVALID_ARGUMENT',
+      message: /Timestamp precision must be between 0 and 9/,
+    },
   );
 });
 
@@ -510,6 +606,22 @@ test('merges bounded scan partitions using hidden sort keys and stable ties befo
   assert.equal(topN?.outputRows, 6n);
   assert.equal(topN?.inputs?.[0]?.outputRows, 10n);
   assert.equal(topN?.inputs?.[0]?.inputs?.[0]?.outputRows, 10n);
+
+  const id: Expr = { type: 'ref', name: 'id' };
+  const visibleColumns: readonly ScopeColumn[] = [
+    { name: 'id', type: 'integer', icebergType: 'int' },
+  ];
+  const visibleKey = await runTopNPartition((async function* () {
+    yield { rowCount: 3, columns: { id: [3, 1, 2] } };
+  })(), {
+    columns: visibleColumns,
+    parameters: [],
+    projections: [id],
+    orderItems: [{ by: id }],
+    orderSlots: [0],
+    capacity: 2,
+  });
+  assert.deepEqual(visibleKey.map(({ row }) => row), [[1], [2]]);
 });
 
 test('skips column values outside an unordered page through derived projections', async () => {

@@ -46,18 +46,21 @@ export function floatFieldType(
   }
   const operands = expression.type === 'binary' &&
     (expression.op === '+' || expression.op === '-' ||
-      expression.op === '*' || expression.op === '%')
+      expression.op === '*' || expression.op === '/' ||
+      expression.op === '%')
     ? [expression.left, expression.right]
     : valueChoices(expression);
   if (operands?.length) {
+    if (expression.type === 'binary' && expression.op === '/') {
+      return;
+    }
     let hasFloat = false;
     for (const operand of operands) {
       const type = typeOf(operand);
       if (type === 'unknown') {
         continue;
       }
-      if (type !== 'double' ||
-        fieldTypeOf(operand) !== 'float') {
+      if (type !== 'double' || fieldTypeOf(operand) !== 'float') {
         return;
       }
       hasFloat = true;

@@ -10,7 +10,14 @@ import {
   SqlSyntaxError,
   timestamp,
 } from '../../../src/index.ts';
-import type { SqlIntervalType } from '../../../src/index.ts';
+import {
+  convertInterval,
+  intervalField,
+  intervalText,
+  intervalType,
+  multiUnitInterval,
+} from '../../../src/values/interval.ts';
+import type { SqlIntervalType } from '../../../src/values/interval.ts';
 
 test('round-trips the ANSI interval qualifiers and Spark multi-unit literals', async () => {
   const sql = new SqlSession();
@@ -341,5 +348,25 @@ test('reports invalid interval literals, type combinations and overflow', async 
   await assert.rejects(
     sql.query('SELECT INTERVAL 2147483647 MONTH + INTERVAL 1 MONTH'),
     /Interval exceeds the range/,
+  );
+  assert.throws(() => intervalType('fortnight'), /Invalid interval qualifier/);
+  assert.throws(
+    () => convertInterval(
+      interval(1n, 'interval day'),
+      'interval year',
+    ),
+    /Cannot cast/,
+  );
+  assert.throws(
+    () => intervalType('invalid'),
+    /Invalid interval qualifier/,
+  );
+  assert.throws(() => multiUnitInterval([]), /Expected an interval value/);
+  assert.throws(
+    () => intervalText('not an interval', 1n), /Invalid interval literal/,
+  );
+  assert.throws(
+    () => intervalField(interval(1n, 'interval year'), 'day'),
+    /Cannot extract day/,
   );
 });

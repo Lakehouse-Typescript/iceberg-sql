@@ -14,13 +14,36 @@ export interface SqlTimestamp {
   readonly kind: 'timestamp';
   readonly epochNanoseconds: bigint;
   readonly withTimeZone: boolean;
+  readonly formatZone?: true | undefined;
 }
 
 export const nanosPerDay = nanosecondsPerDay;
 
+function hasFormatZoneMarker(
+  zone: string | undefined,
+  offsetSeconds: string,
+): boolean {
+  return zone !== undefined && zone.toUpperCase() !== 'Z' &&
+    offsetSeconds === '00';
+}
+
+function timestampValue(
+  epochNanoseconds: bigint,
+  withTimeZone: boolean,
+  formatZone = false,
+): SqlTimestamp {
+  return {
+    kind: 'timestamp',
+    epochNanoseconds,
+    withTimeZone,
+    ...(formatZone && { formatZone: true }),
+  };
+}
+
 const timestampPattern = new RegExp(
-  String.raw`^(\d{4}|[+-]\d{6})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})` +
-    String.raw`(?::(\d{2})(?:\.(\d{1,${maximumTimestampPrecision}}))?)?` +
+  String.raw`^(\d{4}|[+-]\d{6})-(\d{1,2})-(\d{1,2})[T ]` +
+    String.raw`(\d{1,2}):(\d{1,2})` +
+    String.raw`(?::(\d{1,2})(?:\.(\d{1,${maximumTimestampPrecision}}))?)?` +
     String.raw`(Z|([+-])(\d{2}):(\d{2})(?::(\d{2}))?)?$`,
   'i',
 );
@@ -108,23 +131,25 @@ export function timestamp(
   withTimeZone?: boolean,
 ): SqlTimestamp {
   if (typeof value === 'bigint') {
-    return {
-      kind: 'timestamp',
-      epochNanoseconds: value,
-      withTimeZone: withTimeZone ?? false,
-    };
+    return timestampValue(value, withTimeZone ?? false);
   }
   const match = timestampPattern.exec(value);
   if (!match) {
     throw invalidArgument(`Invalid timestamp: ${value}`);
   }
+  const year = match[1];
+  const month = match[2];
+  const day = match[3];
+  const hours = match[4];
+  const minutes = match[5];
+  if (
+    year === undefined || month === undefined || day === undefined ||
+    hours === undefined || minutes === undefined
+  ) {
+    throw invalidArgument(`Invalid timestamp: ${value}`);
+  }
   const [
-    ,
-    year,
-    month,
-    day,
-    hours,
-    minutes,
+    , , , , , ,
     seconds = '00',
     fraction = '',
     zone,
@@ -134,7 +159,9 @@ export function timestamp(
     zoneSecond = '00',
   ] = match;
   const zoned = zone !== undefined;
-  const time = `${year}-${month}-${day}T${hours}:${minutes}:${seconds}`;
+  const time = `${year}-${month.padStart(2, '0')}-${day.padStart(2, '0')}` +
+    `T${hours.padStart(2, '0')}:${minutes.padStart(2, '0')}:` +
+    seconds.padStart(2, '0');
   const milliseconds = Date.parse(time + 'Z');
   const isoMilliseconds = `.${'0'.repeat(millisecondPrecision)}Z`;
   if (
@@ -155,9 +182,10 @@ export function timestamp(
   const nanos =
     BigInt(milliseconds) * nanosecondsPerMillisecond +
     BigInt(fraction.padEnd(maximumTimestampPrecision, '0'));
-  return timestamp(
+  return timestampValue(
     nanos + (sign === '-' ? offset : -offset) * nanosecondsPerSecond,
     zoned,
+    hasFormatZoneMarker(zone, zoneSecond),
   );
 }
 
@@ -166,10 +194,27 @@ export function timestampText(
   withTimeZone = false,
 ): SqlTimestamp {
   let input = value.trim();
-  if (/^(?:\d{4}|[+-]\d{6})-\d{2}-\d{2}$/.test(input)) {
+  const namedZone = /[ \t]+([A-Za-z][A-Za-z0-9_+./:-]*)$/.exec(input);
+  if (namedZone) {
+    const local = input.slice(0, namedZone.index);
+    if (!/[T ]\d{1,2}:\d{1,2}/.test(local)) {
+      throw invalidArgument(`Invalid timestamp: ${value}`);
+    }
+    try {
+      const zone = namedZone[1] ?? '';
+      const offset = prefixedZoneOffset(zone) ?? zoneOffset(local, zone);
+      input = withTimeZone ? local + offset : local;
+    } catch {
+      throw invalidArgument(`Invalid timestamp: ${value}`);
+    }
+  }
+  if (/^(?:\d{4}|[+-]\d{6})-\d{1,2}-\d{1,2}$/.test(input)) {
     input += 'T00:00:00';
   }
   const explicitZone = /(?:Z|[+-]\d{2}:\d{2}(?::\d{2})?)$/i;
+  if (!withTimeZone && explicitZone.test(input)) {
+    input = input.replace(explicitZone, '');
+  }
   if (withTimeZone && !explicitZone.test(input)) {
     input += 'Z';
   }
@@ -178,6 +223,87 @@ export function timestampText(
   return withTimeZone || !zonedInput
     ? parsed
     : timestamp(parsed.epochNanoseconds, false);
+}
+
+function prefixedZoneOffset(zone: string): string | undefined {
+  const match = /^(?:UTC|GMT|UT)([+-])(\d{1,2})(?::?(\d{2}))?(?::?(\d{2}))?$/i
+    .exec(zone);
+  if (!match) {
+    return;
+  }
+  const hours = Number(match[2]);
+  const minutes = Number(match[3] ?? 0);
+  const seconds = Number(match[4] ?? 0);
+  if (
+    hours > 18 || minutes > maximumMinuteOrSecond ||
+    seconds > maximumMinuteOrSecond ||
+    (hours === 18 && (minutes !== 0 || seconds !== 0))
+  ) {
+    throw invalidArgument(`Invalid timestamp zone: ${zone}`);
+  }
+  return `${match[1]}${String(hours).padStart(2, '0')}:` +
+    `${String(minutes).padStart(2, '0')}` +
+    (seconds ? `:${String(seconds).padStart(2, '0')}` : '');
+}
+
+function zoneOffsetAt(epochMilliseconds: number, zone: string): number {
+  const formatter = new Intl.DateTimeFormat('en-US-u-ca-iso8601-nu-latn', {
+    timeZone: zone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hourCycle: 'h23',
+  });
+  const values = Object.fromEntries(
+    formatter.formatToParts(new Date(epochMilliseconds))
+      .map(({ type, value }) => [type, value]),
+  );
+  const local = new Date(0);
+  local.setUTCFullYear(
+    Number(values.year), Number(values.month) - 1, Number(values.day),
+  );
+  local.setUTCHours(
+    Number(values.hour), Number(values.minute), Number(values.second), 0,
+  );
+  return local.getTime() - Math.floor(epochMilliseconds / 1_000) * 1_000;
+}
+
+function zoneOffset(localText: string, zone: string): string {
+  const local = timestamp(localText).epochNanoseconds;
+  const localMilliseconds = Number(
+    floorDivide(local, nanosecondsPerSecond) * 1_000n,
+  );
+  let candidate = localMilliseconds;
+  const visited = new Set<number>();
+  let offset = 0;
+  for (let attempt = 0; attempt < 4; attempt++) {
+    offset = zoneOffsetAt(candidate, zone);
+    const next = localMilliseconds - offset;
+    if (next === candidate) {
+      break;
+    }
+    if (visited.has(next)) {
+      candidate = Math.max(candidate, next);
+      offset = localMilliseconds - candidate;
+      break;
+    }
+    visited.add(candidate);
+    candidate = next;
+  }
+  offset = localMilliseconds - candidate;
+  const seconds = Math.trunc(offset / 1_000);
+  const magnitude = Math.abs(seconds);
+  const hours = Math.floor(magnitude / secondsPerHour);
+  const minutes = Math.floor(magnitude / secondsPerMinute) % 60;
+  const remainderSeconds = magnitude % secondsPerMinute;
+  return `${seconds < 0 ? '-' : '+'}${String(hours).padStart(2, '0')}:` +
+    `${String(minutes).padStart(2, '0')}` +
+    (remainderSeconds
+      ? `:${String(remainderSeconds).padStart(2, '0')}`
+      : '');
 }
 
 export function formatTimestamp(value: SqlTimestamp): string {
@@ -205,7 +331,7 @@ export function formatTimestamp(value: SqlTimestamp): string {
     month.toString().padStart(2, '0'),
     day.toString().padStart(2, '0'),
   ].join('-');
-  return date + 'T' + time + digits + (value.withTimeZone ? 'Z' : '');
+  return date + 'T' + time + digits + (value.formatZone ? 'Z' : '');
 }
 
 export function timestampMillis(value: SqlTimestamp): bigint {

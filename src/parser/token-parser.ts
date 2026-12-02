@@ -17,10 +17,11 @@ const reserved = new Set([
   'offset',
   'fetch',
   'asc',
-  'desc',
   'as',
   'and',
   'or',
+  'div',
+  'rlike',
   'not',
   'in',
   'like',
@@ -39,7 +40,6 @@ const reserved = new Set([
   'cast',
   'with',
   'recursive',
-  'values',
   'distinct',
   'all',
   'union',
@@ -47,16 +47,12 @@ const reserved = new Set([
   'except',
   'cross',
   'inner',
-  'left',
-  'right',
   'full',
   'outer',
   'join',
   'on',
   'using',
   'natural',
-  'filter',
-  'window',
   'over',
   'for',
   'within',
@@ -158,9 +154,11 @@ export abstract class TokenParser {
     if (!this.canName()) {
       this.error('Expected an identifier');
     }
-    const { text: name } = this.peek();
+    const token = this.peek();
     this.position++;
-    return { name };
+    return {
+      name: token.text,
+    };
   }
 
   protected qname(): QName {
@@ -178,10 +176,22 @@ export abstract class TokenParser {
   }
 
   protected sourceAlias(): Name | undefined {
-    if (
-      (this.has('semi') || this.has('anti')) &&
-      this.has('join', 1)
-    ) {
+    const joinStarts = [
+      ['join'],
+      ['inner', 'join'],
+      ['cross', 'join'],
+      ['semi', 'join'],
+      ['anti', 'join'],
+      ['left', 'join'],
+      ['left', 'outer', 'join'],
+      ['right', 'join'],
+      ['right', 'outer', 'join'],
+      ['full', 'join'],
+      ['full', 'outer', 'join'],
+    ];
+    if (joinStarts.some((sequence) =>
+      sequence.every((keyword, index) => this.has(keyword, index))
+    )) {
       return;
     }
     return this.alias();

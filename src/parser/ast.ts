@@ -120,12 +120,16 @@ export interface CreateNamespaceStatement {
 export interface InsertStatement {
   type: 'insert';
   target: QName;
+  branch?: string | undefined;
   columns?: Name[] | undefined;
   source: SelectStatement;
   overwrite?: 'partitions' | undefined;
 }
 
-export type AliasedTable = QName & { alias?: string | undefined };
+export type AliasedTable = QName & {
+  alias?: string | undefined;
+  branch?: string | undefined;
+};
 export type Assignment = { column: ExprRef; value: Expr };
 export type MutatingAction =
   | { type: 'delete' }
@@ -344,11 +348,13 @@ export type BinaryOp =
   | '-'
   | '*'
   | '/'
+  | 'DIV'
   | '%'
   | 'LIKE'
   | 'NOT LIKE'
   | 'ILIKE'
   | 'NOT ILIKE'
+  | 'RLIKE'
   | 'IN'
   | 'NOT IN'
   | '||'

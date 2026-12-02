@@ -1,4 +1,6 @@
 import { invalidArgument, SqlError } from '../shared/errors.ts';
+import { formatDecimal } from './decimal-format.ts';
+export { formatDecimal } from './decimal-format.ts';
 import { fixedWidthClockFieldDigits } from '../shared/numeric-constants.ts';
 import { structFieldOrder } from './struct-field-order.ts';
 import {
@@ -24,7 +26,7 @@ import {
 import type { SqlInterval, SqlIntervalType } from './interval.ts';
 import type { SqlFile } from './values-file.ts';
 import {
-  castBooleanText, castFloating,
+  castBooleanText, castFloating, sparkDoubleString,
 } from './values-string.ts';
 import {
   castDate, formatDate,
@@ -221,17 +223,6 @@ export function roundDecimal(value: Decimal, scale: number): Decimal {
   );
 }
 
-export function formatDecimal(value: Decimal): string {
-  const negative = value.coefficient < 0n;
-  const absolute = negative ? -value.coefficient : value.coefficient;
-  const digits = String(absolute).padStart(value.scale + 1, '0');
-  const magnitude =
-    value.scale === 0
-      ? digits
-      : `${digits.slice(0, -value.scale)}.${digits.slice(-value.scale)}`;
-  return negative ? `-${magnitude}` : magnitude;
-}
-
 export function isDecimal(value: SqlValue): value is Decimal {
   return (
     value !== null && typeof value === 'object' && value.kind === 'decimal'
@@ -302,7 +293,70 @@ function formatTime({ microseconds }: SqlTime): string {
   return fraction ? `${clock}.${fraction}` : clock;
 }
 
-export function sqlString(value: Exclude<SqlValue, null>): string {
+function typeProperty(type: unknown, key: string): unknown {
+  return typeof type === 'object' && type !== null
+    ? Reflect.get(type, key)
+    : undefined;
+}
+
+function typeName(type: unknown): string | undefined {
+  if (typeof type === 'string') {
+    return type;
+  }
+  const name = typeProperty(type, 'type');
+  return typeof name === 'string' ? name : undefined;
+}
+
+function childType(type: unknown, key: string): unknown {
+  if (typeName(type) === 'struct') {
+    const fields = typeProperty(type, 'fields');
+    if (Array.isArray(fields)) {
+      const records: readonly unknown[] = fields;
+      const field = records.find((item) =>
+        typeProperty(item, 'name') === key,
+      );
+      return typeProperty(field, 'type');
+    }
+  }
+  return typeProperty(type, key);
+}
+
+function nestedSqlString(value: SqlValue, type?: unknown): string {
+  if (value === null) {
+    return 'null';
+  }
+  if (typeof value === 'number' && typeName(type) === 'double') {
+    return sparkDoubleString(value);
+  }
+  if (isStruct(value)) {
+    return `{${structFieldOrder(value).map((name) =>
+      nestedSqlString(
+        value.fields[name] ?? null,
+        childType(type, name),
+      ),
+    ).join(', ')}}`;
+  }
+  if (isList(value)) {
+    const element = childType(type, 'element');
+    return `[${value.elements.map((item) =>
+      nestedSqlString(item, element),
+    ).join(', ')}]`;
+  }
+  if (isMap(value)) {
+    const key = childType(type, 'key');
+    const itemType = childType(type, 'value');
+    return `{${value.entries.map(([entryKey, item]) =>
+      `${nestedSqlString(entryKey, key)} -> ` +
+      nestedSqlString(item, itemType),
+    ).join(', ')}}`;
+  }
+  return sqlString(value);
+}
+
+export function sqlString(
+  value: Exclude<SqlValue, null>,
+  nestedType?: unknown,
+): string {
   if (isDecimal(value)) {
     return formatDecimal(value);
   }
@@ -310,7 +364,7 @@ export function sqlString(value: Exclude<SqlValue, null>): string {
     return formatDate(value);
   }
   if (isTimestamp(value)) {
-    return formatTimestamp(value).replace('T', ' ');
+    return formatTimestamp(value).replace('T', ' ').replace(/Z$/u, '');
   }
   if (isInterval(value)) {
     return formatInterval(value);
@@ -328,23 +382,18 @@ export function sqlString(value: Exclude<SqlValue, null>): string {
     }
   }
   if (isStruct(value)) {
-    return `{${structFieldOrder(value).map((name) =>
-      nestedSqlString(value.fields[name] ?? null),
-    ).join(', ')}}`;
+    return nestedSqlString(value, nestedType);
   }
   if (isList(value)) {
-    return `[${value.elements.map(nestedSqlString).join(', ')}]`;
+    return nestedSqlString(value, nestedType);
   }
   if (isMap(value)) {
-    return `{${value.entries.map(([key, item]) =>
-      `${nestedSqlString(key)} -> ${nestedSqlString(item)}`,
-    ).join(', ')}}`;
+    return nestedSqlString(value, nestedType);
+  }
+  if (typeof value === 'number' && typeName(nestedType) === 'double') {
+    return sparkDoubleString(value);
   }
   return String(value);
-}
-
-function nestedSqlString(value: SqlValue): string {
-  return value === null ? 'null' : sqlString(value);
 }
 
 export function sqlNumber(value: SqlValue): number {
@@ -453,10 +502,10 @@ export function promoteValue(value: SqlValue, type: SqlType): SqlValue {
   if (value === null) {
     return null;
   }
-  if (type === 'date' && typeof value === 'string') {
-    return castDate(value);
-  }
-  if (type === 'boolean' && typeof value === 'string') {
+  if (type === 'date' && typeof value === 'string') {return castDate(value);}
+  if (
+    type === 'boolean' && typeof value === 'string'
+  ) {
     return castBooleanText(value);
   }
   if (type === 'timestamp' || type === 'timestamptz') {
@@ -474,20 +523,15 @@ export function promoteValue(value: SqlValue, type: SqlType): SqlValue {
     }
   }
   if (type === 'double') {
-    return typeof value === 'string'
-      ? castFloating(value)
-      : sqlNumber(value);
+    return typeof value === 'string' ? castFloating(value) : sqlNumber(value);
   }
-  if (type === 'decimal') {
-    return asDecimal(value);
-  }
+  if (type === 'decimal') {return asDecimal(value);}
   if (type === 'bigint') {
     return typeof value === 'string'
       ? castInteger(value, signed64Bits)
       : exactInteger(value);
   }
   if (isIntervalType(type) && isInterval(value)) {
-    return convertInterval(value, type);
-  }
+    return convertInterval(value, type);}
   return value;
 }

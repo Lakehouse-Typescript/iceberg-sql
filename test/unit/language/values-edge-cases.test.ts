@@ -1,8 +1,29 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { file } from '../../../src/values/values-file.ts';
+import {
+  castDate,
+  dateParts,
+  dateYear,
+  formatDate,
+} from '../../../src/values/values-date.ts';
 import { interval } from '../../../src/values/interval.ts';
-import { timestamp } from '../../../src/values/timestamp.ts';
+import {
+  castBooleanText,
+  castFloating,
+  numericValueType,
+  sparkDoubleString,
+  sparkFloatString,
+} from '../../../src/values/values-string.ts';
+import {
+  formatTimestamp,
+  shiftMonths,
+  timestamp,
+  timestampDay,
+  timestampMillis,
+  timestampParts,
+  timestampText,
+} from '../../../src/values/timestamp.ts';
 import { asDecimal } from '../../../src/values/values-core.ts';
 import {
   binary,
@@ -24,10 +45,20 @@ import {
   truth,
 } from '../../../src/values/values.ts';
 
-test('validates conversions and promotes values to their requested SQL types', () => {
+test('validates value conversions and Gregorian date boundaries', () => {
   assert.throws(() => decimal(1n, -1), /Invalid decimal/);
   assert.throws(() => decimal('1e10001'), /Decimal exponent/);
   assert.throws(() => decimalAtScale(decimal('1'), 2, 2), /target precision/);
+  assert.deepEqual(decimalAtScale(decimal(0n), 2, 2), decimal(0n, 2));
+  const decimalScaleCases: readonly (readonly [number, number])[] = [
+    [0, 0], [39, 0], [1.5, 0], [2, -1], [2, 3], [2, Number.NaN],
+  ];
+  for (const [precision, scale] of decimalScaleCases) {
+    assert.throws(
+      () => decimalAtScale(decimal(0n), precision, scale),
+      { sqlCode: 'INVALID_ARGUMENT' },
+    );
+  }
   assert.throws(
     () => decimalAtScale(decimal('1.25'), 3, 0),
     /target scale/,
@@ -51,6 +82,200 @@ test('validates conversions and promotes values to their requested SQL types', (
   assert.equal(promoteValue('true', 'boolean'), true);
   assert.equal(promoteValue(null, 'bigint'), null);
   assert.deepEqual(asDecimal(1.25), decimal('1.25'));
+
+  assert.deepEqual(date('2000-02-29'), castDate('2000-2-29T12:30:00'));
+  assert.equal(dateParts(castDate('2024')).year, 2024);
+  assert.deepEqual(dateParts(castDate('2024-2')), {
+    year: 2024, month: 2, day: 1,
+  });
+  assert.equal(dateYear(castDate('-0001-12-31')), -1);
+  assert.equal(formatDate(date('0001-01-02')), '0001-01-02');
+  assert.equal(formatDate(castDate('-0001-12-31')), '-000001-12-31');
+  assert.equal(formatDate(castDate('+010000')), '+010000-01-01');
+
+  for (const value of [1.5, Number.MAX_SAFE_INTEGER + 1]) {
+    assert.throws(() => date(value), { sqlCode: 'INVALID_ARGUMENT' });
+  }
+  for (const value of [
+    '2024-2-01', '2024-00-01', '2024-13-01', '2024-02-00',
+    '1900-02-29',
+  ]) {
+    assert.throws(() => date(value), { sqlCode: 'INVALID_ARGUMENT' });
+  }
+  for (const value of ['not-a-date', '2024-13', '2024-02-30']) {
+    assert.throws(() => castDate(value), { sqlCode: 'INVALID_ARGUMENT' });
+  }
+
+  assert.equal(
+    formatTimestamp(timestamp('1969-12-31T23:59:59.120000000Z')),
+    '1969-12-31T23:59:59.12',
+  );
+  assert.equal(formatTimestamp(timestamp(0n)), '1970-01-01T00:00:00');
+  assert.equal(
+    formatTimestamp(timestamp('-000001-01-01T00:00:00')),
+    '-000001-01-01T00:00:00',
+  );
+  assert.equal(
+    formatTimestamp(timestamp('+010000-01-01T00:00:00')),
+    '+010000-01-01T00:00:00',
+  );
+  assert.throws(() => timestamp('not a timestamp'), {
+    sqlCode: 'INVALID_ARGUMENT',
+  });
+  assert.deepEqual(
+    timestampText('2024-2-3'),
+    timestamp('2024-02-03T00:00:00'),
+  );
+  assert.deepEqual(
+    timestampText('2024-2-3', true),
+    timestamp('2024-02-03T00:00:00Z', true),
+  );
+  assert.deepEqual(
+    timestampText('2024-05-06T07:08:09Z'),
+    timestamp('2024-05-06T07:08:09'),
+  );
+  assert.deepEqual(
+    timestampText('2024-05-06 07:08:09 UTC+5:30', true),
+    timestamp('2024-05-06T07:08:09+05:30', true),
+  );
+  assert.deepEqual(
+    timestampText('2024-05-06T07:08:09 GMT-0400', true),
+    timestamp('2024-05-06T07:08:09-04:00', true),
+  );
+  assert.deepEqual(
+    timestampText('2024-05-06T07:08:09 America/New_York', true),
+    timestamp('2024-05-06T07:08:09-04:00', true),
+  );
+  assert.deepEqual(
+    timestampText('2024-01-06T07:08:09 America/New_York', true),
+    timestamp('2024-01-06T07:08:09-05:00', true),
+  );
+  assert.deepEqual(
+    timestampText('2024-03-10T02:30:00 America/New_York', true),
+    timestamp('2024-03-10T02:30:00-05:00', true),
+  );
+  assert.deepEqual(
+    timestampText('2024-05-06T07:08:09 UT+01:02:03', true),
+    timestamp('2024-05-06T07:08:09+01:02:03', true),
+  );
+  assert.deepEqual(
+    timestampText('2024-05-06T07:08:09 UTC+5', true),
+    timestamp('2024-05-06T07:08:09+05:00', true),
+  );
+  assert.deepEqual(
+    timestampText('2024-05-06T07:08:09 UTC+05:30'),
+    timestamp('2024-05-06T07:08:09'),
+  );
+  for (const value of [
+    '2024-01-01 UTC+2',
+    '2024-01-01T00:00:00 UTC+18:01',
+    '2024-01-01T00:00:00 UTC+19',
+    '2024-01-01T00:00:00 GMT+18:00:01',
+    '2024-01-01T00:00:00 UT+1:60',
+    '2024-01-01T00:00:00 No/SuchZone',
+  ]) {
+    assert.throws(() => timestampText(value, true), {
+      sqlCode: 'INVALID_ARGUMENT',
+    });
+  }
+  assert.equal(
+    formatTimestamp(timestamp('2024-05-06T07:08:09+01:02:03')),
+    '2024-05-06T06:06:06',
+  );
+  const precise = timestamp('2024-05-06T07:08:09.123456789');
+  assert.equal(timestampMillis(precise),
+    BigInt(Date.parse('2024-05-06T07:08:09.123Z')));
+  assert.equal(timestampDay(timestamp('1969-12-31T23:59:59.999999999Z')), -1);
+  assert.deepEqual(timestampParts(precise), {
+    year: 2024,
+    month: 5,
+    day: 6,
+    hour: 7,
+    minute: 8,
+    second: 9_123_456_789n,
+  });
+  const monthShiftCases: readonly (readonly [string, bigint, string])[] = [
+    ['2024-01-31T00:00:00', 1n, '2024-02-29T00:00:00'],
+    ['2023-01-31T00:00:00', 1n, '2023-02-28T00:00:00'],
+    ['2000-01-31T00:00:00', 1n, '2000-02-29T00:00:00'],
+    ['1900-01-31T00:00:00', 1n, '1900-02-28T00:00:00'],
+    ['2024-03-31T00:00:00', 1n, '2024-04-30T00:00:00'],
+  ];
+  for (const [source, months, expected] of monthShiftCases) {
+    const shifted = shiftMonths(timestamp(source).epochNanoseconds, months);
+    assert.equal(formatTimestamp(timestamp(shifted)), expected);
+  }
+  for (const value of [
+    '2024-01-01T24:00:00',
+    '2024-01-01T00:00:00+24:00',
+    '2024-01-01T00:00:00+00:60',
+    '2024-01-01T00:00:00+00:00:60',
+  ]) {
+    assert.throws(() => timestamp(value), { sqlCode: 'INVALID_ARGUMENT' });
+  }
+});
+
+test('formats Spark floating-point values and parses boolean text', () => {
+  const floatingCases: readonly (readonly [string, number])[] = [
+    ['NaN', Number.NaN],
+    ['+inf', Infinity],
+    ['-Infinity', -Infinity],
+    [' 1.25e2f ', 125],
+  ];
+  for (const [input, expected] of floatingCases) {
+    const result = castFloating(input);
+    assert.equal(
+      Number.isNaN(expected) ? Number.isNaN(result) : result === expected,
+      true,
+    );
+  }
+  assert.throws(() => castFloating('1.2.3'), { sqlCode: 'INVALID_ARGUMENT' });
+
+  const doubleCases: readonly (readonly [number, string])[] = [
+    [Number.NaN, 'NaN'],
+    [Infinity, 'Infinity'],
+    [-Infinity, '-Infinity'],
+    [-0, '-0.0'],
+    [0, '0.0'],
+    [1e7, '1.0E7'],
+    [1e-4, '1.0E-4'],
+    [3, '3.0'],
+    [1.25, '1.25'],
+  ];
+  for (const [value, expected] of doubleCases) {
+    assert.equal(sparkDoubleString(value), expected);
+  }
+  const floatCases: readonly (readonly [number, string])[] = [
+    [Number.NaN, 'NaN'],
+    [Infinity, 'Infinity'],
+    [-Infinity, '-Infinity'],
+    [-0, '-0.0'],
+    [0, '0.0'],
+    [1e7, '1.0E7'],
+    [1e-4, '1.0E-4'],
+    [3, '3.0'],
+    [0.1, '0.1'],
+  ];
+  for (const [value, expected] of floatCases) {
+    assert.equal(sparkFloatString(value), expected);
+  }
+  assert.deepEqual(
+    [
+      numericValueType(3),
+      numericValueType(2_147_483_648),
+      numericValueType(1.5),
+    ],
+    ['integer', 'bigint', 'double'],
+  );
+  for (const value of ['true', 'T', 'yes', 'y', '1']) {
+    assert.equal(castBooleanText(value), true);
+  }
+  for (const value of ['false', 'F', 'no', 'n', '0']) {
+    assert.equal(castBooleanText(value), false);
+  }
+  assert.throws(
+    () => castBooleanText('enabled'), { sqlCode: 'INVALID_ARGUMENT' },
+  );
 });
 
 test('formats supported nested values and rejects opaque text conversions', () => {
@@ -64,6 +289,24 @@ test('formats supported nested values and rejects opaque text conversions', () =
   assert.equal(sqlString({
     kind: 'map', entries: [['key', interval(2n, 'interval day')]],
   }).includes('key ->'), true);
+  assert.equal(sqlString({
+    kind: 'struct',
+    fields: {
+      number: 3,
+      numbers: { kind: 'list', elements: [2, null] },
+      mapping: { kind: 'map', entries: [[4, 5]] },
+    },
+  }, {
+    type: 'struct',
+    fields: [
+      { name: 'number', type: 'double' },
+      { name: 'numbers', type: { type: 'list', element: 'double' } },
+      {
+        name: 'mapping',
+        type: { type: 'map', key: 'double', value: 'double' },
+      },
+    ],
+  }), '{3.0, [2.0, null], {4.0 -> 5.0}}');
   assert.throws(() => sqlString({
     kind: 'variant', metadata: new Uint8Array(), value: new Uint8Array(),
   }), /VARIANT/);

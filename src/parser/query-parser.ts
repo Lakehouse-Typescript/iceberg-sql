@@ -359,8 +359,7 @@ export abstract class QueryParser extends LiteralParser {
       } else if (this.take('using')) {
         join.using =
           this.columnNames() ?? this.error('Expected JOIN column list');
-      } else if (type !== 'CROSS JOIN' || this.has('on')) {
-        this.expect('on');
+      } else if (this.take('on')) {
         join.on = this.expression();
       }
       sources.push({ ...source, join });
@@ -441,9 +440,6 @@ export abstract class QueryParser extends LiteralParser {
 
   #derivedSource(statement: SelectStatement, width?: number): From {
     const alias = this.sourceAlias()?.name;
-    if (alias === undefined && statement.type !== 'values') {
-      this.error('Expected an alias for the derived table');
-    }
     const columnNames = alias === undefined ? undefined : this.columnNames();
     if (width !== undefined && columnNames && columnNames.length !== width) {
       this.error(`VALUES column aliases must match the row width of ${width}`);

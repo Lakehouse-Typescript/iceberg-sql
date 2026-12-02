@@ -8,7 +8,9 @@ import {
 import { invalidArgument } from '../shared/errors.ts';
 import type { Expr, ExprCall } from '../parser/ast.ts';
 import type { SqlValue } from '../values/values.ts';
-import { exactInteger, isDecimal, valueType } from '../values/values.ts';
+import {
+  decimal, exactInteger, isDecimal, valueType,
+} from '../values/values.ts';
 import {
   aggregateName,
   inputValueAggregate,
@@ -41,10 +43,18 @@ import { isIntervalType } from '../values/interval.ts';
 
 type EvaluateConstant = (expression: Expr) => SqlValue;
 
+function isIntegralLiteral(expression: Expr): boolean {
+  return expression.type === 'integer' ||
+    (expression.type === 'unary' &&
+      (expression.op === '+' || expression.op === '-') &&
+      isIntegralLiteral(expression.operand));
+}
+
 function decimalChoices(
   expressions: readonly Expr[],
   context: ExpressionContext,
   evaluateConstant: EvaluateConstant,
+  preserveIntegralWidths = false,
 ): DecimalType | undefined {
   let result: DecimalType | undefined;
   for (const expression of expressions) {
@@ -52,8 +62,8 @@ function decimalChoices(
     if (type === 'unknown') {
       continue;
     }
-    const next =
-      type === 'decimal'
+    const next = type === 'decimal' ||
+      (!preserveIntegralWidths && isIntegralLiteral(expression))
         ? inferDecimalType(expression, context, evaluateConstant)
         : integralDecimalType(type);
     if (!next) {
@@ -64,6 +74,18 @@ function decimalChoices(
   return result;
 }
 
+function decimalExtractType(
+  expression: Extract<Expr, { type: 'extract' }>,
+  context: ExpressionContext,
+): DecimalType | undefined {
+  if (expression.field.name !== 'second') {
+    return;
+  }
+  return isIntervalType(expressionType(expression.from, context))
+    ? { precision: 8, scale: microsecondPrecision }
+    : { precision: 11, scale: maximumTimestampPrecision };
+}
+
 export function inferDecimalType(
   expression: Expr,
   context: ExpressionContext,
@@ -72,14 +94,16 @@ export function inferDecimalType(
   switch (expression.type) {
     case 'integer':
     case 'numeric':
-      return 'bigint' in expression
-        ? integralDecimalType('bigint')
-        : decimalValueType(decimalLiteral(expression.value));
+      return decimalValueType(decimalLiteral(expression.value));
     case 'parameter': {
       const value = parameter(expression.name, context.parameters);
-      return isDecimal(value)
-        ? decimalValueType(value)
-        : integralDecimalType(valueType(value));
+      if (isDecimal(value)) {
+        return decimalValueType(value);
+      }
+      const type = valueType(value);
+      return type === 'integer' || type === 'bigint'
+        ? decimalValueType(decimal(exactInteger(value)))
+        : integralDecimalType(type);
     }
     case 'cast': {
       if (
@@ -121,17 +145,13 @@ export function inferDecimalType(
       return decimalChoices(
         caseBranches(expression), context, evaluateConstant,
       );
-    case 'extract':
-      if (expression.field.name === 'second') {
-        const interval = isIntervalType(
-          expressionType(expression.from, context),
-        );
-        return {
-          precision: maximumDecimalPrecision,
-          scale: interval ? microsecondPrecision : maximumTimestampPrecision,
-        };
+    case 'extract': {
+      const extracted = decimalExtractType(expression, context);
+      if (extracted) {
+        return extracted;
       }
       break;
+    }
   }
   return defaultDecimalType(expression, context);
 }
@@ -207,13 +227,31 @@ function decimalCallType(
       ? expression.args
       : undefined);
   if (choices) {
-    return decimalChoices(choices, context, evaluateConstant);
+    return decimalChoices(
+      choices,
+      context,
+      evaluateConstant,
+      label === 'greatest' || label === 'least',
+    );
   }
   if (argument && label === 'nullif') {
     return inferDecimalType(argument, context, evaluateConstant);
   }
   if (argument && label === 'abs') {
     return inferDecimalType(argument, context, evaluateConstant);
+  }
+  if (
+    argument && expression.args[1] &&
+    ['pmod', 'try_divide'].includes(label) &&
+    expressionType(expression, context) === 'decimal'
+  ) {
+    const left = inferDecimalType(argument, context, evaluateConstant);
+    const right = inferDecimalType(
+      expression.args[1], context, evaluateConstant,
+    );
+    return left && right
+      ? decimalArithmeticType(label === 'pmod' ? '%' : '/', left, right)
+      : undefined;
   }
   if (
     argument && ['round', 'floor', 'ceil', 'ceiling'].includes(label)
