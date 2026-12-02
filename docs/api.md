@@ -217,6 +217,30 @@ can observe. If callers need process isolation, run the session in a separate
 OS-isolated process with its own credentials, CPU limit, and physical memory
 limit.
 
+## Query JSON and VARIANT data
+
+Use `parse_json` to create a VARIANT value from JSON text. Read a nested value
+with `variant_get`; `try_variant_get` returns `NULL` when the requested cast
+does not succeed. Both functions accept JSON paths such as `$.customer.id` and
+`$['customer id']`.
+
+```sql
+SELECT variant_get(parse_json('{"a": 7}'), '$.a', 'int');
+SELECT try_variant_get(document, '$.customer.id', 'bigint') FROM events;
+```
+
+Use `get_json_object` to extract a value from JSON text. Use `from_json` with a
+SQL schema string to produce typed structs, arrays, or maps, and `to_json` to
+serialize those values back to JSON text.
+
+```sql
+SELECT get_json_object(payload_text, '$.customer.id') FROM events;
+SELECT from_json(payload_text, 'id BIGINT, tags ARRAY<STRING>').id
+FROM events;
+SELECT to_json(from_json(payload_text, 'id BIGINT, tags ARRAY<STRING>'))
+FROM events;
+```
+
 ## Work with Iceberg
 
 Register an open table with
@@ -272,6 +296,19 @@ write through an attached catalog. `execute()` supports `INSERT`, `DELETE`,
 `UPDATE`, and `MERGE INTO`. For `DELETE` and `UPDATE`, supported predicates
 can become Iceberg filters. These include null-safe comparisons between a
 column and a compatible literal or parameter.
+
+Write to an Iceberg branch by adding `branch_<name>` to the target table name.
+Create the branch first; the same target syntax works for `INSERT`, `UPDATE`,
+`DELETE`, and `MERGE INTO`. Fast-forward the main branch after reviewing the
+branch's contents:
+
+```sql
+ALTER TABLE lake.reporting.orders CREATE BRANCH candidate;
+INSERT INTO lake.reporting.orders.branch_candidate
+SELECT * FROM lake.reporting.new_orders;
+CALL lake.system.fast_forward(
+  table => 'reporting.orders', branch => 'main', to => 'candidate');
+```
 
 In `MERGE`, put equality keys in `ON` and action filters in `WHEN` clauses.
 Each non-null key in the source must be unique. With a compatible Iceberg
@@ -457,10 +494,16 @@ Use `INTERVAL 7 DAYS` or `INTERVAL '1-2' YEAR TO MONTH` for calendar math,
 timestamp filters, and `RANGE` windows. Use `formatInterval()` to display a
 returned `SqlInterval` as SQL text.
 
-Use `COUNT_IF`, `COUNT(DISTINCT a, b)`, `COLLECT_LIST`, `COLLECT_SET`,
-`MIN_BY`, `MAX_BY`, and statistical aggregates such as `STDDEV_SAMP`, `CORR`,
+Use `COUNT_IF`, `COUNT(DISTINCT a, b)`, `APPROX_COUNT_DISTINCT`,
+`COLLECT_LIST`, `COLLECT_SET`, `MIN_BY`, `MAX_BY`, and statistical
+aggregates such as `STDDEV_SAMP`, `CORR`,
 and `REGR_SLOPE` in analytical queries. Add `OVER` to calculate an aggregate
 for each window frame.
+
+`APPROX_COUNT_DISTINCT(value)` uses a bounded sketch for approximate
+cardinality. On a direct, unfiltered Iceberg scan, a registered Puffin Theta
+estimate for the selected snapshot can supply the result. Puffin NDV estimates
+also inform join planning.
 
 Use `GROUP BY ROLLUP(region, category)` to return detail rows, regional
 subtotals, and a grand total. `GROUPING(region)` and

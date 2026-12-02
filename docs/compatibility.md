@@ -224,8 +224,9 @@ and Iceberg table behavior.
 
 - **Aggregates**
   `COUNT` and `COUNT DISTINCT` accept multiple values as a tuple. Queries can
-  use `COUNT_IF`, boolean and bitwise aggregates, collection functions,
-  `FIRST`, `LAST`, `MIN_BY`, and `MAX_BY`. They also support variance,
+  use `COUNT_IF`, `APPROX_COUNT_DISTINCT`, boolean and bitwise aggregates,
+  collection functions, `FIRST`, `LAST`, `MIN_BY`, and `MAX_BY`. They
+  also support variance,
   standard deviation, skewness, kurtosis, covariance, correlation, and linear
   regression. These functions work in groups and windows. Use a window with
   `ORDER BY` to select the first or last value by a key.
