@@ -391,12 +391,11 @@ async function prepare(
           index.size <= smallIndexKeyCap,
       );
   if (
-    !memory &&
     probe.supportsRuntimeFilter &&
     !keepProbe &&
     (column === undefined || index.size <= smallIndexKeyCap)
   ) {
-    addBuildFilters(inputs, index);
+    addBuildFilters(inputs, index, memory);
   }
   return {
     ...inputs,

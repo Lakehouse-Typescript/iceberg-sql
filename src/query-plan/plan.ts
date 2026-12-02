@@ -17,7 +17,7 @@ import {
 } from '../runtime/profile.ts';
 import { estimateScanFilterRows } from './filter-estimate.ts';
 import { requireValue } from '../shared/require-value.ts';
-import { workingMemory } from '../runtime/working-memory.ts';
+import { hasExplicitWorkingMemoryLimit } from '../runtime/working-memory.ts';
 import { recordScannedRows } from '../runtime/query-limits.ts';
 import {
   batchValues,
@@ -240,29 +240,30 @@ export async function* transformBatches<Input, Output>(
   batches: AsyncIterable<RowBatch<Input>, unknown, unknown>,
   transform: (batch: RowBatch<Input>) => RowBatch<Output>,
   signal?: AbortSignal,
+  coalesce = true,
 ): AsyncGenerator<RowBatch<Output>, void, unknown> {
   for await (const batch of batches) {
     signal?.throwIfAborted();
     const transformed = transform(batch);
-    if (signal) {
-      let chunk: Output[] = [];
-      for await (const value of batchValues(transformed)) {
-        signal.throwIfAborted();
-        chunk.push(value);
-        const full = chunk.length === cooperativeYieldInterval;
-        if (full) {
-          yield chunk;
-          chunk = [];
-        }
-        if (full && cooperativeYieldsEnabled(signal)) {
-          await cooperativeYield(signal);
-        }
-      }
-      if (chunk.length) {
-        yield chunk;
-      }
-    } else {
+    if (!signal || !coalesce) {
       yield transformed;
+      continue;
+    }
+    let chunk: Output[] = [];
+    for await (const value of batchValues(transformed)) {
+      signal.throwIfAborted();
+      chunk.push(value);
+      const full = chunk.length === cooperativeYieldInterval;
+      if (full) {
+        yield chunk;
+        chunk = [];
+      }
+      if (full && cooperativeYieldsEnabled(signal)) {
+        await cooperativeYield(signal);
+      }
+    }
+    if (chunk.length) {
+      yield chunk;
     }
   }
 }
@@ -436,7 +437,7 @@ export function lowerScan({
         ...(predicate && { where: predicate }),
         signal,
         ...(telemetry && { telemetry }),
-        ...(!scanRowsLimited && !workingMemory(signal) &&
+        ...(!scanRowsLimited && !hasExplicitWorkingMemoryLimit(signal) &&
           provider.runColumnPartitions &&
           collectPartitions?.() && { collectPartitions: true }),
       };
@@ -485,7 +486,7 @@ export function lowerScan({
             signal?: AbortSignal,
             profileSteps?: readonly PlanStep[],
           ) {
-            if (workingMemory(signal)) {
+            if (hasExplicitWorkingMemoryLimit(signal)) {
               return Promise.resolve(undefined);
             }
             const runPartitions = requireValue(

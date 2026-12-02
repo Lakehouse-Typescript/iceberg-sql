@@ -15,7 +15,11 @@ import { snapshotRangeTable } from './snapshot-range.ts';
 import { icebergScanMetadataFields } from './scan-metadata-columns.ts';
 import { SqlError } from '../../shared/errors.ts';
 import { requireValue } from '../../shared/require-value.ts';
-import { workingMemory } from '../../runtime/working-memory.ts';
+import {
+  hasExplicitWorkingMemoryLimit,
+  workingMemory,
+} from '../../runtime/working-memory.ts';
+import { memoryEstimateBytes } from '../../runtime/memory-estimates.ts';
 import { scanEstimate } from './scan-policy.ts';
 import type {
   Column,
@@ -182,7 +186,7 @@ function countReader(
   return async function ({ where, signal, telemetry }: CountRequest) {
     const icebergWhere = where && requireIcebergPredicate(where);
     if (
-      !workingMemory(signal) && where &&
+      !hasExplicitWorkingMemoryLimit(signal) && where &&
       'predicates' in where &&
       table.exactColumnPredicates &&
       table.runLocalColumnPartitions &&
@@ -194,14 +198,23 @@ function countReader(
         where: icebergWhere,
         signal,
       };
-      const counts = await table.runLocalColumnPartitions<bigint>(
-        options,
-        partitionCollector,
-        'count',
-        telemetry,
-      );
-      if (counts) {
-        return counts.reduce((sum, rows) => sum + rows, 0n);
+      const memory = workingMemory(signal)?.reserve('Count');
+      try {
+        const counts = await table.runLocalColumnPartitions<bigint>(
+          options,
+          partitionCollector,
+          'count',
+          telemetry,
+        );
+        if (counts) {
+          memory?.adjust(
+            memoryEstimateBytes.container +
+              counts.length * memoryEstimateBytes.aggregateState,
+          );
+          return counts.reduce((sum, rows) => sum + rows, 0n);
+        }
+      } finally {
+        memory?.release();
       }
     }
     return count(

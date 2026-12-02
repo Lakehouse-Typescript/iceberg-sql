@@ -457,14 +457,14 @@ test('plans and streams catalog tables using the same methods as registered tabl
     listTables: () => [],
     async loadTable(id, settings) {
       assert.equal(id.name, 'orders');
-      assert.equal(settings?.signal, options.signal);
+      assert.equal(settings?.signal?.aborted, false);
       return {
         schema: { fields: [{ name: 'id', type: 'long' }] },
         async *scanColumns(
           settings: IcebergScanOptions,
         ): AsyncGenerator<IcebergColumnBatch, void, unknown> {
           scans++;
-          assert.equal(settings.signal, options.signal);
+          assert.equal(settings.signal?.aborted, false);
           yield { rowCount: 2, columns: { id: [1n, 2n] } };
         },
       };

@@ -19,6 +19,8 @@ import {
   standardRuntimeFilterKeyCap,
 } from './join-keys.ts';
 import type { BuildIndex, JoinInputPlan } from './join-execution.ts';
+import type { MemoryReservation } from '../../runtime/working-memory.ts';
+import { memoryEstimateBytes } from '../../runtime/memory-estimates.ts';
 
 function addFilter(filters: RuntimeFilter[], filter: RuntimeFilter): void {
   const position = filters.findIndex(
@@ -116,15 +118,24 @@ function keyMembers(
   index: BuildIndex,
   slot: number,
   maximum: number,
+  memory?: MemoryReservation,
 ): Set<HashKey> {
   const members = new Set<HashKey>();
   for (const bucket of index.values()) {
     if (Array.isArray(bucket)) {
       for (const entry of bucket) {
-        members.add(hashKey(joinValue(entry.row, slot)));
+        const key = hashKey(joinValue(entry.row, slot));
+        if (!members.has(key)) {
+          memory?.value(key, memoryEstimateBytes.hashEntryKey);
+          members.add(key);
+        }
       }
     } else {
-      members.add(hashKey(joinValue(bucket.row, slot)));
+      const key = hashKey(joinValue(bucket.row, slot));
+      if (!members.has(key)) {
+        memory?.value(key, memoryEstimateBytes.hashEntryKey);
+        members.add(key);
+      }
     }
     if (members.size > maximum) {
       break;
@@ -136,6 +147,7 @@ function keyMembers(
 export function addBuildFilters(
   { build, buildKeys, probe, probeKeys, probeFilters }: JoinInputPlan,
   index: BuildIndex,
+  memory?: MemoryReservation,
 ): void {
   for (const [keyIndex, position] of probeKeys.entries()) {
     const type = joinColumn(probe.columns, position).type;
@@ -149,10 +161,19 @@ export function addBuildFilters(
     }
     const values =
       probeKeys.length > 1
-        ? keyMembers(index, source, filterKeyLimit(probe, position))
+        ? keyMembers(
+          index,
+          source,
+          filterKeyLimit(probe, position),
+          memory,
+        )
         : index;
     const candidate = filterForKeys(probe, position, values);
     if (candidate) {
+      memory?.adjust(
+        memoryEstimateBytes.container +
+          candidate.values.length * memoryEstimateBytes.hashEntryKey,
+      );
       addFilter(probeFilters, candidate);
     }
   }

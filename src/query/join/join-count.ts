@@ -13,7 +13,10 @@ import { usesOnly } from './join-predicates.ts';
 import { joinColumn, joinValue } from './join-keys.ts';
 import { requireValue } from '../../shared/require-value.ts';
 import { memoryEstimateBytes } from '../../runtime/memory-estimates.ts';
-import { workingMemory } from '../../runtime/working-memory.ts';
+import {
+  hasExplicitWorkingMemoryLimit,
+  workingMemory,
+} from '../../runtime/working-memory.ts';
 import {
   cooperativeYield,
   cooperativeYieldDue,
@@ -254,7 +257,7 @@ export function countLeftJoin(
   return {
     leftWidth: left.columns.length,
     count(column, signal) {
-      if (workingMemory(signal) || !worker || !run) {
+      if (hasExplicitWorkingMemoryLimit(signal) || !worker || !run) {
         return countLeftJoinFromColumns(
           left,
           right,

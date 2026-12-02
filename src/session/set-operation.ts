@@ -101,6 +101,7 @@ function setReader<Input>(
           return mapBatch(accepted, rowOf, signal);
         },
         signal,
+        false,
       );
     const indexRight = async (add: (key: HashKey) => void) => {
       let count = 0;

@@ -87,6 +87,7 @@ function filteredInputBatches(
   predicate: Evaluate | undefined,
   filterStep: SelectStages['filterStep'],
   signal?: AbortSignal,
+  coalesce = true,
 ) {
   const input = requireValue(
     batchesFor(source, signal),
@@ -106,6 +107,7 @@ function filteredInputBatches(
       }
     })(),
     signal,
+    coalesce,
   );
   const filtered = predicate
     ? transformBatches(
@@ -116,6 +118,7 @@ function filteredInputBatches(
         signal,
       ),
       signal,
+      coalesce,
     )
     : preparedWhere;
   const measured = filterStep
@@ -130,9 +133,10 @@ function preparedInputBatches(
   predicate: Evaluate | undefined,
   filterStep: SelectStages['filterStep'],
   signal?: AbortSignal,
+  coalesce = true,
 ) {
   const measured = filteredInputBatches(
-    selection, source, predicate, filterStep, signal,
+    selection, source, predicate, filterStep, signal, coalesce,
   );
   const expressions = [
     ...selection.items.map(({ expr }) => expr),
@@ -152,6 +156,7 @@ function preparedInputBatches(
       }
     })(),
     signal,
+    coalesce,
   );
 }
 
@@ -253,16 +258,22 @@ function directBatches(
   }
   const { filterStep, projectStep } = stages;
   return (signal?: AbortSignal) => {
+    const coalesce = !limitStep;
     const input = hasSubqueries
-      ? preparedInputBatches(selection, source, predicate, filterStep, signal)
+      ? preparedInputBatches(
+        selection, source, predicate, filterStep, signal, coalesce,
+      )
       : requireValue(
-        filteredBatches(source, predicate, true, signal, filterStep),
+        filteredBatches(
+          source, predicate, true, signal, filterStep, coalesce,
+        ),
         'Missing projection batches',
       );
     const projected = transformBatches(
       input,
       (batch) => mapBatch(batch, project, signal),
       signal,
+      coalesce,
     );
     const measured = measureBatches(projectStep, projected, signal);
     if (!limitStep) {

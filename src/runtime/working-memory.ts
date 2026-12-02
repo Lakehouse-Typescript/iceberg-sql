@@ -12,15 +12,24 @@ import {
 } from './cooperative.ts';
 
 const budgets = new WeakMap<AbortSignal, WorkingMemory>();
+const explicitBudgets = new WeakSet<AbortSignal>();
 const subqueryScopes = new WeakMap<AbortSignal, MemoryReservation[]>();
 
 export function workingMemory(signal?: AbortSignal) {
   return signal && budgets.get(signal);
 }
 
+export function hasExplicitWorkingMemoryLimit(signal?: AbortSignal): boolean {
+  return signal !== undefined && explicitBudgets.has(signal);
+}
+
 export function executionSignal(
   signal: AbortSignal | undefined,
-  { maxWorkingMemoryBytes, maxScannedRows }: ResolvedSqlLimits,
+  {
+    maxWorkingMemoryBytes,
+    maxScannedRows,
+    hasExplicitWorkingMemoryLimit,
+  }: ResolvedSqlLimits,
 ) {
   if (maxWorkingMemoryBytes === undefined && maxScannedRows === undefined) {
     return signal;
@@ -33,6 +42,9 @@ export function executionSignal(
   }
   if (maxWorkingMemoryBytes !== undefined) {
     budgets.set(scoped, new WorkingMemory(maxWorkingMemoryBytes));
+    if (hasExplicitWorkingMemoryLimit) {
+      explicitBudgets.add(scoped);
+    }
   }
   if (maxScannedRows !== undefined) {
     setScanBudget(scoped, maxScannedRows);
@@ -48,6 +60,9 @@ export function inheritWorkingMemory(
   const budget = workingMemory(parent);
   if (budget) {
     budgets.set(signal, budget);
+  }
+  if (hasExplicitWorkingMemoryLimit(parent)) {
+    explicitBudgets.add(signal);
   }
   return budget;
 }

@@ -61,6 +61,7 @@ export function filteredBatches(
   enabled: boolean,
   signal?: AbortSignal,
   filterStep?: PlanStep | false,
+  coalesce = true,
 ) {
   const batches = enabled ? batchesFor(source, signal) : undefined;
   const filtered = batches && predicate
@@ -70,6 +71,7 @@ export function filteredBatches(
           batch, (row) => truth(predicate(row)) === true, signal,
         ),
         signal,
+        coalesce,
       )
     : batches;
   return filtered && filterStep

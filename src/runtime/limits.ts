@@ -146,6 +146,8 @@ export function resolveLimits(
       (restricted ? restrictedDefaults[name] : fullDefaults[name]);
   };
   return {
+    hasExplicitWorkingMemoryLimit:
+      typeof limits?.maxWorkingMemoryBytes === 'number',
     maxRecursionLevel: get('maxRecursionLevel'),
     maxRecursionRows: get('maxRecursionRows') ?? defaultRecursionRows,
     maxResultRows: get('maxResultRows'),
