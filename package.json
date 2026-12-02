@@ -5,11 +5,19 @@
   "keywords": [
     "apache-iceberg",
     "iceberg",
+    "parquet",
+    "lakehouse",
+    "data-lake",
+    "data-engineering",
+    "iceberg-rest-catalog",
+    "catalog",
+    "typescript",
+    "node",
+    "bun",
+    "deno",
     "sql",
     "query-engine",
-    "embedded-sql",
-    "data-lake",
-    "typescript"
+    "embedded-sql"
   ],
   "license": "Apache-2.0",
   "type": "module",
