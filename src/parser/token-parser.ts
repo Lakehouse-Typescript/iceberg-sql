@@ -54,6 +54,7 @@ const reserved = new Set([
   'using',
   'natural',
   'over',
+  'window',
   'for',
   'within',
   'lateral',

@@ -121,9 +121,6 @@ function bindMergeKey(
       );
     }
     if (equal(value, convertIcebergField(name, type, encoded)) !== true) {
-      if (numeric) {
-        return null;
-      }
       throw invalidArgument(
         `MERGE key ${name} cannot be represented with exact SQL equality`,
       );
