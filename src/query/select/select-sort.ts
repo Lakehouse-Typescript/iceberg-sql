@@ -4,6 +4,9 @@ import type { RowBatch } from '../../query-plan/plan.ts';
 import { mapBatch, transformBatches } from '../../query-plan/plan.ts';
 import type { SqlRow } from '../../values/values.ts';
 import { measureBatches, measureRows } from '../../runtime/profile.ts';
+import { cooperativeYieldsDisabled } from '../../runtime/cooperative.ts';
+import { hasScanBudget } from '../../runtime/query-limits.ts';
+import { workingMemory } from '../../runtime/working-memory.ts';
 import { distinctRows, projectRows } from './select-stream.ts';
 import type { SqlRows } from './select-stream.ts';
 import type { PreparedSelect, SelectStages } from './select-planner.ts';
@@ -18,6 +21,14 @@ const topNPartition = import.meta.url?.startsWith('file:')
   : undefined;
 
 type ReadBatches = () => AsyncIterable<RowBatch, unknown, unknown> | undefined;
+
+function canRunPartitionSort(signal?: AbortSignal): boolean {
+  return !signal || (
+    cooperativeYieldsDisabled(signal) &&
+    !workingMemory(signal) &&
+    !hasScanBudget(signal)
+  );
+}
 
 export function projectResult(
   input: SqlRows,
@@ -73,7 +84,8 @@ async function* orderedResult(
   if (
     partitionSort &&
     topNPartition &&
-    source.runColumnPartitions
+    source.runColumnPartitions &&
+    canRunPartitionSort(signal)
   ) {
     const parts = await source.runColumnPartitions<OrderedRow[]>(
       topNPartition,

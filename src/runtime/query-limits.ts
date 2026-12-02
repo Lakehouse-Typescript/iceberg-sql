@@ -12,6 +12,10 @@ export function setScanBudget(signal: AbortSignal, limit: number): void {
   scanBudgets.set(signal, { limit, rows: 0 });
 }
 
+export function hasScanBudget(signal: AbortSignal): boolean {
+  return scanBudgets.has(signal);
+}
+
 export function inheritScanBudget(
   signal: AbortSignal,
   parent?: AbortSignal,

@@ -9,6 +9,12 @@ import { requireValue } from '../shared/require-value.ts';
 import { rowBytes, workingMemory } from './working-memory.ts';
 import { memoryEstimateBytes } from './memory-estimates.ts';
 import type { MemoryReservation } from './working-memory.ts';
+import {
+  cooperativeYield,
+  cooperativeYieldInterval,
+  cooperativeYieldsDisabled,
+  cooperativeYieldsEnabled,
+} from './cooperative.ts';
 
 export interface OrderKey {
   readonly evaluate: Evaluate;
@@ -88,6 +94,100 @@ interface RankedRow extends OrderedRow {
 
 type CompareRows = (left: RankedRow, right: RankedRow) => number;
 
+export function sortInterruptibly<T>(
+  values: T[],
+  compareValues: (left: T, right: T) => number,
+  signal?: AbortSignal,
+): T[] | Promise<T[]> {
+  if (!signal) {
+    return values.sort(compareValues);
+  }
+  const abortSignal = signal;
+  if (cooperativeYieldsDisabled(abortSignal)) {
+    abortSignal.throwIfAborted();
+    values.sort(compareValues);
+    abortSignal.throwIfAborted();
+    return values;
+  }
+  return (async () => {
+    let operations = 0;
+    function checkpoint(): boolean {
+      abortSignal.throwIfAborted();
+      if (
+        ++operations % cooperativeYieldInterval === 0 &&
+        cooperativeYieldsEnabled(abortSignal)
+      ) {
+        return true;
+      }
+      return false;
+    }
+    function siftDown(start: number, end: number): number | undefined {
+      let root = start;
+      for (;;) {
+        if (checkpoint()) {
+          return root;
+        }
+        const left = 2 * root + 1;
+        if (left >= end) {
+          return;
+        }
+        let child = left;
+        const right = left + 1;
+        if (right < end) {
+          if (
+            compareValues(
+              requireValue(values[left], 'Missing left sort value'),
+              requireValue(values[right], 'Missing right sort value'),
+            ) < 0
+          ) {
+            child = right;
+          }
+        }
+        if (
+          compareValues(
+            requireValue(values[root], 'Missing root sort value'),
+            requireValue(values[child], 'Missing child sort value'),
+          ) >= 0
+        ) {
+          return;
+        }
+        [values[root], values[child]] = [
+          requireValue(values[child], 'Missing child sort value'),
+          requireValue(values[root], 'Missing root sort value'),
+        ];
+        root = child;
+      }
+    }
+    for (let start = Math.floor(values.length / 2) - 1; start >= 0; start--) {
+      let root: number | undefined = start;
+      while (root !== undefined) {
+        root = siftDown(root, values.length);
+        if (root !== undefined) {
+          await cooperativeYield(abortSignal);
+        }
+      }
+    }
+    for (let end = values.length - 1; end > 0; end--) {
+      if (checkpoint()) {
+        await cooperativeYield(abortSignal);
+      }
+      [values[0], values[end]] = [
+        requireValue(values[end], 'Missing final sort value'),
+        requireValue(values[0], 'Missing root sort value'),
+      ];
+      let root: number | undefined = 0;
+      while (root !== undefined) {
+        root = siftDown(root, end);
+        if (root !== undefined) {
+          await cooperativeYield(abortSignal);
+        }
+      }
+    }
+    abortSignal.throwIfAborted();
+    return values;
+  })();
+}
+
 function pushRanked(
   heap: RankedRow[],
   entry: RankedRow,
@@ -144,27 +244,54 @@ export function rankingHeap(
     compareOrder(left.keys, right.keys, order) ||
     left.position - right.position;
   const rows: RankedRow[] = [];
+  function worstFor(
+    keys: SqlRow,
+    position: number,
+  ): RankedRow | undefined | null {
+    if (!capacity) {
+      return null;
+    }
+    const worst = rows.length === capacity
+      ? requireValue(rows[0], 'Missing worst row')
+      : undefined;
+    if (worst && (
+      compareOrder(keys, worst.keys, order) || position - worst.position
+    ) >= 0) {
+      return null;
+    }
+    return worst;
+  }
+  function insert(entry: RankedRow, worst: RankedRow | undefined): void {
+    memory?.adjust(rankedBytes(entry) - (worst ? rankedBytes(worst) : 0));
+    if (worst) {
+      replaceWorst(rows, entry, compareRows);
+    } else if (capacity === Infinity) {
+      rows.push(entry);
+    } else {
+      pushRanked(rows, entry, compareRows);
+    }
+  }
   return {
     add(row: SqlRow, keys: SqlRow, position: number) {
-      const worst = rows.length === capacity
-        ? requireValue(rows[0], 'Missing worst row')
-        : undefined;
-      if (worst && (
-        compareOrder(keys, worst.keys, order) || position - worst.position
-      ) >= 0) {
+      const worst = worstFor(keys, position);
+      if (worst === null) {
         return;
       }
-      const entry = { row, keys, position };
-      memory?.adjust(rankedBytes(entry) - (worst ? rankedBytes(worst) : 0));
-      if (worst) {
-        replaceWorst(rows, entry, compareRows);
-      } else if (capacity === Infinity) {
-        rows.push(entry);
-      } else {
-        pushRanked(rows, entry, compareRows);
-      }
+      insert({ row, keys, position }, worst);
     },
-    sorted: () => rows.sort(compareRows),
+    addLazy(
+      keys: SqlRow,
+      position: number,
+      createRow: () => SqlRow,
+    ) {
+      const worst = worstFor(keys, position);
+      if (worst === null) {
+        return;
+      }
+      insert({ row: createRow(), keys: keys.slice(), position }, worst);
+    },
+    sorted: (signal?: AbortSignal) =>
+      sortInterruptibly(rows, compareRows, signal),
   };
 }
 
@@ -193,7 +320,7 @@ async function rankRows<Input>(
     add,
     signal,
   );
-  return ranked.sorted();
+  return await ranked.sorted(signal);
 }
 
 export async function* sortRows<Input>(

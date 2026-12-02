@@ -10,6 +10,7 @@ import {
   compareOrder,
   orderKeys,
   rankingHeap,
+  sortInterruptibly,
 } from '../../runtime/ordering.ts';
 import type { OrderKey } from '../../runtime/ordering.ts';
 import { forEachRow } from '../../query-plan/plan.ts';
@@ -160,7 +161,8 @@ function boundedRanking({ partition, order }: WindowSpec) {
       await forEachRow(() => input, batches, add, signal);
       const output: { row: SqlRow; position: number }[] = [];
       for (const group of groups.values()) {
-        for (const [index, { row, position }] of group.sorted().entries()) {
+        const sorted = await group.sorted(signal);
+        for (const [index, { row, position }] of sorted.entries()) {
           memory?.adjust(
             memoryEstimateBytes.windowOutputRow +
               row.length * memoryEstimateBytes.valueSlot,
@@ -168,7 +170,9 @@ function boundedRanking({ partition, order }: WindowSpec) {
           output.push({ row: [...row, index + 1], position });
         }
       }
-      output.sort((a, b) => a.position - b.position);
+      await sortInterruptibly(
+        output, (a, b) => a.position - b.position, signal,
+      );
       for (const { row } of output) {
         signal?.throwIfAborted();
         yield row;
@@ -186,6 +190,7 @@ interface WindowRow {
 
 interface PartitionRow extends Position {
   readonly output: WindowRow;
+  readonly position: number;
 }
 
 function collectPartitions(
@@ -195,12 +200,13 @@ function collectPartitions(
   memory?: MemoryReservation,
 ): Map<HashKey, PartitionRow[]> {
   const groups = new Map<HashKey, PartitionRow[]>();
-  for (const output of rows) {
+  for (const [position, output] of rows.entries()) {
     signal?.throwIfAborted();
     const { row } = output;
     const key = partitionKey(partition, row);
     const participant = {
       output,
+      position,
       order: order.map((item) => item.evaluate(row)),
     };
     const group = groups.get(key);
@@ -230,7 +236,7 @@ function peerEnd(
   return end;
 }
 
-function evaluatePartition(
+async function evaluatePartition(
   group: PartitionRow[],
   rows: readonly SqlRow[],
   {
@@ -245,9 +251,14 @@ function evaluatePartition(
   outputMemory?: MemoryReservation,
   partitionMemory?: MemoryReservation,
   sorted = false,
-): void {
+): Promise<void> {
   if (order.length && !sorted) {
-    group.sort((a, b) => compareOrder(a.order, b.order, order));
+    await sortInterruptibly(
+      group,
+      (a, b) => compareOrder(a.order, b.order, order) ||
+        a.position - b.position,
+      signal,
+    );
   }
   if (rowNumber) {
     for (const [index, { output }] of group.entries()) {
@@ -289,12 +300,12 @@ function evaluatePartition(
   }
 }
 
-function evaluateWindows(
+async function evaluateWindows(
   rows: readonly WindowRow[],
   specs: readonly WindowSpec[],
   signal: AbortSignal | undefined,
   outputMemory: MemoryReservation | undefined,
-): void {
+): Promise<void> {
   const first = specs[0];
   if (!first) {
     return;
@@ -305,15 +316,18 @@ function evaluateWindows(
     const partitions = collectPartitions(rows, first, signal, index);
     for (const group of partitions.values()) {
       if (first.order.length) {
-        group.sort((a, b) =>
-          compareOrder(a.order, b.order, first.order),
+        await sortInterruptibly(
+          group,
+          (a, b) => compareOrder(a.order, b.order, first.order) ||
+            a.position - b.position,
+          signal,
         );
       }
       const partitionRows = group.map(({ output }) => output.row);
       for (const spec of specs) {
         const partition = budget?.reserve('Window');
         try {
-          evaluatePartition(
+          await evaluatePartition(
             group, partitionRows, spec, signal, outputMemory, partition, true,
           );
         } finally {
@@ -401,7 +415,7 @@ export function prepareWindows(
       try {
         await forEachRow(() => input, batches, add, signal);
         for (const group of windowGroups) {
-          evaluateWindows(rows, group, signal, memory);
+          await evaluateWindows(rows, group, signal, memory);
         }
         const output: (WindowRow | undefined)[] = rows;
         for (let index = 0; index < output.length; index++) {

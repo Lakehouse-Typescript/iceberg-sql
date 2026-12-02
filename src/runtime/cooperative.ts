@@ -44,6 +44,10 @@ export function cooperativeYieldsEnabled(
   return signal !== undefined && !disabledSignals.has(signal);
 }
 
+export function cooperativeYieldsDisabled(signal: AbortSignal): boolean {
+  return disabledSignals.has(signal);
+}
+
 function yieldToEventLoop(): Promise<void> {
   if (setImmediateFn) {
     return new Promise((resolve) => setImmediateFn(resolve));
