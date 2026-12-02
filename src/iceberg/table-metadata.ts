@@ -55,8 +55,19 @@ export interface IcebergSnapshotMetadata {
   readonly 'current-snapshot-id'?: Long | null;
   readonly snapshots?: readonly {
     'snapshot-id': Long;
+    'sequence-number'?: Long;
     'schema-id'?: number;
     summary?: Readonly<Record<string, string>>;
+  }[];
+  readonly statistics?: readonly {
+    'snapshot-id'?: Long;
+    'blob-metadata'?: readonly {
+      type?: string;
+      fields?: readonly number[];
+      'snapshot-id'?: Long;
+      'sequence-number'?: Long;
+      properties?: Readonly<Record<string, string>>;
+    }[];
   }[];
   readonly refs?: Readonly<
     Record<string, { type: 'branch' | 'tag'; 'snapshot-id': Long }>
@@ -77,7 +88,7 @@ export function currentSchema(
   );
 }
 
-export function exactLong(value: SqlValue): bigint | undefined {
+export function exactLong(value: SqlValue | undefined): bigint | undefined {
   if (
     typeof value !== 'bigint' &&
     !(typeof value === 'number' && Number.isSafeInteger(value))
@@ -110,6 +121,95 @@ function snapshotIdAt(
     }
   }
   return id;
+}
+
+export function snapshotIdForSelection(
+  metadata: IcebergSnapshotMetadata | undefined,
+  selection: IcebergSnapshotSelection = {},
+): bigint | undefined {
+  if (!metadata) {
+    return;
+  }
+  const { snapshotId, ref, asOf } = selection;
+  if (
+    Number(snapshotId !== undefined) +
+      Number(ref !== undefined) +
+      Number(asOf !== undefined) >
+    1
+  ) {
+    return;
+  }
+  let id = metadata['current-snapshot-id'];
+  if (snapshotId !== undefined) {
+    id = snapshotId;
+  } else if (ref !== undefined && ref !== 'main') {
+    id = storedReference(metadata, ref)?.['snapshot-id'];
+  } else if (asOf !== undefined) {
+    id = snapshotIdAt(metadata, asOf instanceof Date ? asOf.getTime() : asOf);
+  }
+  if (id === null || id === undefined || id === -1 || id === -1n) {
+    return;
+  }
+  const selected = exactLong(id);
+  return selected !== undefined && selected >= 0n ? selected : undefined;
+}
+
+function statisticsNdv(value: string | undefined): number | undefined {
+  if (value === undefined || !/^\d+$/.test(value)) {
+    return;
+  }
+  const estimate = Number(value);
+  return Number.isFinite(estimate) ? estimate : undefined;
+}
+
+export function puffinDistinctValues(
+  metadata: IcebergSnapshotMetadata | undefined,
+  fields: readonly IcebergField[],
+  selection: IcebergSnapshotSelection = {},
+): ReadonlyMap<number, number> {
+  const snapshotId = snapshotIdForSelection(metadata, selection);
+  if (snapshotId === undefined || !metadata?.statistics?.length) {
+    return new Map();
+  }
+  const snapshot = metadata.snapshots?.find(
+    (entry) => exactLong(entry['snapshot-id']) === snapshotId,
+  );
+  const sequenceNumber = snapshot?.['sequence-number'] === undefined
+    ? undefined
+    : exactLong(snapshot['sequence-number']);
+  const fieldIds = new Set(
+    fields.flatMap(({ id }) => id === undefined ? [] : [id]),
+  );
+  const estimates = new Map<number, number>();
+  for (const file of metadata.statistics) {
+    if (exactLong(file['snapshot-id']) !== snapshotId) {
+      continue;
+    }
+    for (const blob of file['blob-metadata'] ?? []) {
+      if (
+        blob.type !== 'apache-datasketches-theta-v1' ||
+        blob.fields?.length !== 1
+      ) {
+        continue;
+      }
+      const [fieldId] = blob.fields;
+      if (fieldId === undefined || !fieldIds.has(fieldId)) {
+        continue;
+      }
+      if (
+        exactLong(blob['snapshot-id']) !== snapshotId ||
+        (sequenceNumber !== undefined &&
+          exactLong(blob['sequence-number']) !== sequenceNumber)
+      ) {
+        continue;
+      }
+      const ndv = statisticsNdv(blob.properties?.ndv);
+      if (ndv !== undefined && !estimates.has(fieldId)) {
+        estimates.set(fieldId, ndv);
+      }
+    }
+  }
+  return estimates;
 }
 
 export function snapshotRowEstimate(

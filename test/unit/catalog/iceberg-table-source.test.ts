@@ -6,6 +6,8 @@ import type {
   IcebergScanOptions,
   IcebergSourceOptions,
   IcebergScanTable,
+  ScanRequest,
+  ScanTelemetry,
 } from '../../../src/table-source/source.ts';
 import {
   icebergSource,
@@ -14,6 +16,8 @@ import {
   partitionColumnSource,
 } from '../../../src/iceberg/scan/table-source.ts';
 import { loadPartitionProgram } from '../../helpers/fixture-values.ts';
+import { decimal } from '../../../src/values/values.ts';
+import { timestamp } from '../../../src/values/timestamp.ts';
 
 test('normalizes source options and resolves schema fields', () => {
   const fields: readonly IcebergField[] = [{ name: 'id', type: 'int' }];
@@ -98,4 +102,215 @@ test('collects selective batches using the Iceberg partition runner', async () =
   assert.equal(batch?.vectors[0]?.get(0), 11);
   assert.equal(scanned, false);
   assert.equal(Array.isArray(collectedOptions), true);
+});
+
+test('scans nested values and exposes decimal and nanosecond vectors', async () => {
+  const options: IcebergScanOptions[] = [];
+  const fields: readonly IcebergField[] = [
+    { id: 1, name: 'amount', type: 'decimal(9,2)' },
+    { id: 2, name: 'created', type: 'timestamp_ns' },
+    {
+      id: 3,
+      name: 'payload',
+      type: {
+        type: 'struct',
+        fields: [{ id: 4, name: 'count', type: 'long' }],
+      },
+    },
+  ];
+  const table: IcebergScanTable = {
+    exactColumnPredicates: true,
+    schema: { fields },
+    async *scanColumns(request) {
+      options.push(request);
+      yield {
+        rowCount: 2,
+        columns: {
+          amount: ['1.20', '2.30'],
+          created: [100n, 200n],
+          payload: [{ count: 7 }, { count: 8 }],
+        },
+      };
+    },
+    async *scanMetadata(name) {
+      assert.equal(name, 'snapshots');
+      yield { snapshot_id: 12n };
+    },
+  };
+  const source = icebergSource(table, { estimatedRows: 2 });
+  assert.equal(source.exposesDecimalCoefficients, true);
+  const columns = fields.map(({ name }) => {
+    const column = source.columns.find((candidate) => candidate.name === name);
+    assert(column);
+    return column;
+  });
+  const telemetry: ScanTelemetry = {
+    readObserver() {},
+    dataFileObserver() {},
+    metricsReporter() {},
+  };
+  const [batch] = await Array.fromAsync(source.scan({ columns, telemetry }));
+  assert.equal(batch?.vectors[0]?.decimalCoefficient?.(0), 120n);
+  assert.deepEqual(batch?.vectors[0]?.get(1), decimal('2.30'));
+  assert.deepEqual(batch?.vectors[1]?.get(0), timestamp(100n));
+  assert.deepEqual(batch?.vectors[2]?.get(1), {
+    kind: 'struct', fields: { count: 8n },
+  });
+  assert.deepEqual(options[0]?.columns, ['amount', 'created', 'payload']);
+  assert.equal(options[0]?.decimalRepresentation, 'coefficient');
+  assert.equal(options[0]?.readObserver, telemetry.readObserver);
+
+  const snapshots = source.metadataTable?.('snapshots');
+  assert(snapshots);
+  assert.equal(snapshots.supportsPredicatePushdown, false);
+  const snapshotId = snapshots.columns.find(
+    ({ name }) => name === 'snapshot_id',
+  );
+  assert(snapshotId);
+  const [metadataBatch] = await Array.fromAsync(snapshots.scan({
+    columns: [snapshotId],
+  }));
+  assert.equal(metadataBatch?.vectors[0]?.get(0), 12n);
+  const files = source.metadataTable?.('files');
+  assert(files);
+  assert(files.atSnapshot?.({ snapshotId: 12n }));
+
+  const withoutMetadata = icebergSource({
+    schema: { fields },
+    async *scanColumns() {},
+  });
+  assert.equal(withoutMetadata.metadataTable?.('snapshots'), undefined);
+});
+
+test('declines broad partition collection and prefers exact partition counts', async () => {
+  let collected = 0;
+  let scanned = 0;
+  let localCountOptions: IcebergScanOptions | undefined;
+  let localCountInput: unknown;
+  let fallbackCountOptions:
+    Parameters<NonNullable<IcebergScanTable['countRows']>>[0];
+  const table: IcebergScanTable = {
+    exactColumnPredicates: true,
+    schema: { fields: [{ id: 1, name: 'id', type: 'int' }] },
+    async *scanColumns(options) {
+      scanned++;
+      assert.equal(options.columns[0], 'id');
+      yield { rowCount: 1, columns: { id: [3] } };
+    },
+    async runLocalColumnPartitions<T>(
+      options: IcebergScanOptions,
+      _program: URL,
+      input: unknown,
+    ): Promise<readonly T[] | undefined> {
+      if (input === 'count') {
+        localCountOptions = options;
+        localCountInput = input;
+        return [];
+      }
+      collected++;
+      return [];
+    },
+    async countRows(options) {
+      fallbackCountOptions = options;
+      return 7n;
+    },
+  };
+  const source = icebergSource(table, {
+    estimatedRows: 10,
+    snapshotId: 9n,
+  });
+  const id = source.columns.find(({ name }) => name === 'id');
+  assert(id);
+  const [batch] = await Array.fromAsync(source.scan({
+    columns: [id],
+    where: { op: 'eq', column: ['id'], value: 3 },
+    collectPartitions: true,
+  }));
+  assert.equal(batch?.vectors[0]?.get(0), 3);
+  assert.equal(collected, 0);
+  assert.equal(scanned, 1);
+
+  const count = source.countRows;
+  assert(count);
+  assert.equal(await count({
+    where: {
+      op: 'and', predicates: [
+        { op: 'eq', column: ['id'], value: 1 },
+        { op: 'eq', column: ['id'], value: 2 },
+      ],
+    },
+  }), 0n);
+  assert.equal(localCountInput, 'count');
+  assert.deepEqual(localCountOptions?.columns, []);
+  assert.equal(localCountOptions?.snapshotId, 9n);
+  assert.equal(await count({
+    where: { op: 'eq', column: ['id'], value: 1 },
+  }), 7n);
+  assert.equal(fallbackCountOptions?.snapshotId, 9n);
+  assert(fallbackCountOptions?.where);
+});
+
+test('estimates nested predicate selectivity before collecting partitions', async () => {
+  let localRuns = 0;
+  let scanRuns = 0;
+  const table: IcebergScanTable = {
+    schema: {
+      fields: [{ id: 1, name: 'id', type: 'int', distinctValues: 100 }],
+    },
+    async *scanColumns() {
+      scanRuns++;
+      yield { rowCount: 1, columns: { id: [1] } };
+    },
+    async runLocalColumnPartitions<T>(): Promise<readonly T[] | undefined> {
+      localRuns++;
+      return [];
+    },
+  };
+  const source = icebergSource(table, { estimatedRows: 100 });
+  const id = source.columns.find(({ name }) => name === 'id');
+  assert(id);
+  const scan = async (where: NonNullable<ScanRequest['where']>) => {
+    return Array.fromAsync(source.scan({
+      columns: [id], where, collectPartitions: true,
+    }));
+  };
+
+  await scan({ op: 'eq', column: ['id'], value: 1 });
+  await scan({ op: 'in', column: ['id'], values: [1, 2] });
+  await scan({ op: 'lt', column: ['id'], value: 10 });
+  await scan({ op: 'is-null', column: ['id'] });
+  await scan({ op: 'neq', column: ['id'], value: 1 });
+  await scan({
+    op: 'or', predicates: [
+      { op: 'eq', column: ['id'], value: 1 },
+      { op: 'eq', column: ['id'], value: 2 },
+    ],
+  });
+  await scan({
+    op: 'and', predicates: [
+      { op: 'eq', column: ['id'], value: 1 },
+      { op: 'is-null', column: ['id'] },
+    ],
+  });
+  assert.equal(localRuns, 5);
+  assert.equal(scanRuns, 2);
+
+  const empty = icebergSource({
+    schema: { fields: [{ id: 1, name: 'id', type: 'int', distinctValues: 0 }] },
+    async *scanColumns() {
+      yield { rowCount: 0, columns: { id: [] } };
+    },
+    async runLocalColumnPartitions<T>(): Promise<readonly T[] | undefined> {
+      localRuns++;
+      return [];
+    },
+  }, { estimatedRows: 100 });
+  const emptyId = empty.columns.find(({ name }) => name === 'id');
+  assert(emptyId);
+  await Array.fromAsync(empty.scan({
+    columns: [emptyId],
+    where: { op: 'eq', column: ['id'], value: 1 },
+    collectPartitions: true,
+  }));
+  assert.equal(localRuns, 6);
 });

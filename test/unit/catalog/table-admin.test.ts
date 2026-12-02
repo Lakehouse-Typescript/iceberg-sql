@@ -40,6 +40,14 @@ function expression(sql: string): Expr {
   return selected;
 }
 
+function stringifyBigints(value: unknown): string {
+  return JSON.stringify(
+    value,
+    (_key: string, item: unknown) =>
+      typeof item === 'bigint' ? String(item) : item,
+  ) ?? '';
+}
+
 function alterAction(sql: string): TableAction {
   const statement = parseSql(`ALTER TABLE items ${sql}`);
   assert.equal(statement.type, 'alter-table');
@@ -214,6 +222,33 @@ test('binds CHECK, UNIQUE, and PRIMARY KEY constraints to Iceberg field IDs', ()
     type: 'primary-key',
     'field-ids': [1],
   });
+
+  const comparisons: readonly (readonly [string, string])[] = [
+    ['id = 1', 'eq'],
+    ['id != 1', 'not-eq'],
+    ['id < 1', 'lt'],
+    ['id <= 1', 'lt-eq'],
+    ['id >= 1', 'gt-eq'],
+  ];
+  for (const [sql, operation] of comparisons) {
+    const result = icebergTableConstraint({
+      type: 'check',
+      name: 'comparison',
+      enforced: true,
+      expression: expression(sql),
+    }, fields);
+    assert(result.type === 'check');
+    const encoded = stringifyBigints(result.expression);
+    assert(encoded.includes(`"type":"${operation}"`));
+  }
+  const nullCheck = icebergTableConstraint({
+    type: 'check',
+    name: 'missing_id',
+    enforced: true,
+    expression: expression('id IS NULL'),
+  }, fields);
+  assert(nullCheck.type === 'check');
+  assert.match(stringifyBigints(nullCheck.expression), /"type":"is-null"/);
 });
 
 test('rejects CHECK and key constraints Iceberg cannot store exactly', () => {
@@ -282,6 +317,18 @@ test('stores literal and current-timestamp Iceberg defaults by format version', 
   assert.deepEqual(icebergDefaultValue(
     'long', expression('CURRENT_TIMESTAMP()'), false, 4,
   ), icebergDefaultValue('long', expression('CURRENT_TIMESTAMP'), false, 4));
+  assert.deepEqual(icebergDefaultValue(
+    'long', expression('-42'), false, 3,
+  ), { initial: -42n, write: -42n });
+  assert.deepEqual(icebergDefaultValue(
+    'long', expression('+42'), false, 3,
+  ), { initial: 42n, write: 42n });
+  assert.deepEqual(icebergDefaultValue(
+    'long', expression('CAST(42 AS BIGINT)'), false, 3,
+  ), { initial: 42n, write: 42n });
+  assert.deepEqual(icebergDefaultValue(
+    'int', expression('1 + 2'), false, 3,
+  ), { initial: 3, write: 3 });
   assert.throws(
     () => icebergDefaultValue('int', expression('1'), false, 2),
     { sqlCode: 'UNSUPPORTED_FEATURE' },
@@ -293,7 +340,23 @@ test('stores literal and current-timestamp Iceberg defaults by format version', 
     { sqlCode: 'UNSUPPORTED_FEATURE' },
   );
   assert.throws(
+    () => icebergDefaultValue(
+      'long', expression('CURRENT_TIMESTAMP(1)'), false, 4,
+    ),
+    { sqlCode: 'UNSUPPORTED_FEATURE' },
+  );
+  assert.throws(
     () => icebergDefaultValue('int', expression('id'), false, 4),
+    { sqlCode: 'UNSUPPORTED_FEATURE' },
+  );
+  assert.throws(
+    () => icebergDefaultValue('int', expression('1 = 1'), false, 4),
+    { sqlCode: 'UNSUPPORTED_FEATURE' },
+  );
+  assert.throws(
+    () => icebergDefaultValue(
+      'long', expression('t.current_timestamp'), false, 4,
+    ),
     { sqlCode: 'UNSUPPORTED_FEATURE' },
   );
 });
@@ -323,7 +386,7 @@ test('normalizes v4 schema edits and applies column defaults', async () => {
           setIdentifierFields(names) {
             edits.push(['identifiers', names]);
           },
-          updateColumnDefault(name, value) {
+          updateColumnDefault(name: string, value: unknown) {
             edits.push(['default', name, value]);
           },
         });
@@ -374,6 +437,133 @@ test('normalizes v4 schema edits and applies column defaults', async () => {
   assert.throws(() => runV4TableAction(table, {
     type: 'update-column-default', column: 'missing', value: expression('1'),
   }), { sqlCode: 'COLUMN_NOT_FOUND' });
+});
+
+test('covers schema metadata fallbacks and optional v4 edit methods', async () => {
+  const edits: unknown[] = [];
+  const schemaLess: IcebergTableAdmin<string> &
+    Pick<IcebergScanTable, 'metadata' | 'schema'> = {
+      metadata: { 'format-version': 4 },
+      async updateSchema(edit) {
+        edit({
+          addColumn() {},
+          renameColumn(name, next) {
+            edits.push(['rename', name, next]);
+          },
+          deleteColumn(name) {
+            edits.push(['drop', name]);
+          },
+        });
+        return 'updated';
+      },
+    };
+  const unchanged = runV4TableAction(
+    schemaLess,
+    alterAction('RENAME COLUMN missing TO next'),
+  );
+  assert.equal(await unchanged.result, 'updated');
+  const expectedEdits: unknown = [['rename', 'missing', 'next']];
+  assert.deepEqual(edits, expectedEdits);
+
+  const fromSchemas: IcebergTableAdmin<string> &
+    Pick<IcebergScanTable, 'metadata' | 'schema'> = {
+      metadata: {
+        'format-version': 4,
+        'current-schema-id': 2,
+        schemas: [
+          {
+            'schema-id': 1,
+            fields: [{ id: 1, name: 'old', type: 'long' }],
+          },
+          {
+            'schema-id': 2,
+            fields: [{ id: 2, name: 'canonical', type: 'long' }],
+          },
+        ],
+      } satisfies IcebergSnapshotMetadata,
+      async updateSchema(edit) {
+        edit({
+          addColumn() {},
+          renameColumn(name, next) {
+            edits.push(['rename', name, next]);
+          },
+          deleteColumn(name) {
+            edits.push(['drop', name]);
+          },
+          updateColumnDefault(name: string, value: unknown) {
+            edits.push(['default', name, value]);
+          },
+        });
+        return 'updated';
+      },
+    };
+  const renamed = runV4TableAction(
+    fromSchemas,
+    alterAction('RENAME COLUMN CANONICAL TO next'),
+  );
+  assert.equal(await renamed.result, 'updated');
+  const missingDrop = runV4TableAction(
+    fromSchemas,
+    alterAction('DROP COLUMN missing'),
+  );
+  assert.equal(await missingDrop.result, 'updated');
+  const nullDefault = runV4TableAction(fromSchemas, {
+    type: 'update-column-default', column: 'canonical', value: null,
+  });
+  assert.equal(await nullDefault.result, 'updated');
+  assert.deepEqual(edits.slice(1), [
+    ['rename', 'canonical', 'next'],
+    ['drop', 'missing'],
+    ['default', 'canonical', null],
+  ]);
+
+  const ambiguous: IcebergTableAdmin<string> &
+    Pick<IcebergScanTable, 'metadata' | 'schema'> = {
+      schema: {
+        fields: [
+          { id: 1, name: 'duplicate', type: 'long' },
+          { id: 2, name: 'DUPLICATE', type: 'long' },
+        ],
+      },
+      async updateSchema() {
+        return 'updated';
+      },
+    };
+  assert.throws(() => runV4TableAction(
+    ambiguous,
+    alterAction('DROP COLUMN duplicate'),
+  ), { sqlCode: 'AMBIGUOUS_COLUMN' });
+  assert.throws(() => runV4TableAction({
+    schema: { fields: [{ id: 1, name: 'canonical', type: 'string' }] },
+    metadata: { 'format-version': 2 },
+  }, {
+    type: 'update-column-default',
+    column: 'canonical',
+    value: expression("'x'"),
+  }), { sqlCode: 'UNSUPPORTED_FEATURE' });
+
+  const noDefaultEditor: IcebergTableAdmin<string> &
+    Pick<IcebergScanTable, 'metadata' | 'schema'> = {
+      metadata: { 'format-version': 4 },
+      async updateSchema(edit) {
+        edit({ addColumn() {}, renameColumn() {}, deleteColumn() {} });
+        return 'updated';
+      },
+    };
+  const dynamicDefault = runV4TableAction(
+    noDefaultEditor,
+    alterAction(
+      'ADD COLUMN created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP',
+    ),
+  );
+  const dynamicDefaultResult = dynamicDefault.result;
+  assert(dynamicDefaultResult);
+  await assert.rejects(dynamicDefaultResult, {
+    sqlCode: 'UNSUPPORTED_FEATURE',
+  });
+  assert.equal(runV4TableAction({}, {
+    type: 'upgrade', formatVersion: 4,
+  }).handled, true);
 });
 
 test('applies v4 constraint changes and reports unsupported schema capabilities', async () => {

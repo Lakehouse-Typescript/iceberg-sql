@@ -45,9 +45,30 @@ test('projects Iceberg scalar columns, including unknown and spatial types', () 
     'binary',
   );
   assert.equal(
+    icebergColumn({ name: 'shape', type: 'geometry' }).type,
+    'binary',
+  );
+  assert.equal(
+    icebergColumn({ name: 'fixed', type: 'fixed[4]' }).type,
+    'binary',
+  );
+  assert.equal(
     icebergColumn({ name: 'future', type: 'unknown' }).type,
     'unknown',
   );
+  assert.equal(icebergColumn({
+    name: 'items', type: { type: 'list', element: 'string' },
+  }).type, 'list');
+  assert.equal(icebergColumn({
+    name: 'lookup', type: { type: 'map', key: 'string', value: 'long' },
+  }).type, 'map');
+  assert.equal(icebergColumn({
+    name: 'defaulted', type: 'int', 'write-default': 0,
+  }).hasWriteDefault, true);
+  assert.equal(icebergColumn({ name: 'optional', type: 'int' }).nullable, true);
+  assert.equal(icebergColumn({
+    name: 'required', type: 'int', required: true,
+  }).nullable, false);
   assert.equal(icebergNestedType('string'), undefined);
   assert.throws(() => icebergColumn({ name: 'broken', type: 'struct' }), {
     sqlCode: 'INVALID_RESPONSE',
@@ -104,8 +125,11 @@ test('converts nested Iceberg structs, lists, and maps with nulls', () => {
 });
 
 test('converts Iceberg extended values and preserves source FILE metadata', () => {
+  assert.equal(convertIcebergValue('n', 'unknown', 7, false), null);
+  assert.equal(convertIcebergValue('n', 'integer', null, false), null);
   assert.deepEqual(convertIcebergValue('d', 'date', 3, false), date(3));
   assert.deepEqual(convertIcebergValue('t', 'time', 12n, false), time(12n));
+  assert.deepEqual(convertIcebergValue('t', 'time', 12, false), time(12n));
   assert.deepEqual(
     convertIcebergValue('b', 'binary', Uint8Array.of(1, 2), false),
     binary(Uint8Array.of(1, 2)),
@@ -126,6 +150,17 @@ test('converts Iceberg extended values and preserves source FILE metadata', () =
     convertIcebergValue('tsz', 'timestamptz', 2n, false),
     timestamp(2_000n, true),
   );
+  assert.deepEqual(
+    convertIcebergValue('ts', 'timestamp', -2, false),
+    timestamp(-2_000n, false),
+  );
+  assert.equal(convertIcebergValue('id', 'bigint', 42, false), 42n);
+  assert.equal(convertIcebergValue('flag', 'boolean', true, false), true);
+  assert.equal(
+    convertIcebergValue('label', 'string', 'iceberg', false),
+    'iceberg',
+  );
+  assert.equal(convertIcebergValue('ratio', 'double', 1.5, false), 1.5);
 
   const original = {
     uri: 's3://bucket/file',
@@ -158,7 +193,45 @@ test('converts Iceberg extended values and preserves source FILE metadata', () =
     checksum: null,
     inline: Uint8Array.of(66),
   });
+  const nullableFile = convertIcebergField('attachment', 'file', {
+    uri: 's3://bucket/empty',
+    offset: null,
+    size: 1,
+    content_type: null,
+    checksum: null,
+    inline: null,
+  });
+  assert(
+    nullableFile && typeof nullableFile === 'object' &&
+      nullableFile.kind === 'file',
+  );
+  assert.deepEqual(writeIcebergFile(nullableFile), {
+    uri: 's3://bucket/empty',
+    offset: null,
+    size: 1n,
+    content_type: null,
+    checksum: null,
+    inline: null,
+  });
+  assert.equal(convertIcebergField('attachment', 'file', null), null);
+  for (const invalid of [
+    'not an object',
+    { uri: 3 },
+    { offset: '3' },
+    { size: Number.MAX_SAFE_INTEGER + 1 },
+    { inline: [1, 2] },
+  ]) {
+    assert.throws(() => convertIcebergField('attachment', 'file', invalid), {
+      sqlCode: 'INVALID_RESPONSE',
+    });
+  }
+  assert.throws(() => convertIcebergValue('v', 'variant', {
+    metadata: new Uint8Array(), value: 'not bytes',
+  }, false), { sqlCode: 'INVALID_RESPONSE' });
   assert.throws(() => convertIcebergValue('n', 'integer', '1', false), {
+    sqlCode: 'INVALID_RESPONSE',
+  });
+  assert.throws(() => convertIcebergValue('d', 'date', '2024-01-01', false), {
     sqlCode: 'INVALID_RESPONSE',
   });
 });
@@ -172,9 +245,31 @@ test('reads decimal coefficients through a cached vector', () => {
   assert.equal(vector.decimalCoefficient?.(0), 120n);
   assert.equal(vector.decimalCoefficient?.(2), null);
   assert.equal(vector.decimalCoefficient?.(3), 300n);
+  assert.deepEqual(vector.get(3), decimal('3.00'));
+  assert.deepEqual(
+    icebergDecimalVector('amount', ['1.2'], 3).decimalCoefficient?.(0),
+    1_200n,
+  );
   assert.throws(
     () => icebergDecimalVector('amount', ['bad']).get(0), /Invalid decimal/,
   );
+
+  const cacheDisable = icebergDecimalVector(
+    'amount', [
+      ...Array.from({ length: 128 }, (_, index) => `${index}.0`),
+      '128.0',
+    ],
+  );
+  for (let index = 0; index < 129; index++) {cacheDisable.get(index);}
+  const cacheRetain = icebergDecimalVector(
+    'amount', [
+      ...Array.from({ length: 128 }, (_, index) => `${index}.0`),
+      '128.0',
+    ],
+  );
+  for (let index = 0; index < 128; index++) {cacheRetain.get(index);}
+  for (let hit = 0; hit < 128; hit++) {cacheRetain.get(0);}
+  assert.deepEqual(cacheRetain.get(128), decimal('128.0'));
 });
 
 test('collects transferable Iceberg partitions and can count rows without packing', async () => {

@@ -1,6 +1,10 @@
 import { metadataScanTable } from './metadata-table-source.ts';
 import type { IcebergMetadataTable } from './metadata-table-source.ts';
-import { fieldsAtSnapshot, snapshotRowEstimate } from '../table-metadata.ts';
+import {
+  fieldsAtSnapshot,
+  puffinDistinctValues,
+  snapshotRowEstimate,
+} from '../table-metadata.ts';
 import {
   requireIcebergPredicate,
 } from '../../table-source/scan-predicate.ts';
@@ -113,10 +117,16 @@ function estimatedFraction(
   const ndv = column === undefined ? undefined : distinct.get(column);
   switch (predicate.op) {
     case 'eq':
-      return ndv
-        ? 1 / ndv
-        : scanEstimate.unknownEqualitySelectivity;
+      if (ndv === 0) {
+        return 0;
+      }
+      return ndv === undefined
+        ? scanEstimate.unknownEqualitySelectivity
+        : 1 / ndv;
     case 'in':
+      if (ndv === 0) {
+        return 0;
+      }
       return Math.min(
         scanEstimate.maxSelectivity,
         predicate.values.length /
@@ -368,10 +378,22 @@ export function icebergSource(
   const fields = [...tableFields, ...metadataFields];
   const estimatedRows =
     explicitEstimate ?? snapshotRowEstimate(table.metadata, snapshot);
-  const columns = fields.map((field) => ({
-    ...icebergColumn(field),
-    ...(metadataFieldNames.has(field.name) && { hidden: true }),
-  }));
+  const puffinDistinct = puffinDistinctValues(
+    table.metadata,
+    tableFields,
+    snapshot,
+  );
+  const columns = fields.map((field) => {
+    const column = icebergColumn(field);
+    const distinctValues = field.id === undefined
+      ? undefined
+      : puffinDistinct.get(field.id);
+    return {
+      ...column,
+      ...(distinctValues !== undefined && { distinctValues }),
+      ...(metadataFieldNames.has(field.name) && { hidden: true }),
+    };
+  });
   const decimalCount = columns.filter(
     ({ type }) => type === 'decimal',
   ).length;
@@ -383,8 +405,8 @@ export function icebergSource(
     estimatedRows,
     fieldTypes: new Map(fields.map(({ name, type }) => [name, type])),
     distinct: new Map(
-      fields.flatMap(({ name, distinctValues }): [string, number][] =>
-        distinctValues ? [[name, distinctValues]] : [],
+      columns.flatMap(({ name, distinctValues }): [string, number][] =>
+        distinctValues !== undefined ? [[name, distinctValues]] : [],
       ),
     ),
     decimalScales,
