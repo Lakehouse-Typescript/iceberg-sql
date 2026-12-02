@@ -121,6 +121,17 @@ export function estimatedDistinct(column: ScopeColumn): number {
 
 type KeyReader = (row: number) => SqlValue;
 type BindKey = (vectors: readonly ColumnVector[]) => KeyReader;
+type BoundAddRow<Group extends object> = (group: Group, row: number) => void;
+type BindAddRows<Group extends object> = (
+  vectors: readonly ColumnVector[],
+) => BoundAddRow<Group>;
+type BoundAddBatch<Group extends object> = (
+  group: Group,
+  rowCount: number,
+) => void;
+type BindAddBatches<Group extends object> = (
+  vectors: readonly ColumnVector[],
+) => BoundAddBatch<Group>;
 
 function keyReader(
   index: number,
@@ -151,12 +162,32 @@ function groupKeyReader(
   };
 }
 
+function groupIndex<Group extends object>(
+  leadingKey: KeyReader | undefined,
+  row: number,
+  byKey: Map<SqlValue, Group>,
+  pairs: Map<SqlValue, Map<SqlValue, Group>>,
+): Map<SqlValue, Group> {
+  if (!leadingKey) {
+    return byKey;
+  }
+  const key = leadingKey(row);
+  let pair = pairs.get(key);
+  if (!pair) {
+    pair = new Map();
+    pairs.set(key, pair);
+  }
+  return pair;
+}
+
 export function groupColumnBatches<Group extends object>(
   indices: readonly number[],
   columns: readonly ScopeColumn[],
   create: (example: SqlRow) => Group,
   add: (group: Group, vectors: readonly ColumnVector[], row: number) => void,
   addBatchRows?: (group: Group, rows: number) => void,
+  bindBatch?: BindAddRows<Group>,
+  bindUngroupedBatch?: BindAddBatches<Group>,
 ) {
   const [first, second] = indices;
   let leadingIndex: number | undefined;
@@ -195,19 +226,6 @@ export function groupColumnBatches<Group extends object>(
       groups.push(ungrouped);
     }
     let processed = 0;
-    const indexFor = (leadingKey: KeyReader | undefined, row: number) => {
-      if (!leadingKey) {
-        return byKey;
-      }
-      const key = leadingKey(row);
-      const existing = pairs.get(key);
-      if (existing) {
-        return existing;
-      }
-      const pair = new Map<SqlValue, Group>();
-      pairs.set(key, pair);
-      return pair;
-    };
     for await (const { rowCount, vectors } of input) {
       if (rowCount === 0) {
         continue;
@@ -217,18 +235,21 @@ export function groupColumnBatches<Group extends object>(
       }
       const readKey = groupKey(vectors);
       const readLeadingKey = leadingKey?.(vectors);
-      for (let row = 0; row < rowCount; row++) {
-        if (signal && ++processed % cooperativeYieldInterval === 0 &&
-          cooperativeYieldsEnabled(signal)) {
-          await cooperativeYield(signal);
-        } else {
-          signal?.throwIfAborted();
-        }
+      const addBatch = !signal && ungrouped
+        ? bindUngroupedBatch?.(vectors)
+        : undefined;
+      if (ungrouped && addBatch) {
+        addBatch(ungrouped, rowCount);
+        continue;
+      }
+      const addRow = bindBatch?.(vectors) ??
+        ((group: Group, row: number) => add(group, vectors, row));
+      const addToGroup = (row: number): boolean => {
         if (ungrouped) {
-          add(ungrouped, vectors, row);
-          continue;
+          addRow(ungrouped, row);
+          return true;
         }
-        const index = indexFor(readLeadingKey, row);
+        const index = groupIndex(readLeadingKey, row, byKey, pairs);
         const key = readKey(row);
         let group = index.get(key);
         if (!group) {
@@ -236,10 +257,30 @@ export function groupColumnBatches<Group extends object>(
           index.set(key, group);
           groups.push(group);
           if (groups.length > maximumGroups) {
+            return false;
+          }
+        }
+        addRow(group, row);
+        return true;
+      };
+      if (!signal) {
+        for (let row = 0; row < rowCount; row++) {
+          if (!addToGroup(row)) {
             return;
           }
         }
-        add(group, vectors, row);
+        continue;
+      }
+      for (let row = 0; row < rowCount; row++) {
+        if (++processed % cooperativeYieldInterval === 0 &&
+          cooperativeYieldsEnabled(signal)) {
+          await cooperativeYield(signal);
+        } else {
+          signal.throwIfAborted();
+        }
+        if (!addToGroup(row)) {
+          return;
+        }
       }
     }
     return groups;

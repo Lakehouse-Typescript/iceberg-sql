@@ -26,6 +26,7 @@ import { requireValue } from '../../shared/require-value.ts';
 export interface Coefficient {
   readonly scale: number;
   readonly literal?: ExactCoefficient;
+  bind?(vectors: readonly ColumnVector[]): BoundCoefficientReader;
   read(
     vectors: readonly ColumnVector[],
     index: number,
@@ -33,6 +34,19 @@ export interface Coefficient {
 }
 
 export type ExactCoefficient = number | bigint;
+export type BoundCoefficientReader = (index: number) => ExactCoefficient | null;
+
+const referenceCoefficients = new WeakMap<
+  ExpressionContext,
+  Map<number, Coefficient>
+>();
+
+interface BoundReference {
+  readonly read: BoundCoefficientReader;
+  bindings: number;
+  row: number;
+  value: ExactCoefficient | null;
+}
 
 export interface RowCoefficient {
   readonly scale: number;
@@ -219,49 +233,120 @@ function rowBinaryCoefficient(
   };
 }
 
-export function coefficient(
-  expr: Expr,
+function literalCoefficient(
+  expr:
+    | Extract<Expr, { type: 'integer' }>
+    | Extract<Expr, { type: 'numeric' | 'string' }>,
+): Coefficient {
+  const value = decimal(expr.value);
+  const literal = compact(value.coefficient);
+  return {
+    scale: value.scale,
+    literal,
+    bind: () => () => literal,
+    read: () => literal,
+  };
+}
+
+function referenceCoefficient(
+  expr: Extract<Expr, { type: 'ref' }>,
   context: ExpressionContext,
 ): Coefficient | undefined {
-  if (context.computed?.has(expr) || context.subqueries?.has(expr)) {
+  const { column, index, path } = columnAccess(context.columns, expr);
+  const match = /^decimal\(\s*(\d+)\s*,\s*(\d+)\s*\)$/.exec(
+    column.icebergType ?? '',
+  );
+  if (path.length || !match) {
     return;
   }
-  if (expr.type === 'numeric' || expr.type === 'integer') {
-    const value = decimal(expr.value);
-    const literal = compact(value.coefficient);
-    return { scale: value.scale, literal, read: () => literal };
+  let references = referenceCoefficients.get(context);
+  const cached = references?.get(index);
+  if (cached) {
+    return cached;
   }
-  if (expr.type === 'ref') {
-    const { column, index, path } = columnAccess(context.columns, expr);
-    const match = /^decimal\(\s*(\d+)\s*,\s*(\d+)\s*\)$/.exec(
-      column.icebergType ?? '',
-    );
-    if (path.length || !match) {
-      return;
+  if (!references) {
+    references = new Map();
+    referenceCoefficients.set(context, references);
+  }
+  const scale = Number(match[2]);
+  const reference = makeReferenceCoefficient(
+    index,
+    scale,
+    Number(match[1]) <= maximumCompactDecimalPrecision,
+  );
+  references.set(index, reference);
+  return reference;
+}
+
+function makeReferenceCoefficient(
+  index: number,
+  scale: number,
+  compactValues: boolean,
+): Coefficient {
+  const read = (vectors: readonly ColumnVector[], row: number) => {
+    const vector = requireValue(vectors[index], 'Missing decimal vector');
+    if (!vector.decimalCoefficient) {
+      throw new SqlError(
+        'INTERNAL_ERROR', 'Missing decimal coefficient reader',
+      );
     }
-    const read = (vectors: readonly ColumnVector[], row: number) => {
+    return vector.decimalCoefficient(row);
+  };
+  const boundReferences = new WeakMap<
+    readonly ColumnVector[],
+    BoundReference
+  >();
+  return {
+    scale,
+    read(vectors, row) {
+      const value = read(vectors, row);
+      return !compactValues || value === null ? value : compact(value);
+    },
+    bind(vectors) {
       const vector = requireValue(vectors[index], 'Missing decimal vector');
-      if (!vector.decimalCoefficient) {
+      const readCoefficient = vector.decimalCoefficient;
+      if (!readCoefficient) {
         throw new SqlError(
-          'INTERNAL_ERROR',
-          'Missing decimal coefficient reader',
+          'INTERNAL_ERROR', 'Missing decimal coefficient reader',
         );
       }
-      return vector.decimalCoefficient(row);
-    };
-    if (Number(match[1]) > maximumCompactDecimalPrecision) {
-      return { scale: Number(match[2]), read };
-    }
-    return {
-      scale: Number(match[2]),
-      read(vectors, row) {
-        const value = read(vectors, row);
-        return value === null ? null : compact(value);
-      },
-    };
-  }
+      const existing = compactValues ? boundReferences.get(vectors) : undefined;
+      if (existing) {
+        existing.bindings++;
+        return existing.read;
+      }
+      const readBoundCoefficient = readCoefficient.bind(vector);
+      if (!compactValues) {
+        return readBoundCoefficient;
+      }
+      const bound: BoundReference = {
+        bindings: 1,
+        row: -1,
+        value: null,
+        read: (row) => {
+          if (bound.bindings > 1 && row === bound.row) {
+            return bound.value;
+          }
+          const value = readBoundCoefficient(row);
+          const result = value === null ? null : compact(value);
+          if (bound.bindings > 1) {
+            bound.row = row;
+            bound.value = result;
+          }
+          return result;
+        },
+      };
+      boundReferences.set(vectors, bound);
+      return bound.read;
+    },
+  };
+}
+
+function binaryCoefficient(
+  expr: Extract<Expr, { type: 'binary' }>,
+  context: ExpressionContext,
+): Coefficient | undefined {
   if (
-    expr.type !== 'binary' ||
     (expr.op !== '+' && expr.op !== '-' && expr.op !== '*') ||
     expressionType(expr, context) !== 'decimal'
   ) {
@@ -289,11 +374,43 @@ export function coefficient(
   const combine = exactArithmetic(expr.op);
   return {
     scale,
+    bind(vectors) {
+      const readLeft = scaledBoundReader(
+        left,
+        expr.op === '*' ? left.scale : scale,
+        vectors,
+      );
+      const readRight = scaledBoundReader(
+        right,
+        expr.op === '*' ? right.scale : scale,
+        vectors,
+      );
+      return (index) => {
+        const a = readLeft(index), b = readRight(index);
+        return a === null || b === null ? null : combine(a, b);
+      };
+    },
     read(vectors, index) {
       const a = leftRead(vectors, index), b = rightRead(vectors, index);
       return a === null || b === null ? null : combine(a, b);
     },
   };
+}
+
+export function coefficient(
+  expr: Expr,
+  context: ExpressionContext,
+): Coefficient | undefined {
+  if (context.computed?.has(expr) || context.subqueries?.has(expr)) {
+    return;
+  }
+  if (expr.type === 'numeric' || expr.type === 'integer') {
+    return literalCoefficient(expr);
+  }
+  if (expr.type === 'ref') {
+    return referenceCoefficient(expr, context);
+  }
+  return expr.type === 'binary' ? binaryCoefficient(expr, context) : undefined;
 }
 
 export function compileDecimalColumn(
@@ -328,6 +445,28 @@ function scaledReader(
   }
   return (vectors, index) => {
     const next = value.read(vectors, index);
+    return next === null ? null : multiply(next, factor);
+  };
+}
+
+function scaledBoundReader(
+  value: Coefficient,
+  scale: number,
+  vectors: readonly ColumnVector[],
+): BoundCoefficientReader {
+  const read = value.bind?.(vectors) ??
+    ((index: number) => value.read(vectors, index));
+  if (value.scale === scale) {
+    return read;
+  }
+  const factor = compact(power10(scale - value.scale));
+  const multiply = exactArithmetic('*');
+  if (value.literal !== undefined) {
+    const scaled = multiply(value.literal, factor);
+    return () => scaled;
+  }
+  return (index) => {
+    const next = read(index);
     return next === null ? null : multiply(next, factor);
   };
 }

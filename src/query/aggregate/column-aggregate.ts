@@ -5,23 +5,17 @@ import { maximumDecimalPrecision } from '../../values/constants.ts';
 import type {
   ExpressionContext, ScopeColumn,
 } from '../../expression/expression.ts';
-import type { ColumnBatch, ColumnVector } from '../../table-source/source.ts';
+import type { ColumnBatch } from '../../table-source/source.ts';
 import type { Expr, ExprCall } from '../../parser/ast.ts';
 import {
   decimal,
-  decimalAtScale,
   power10,
   rowKey,
 } from '../../values/values.ts';
 import { finishDecimalAggregate } from '../../values/values-arithmetic.ts';
 import type { SqlRow, SqlValue } from '../../values/values.ts';
 import { decimalAggregateType } from '../../values/decimal-type.ts';
-import type { DecimalType } from '../../values/decimal-type.ts';
-import {
-  coefficient,
-  exactArithmetic,
-} from './column-aggregate-coefficient.ts';
-import type { Coefficient } from './column-aggregate-coefficient.ts';
+import { coefficient } from './column-aggregate-coefficient.ts';
 import {
   estimatedDistinct,
   groupingColumnSlots,
@@ -38,6 +32,12 @@ import {
   maxCompactGroupKeyColumns,
   maxParallelAggregationEstimate,
 } from './aggregate-policy.ts';
+import {
+  groupCount,
+  groupOperations,
+  smallAmount,
+} from './column-aggregate-operations.ts';
+import type { ColumnAggregateTotal } from './column-aggregate-operations.ts';
 
 export { compileDecimalColumn } from './column-aggregate-coefficient.ts';
 export { groupingColumnSlots, groupColumnBatches } from './column-groups.ts';
@@ -46,13 +46,6 @@ export type {
   GroupedRowCounts,
   OrderedColumnGroups,
 } from './column-aggregate-partitions.ts';
-
-interface Total extends Coefficient {
-  count: boolean;
-  sumType?: DecimalType;
-  sumLimit?: bigint;
-  sumNumberLimit?: number;
-}
 
 export interface ColumnAggregateInput {
   readonly keys: readonly Expr[];
@@ -66,7 +59,7 @@ function prepareTotals(
   context: ExpressionContext,
 ) {
   const totalByKey = new Map<string, number>();
-  const totals: Total[] = [];
+  const totals: ColumnAggregateTotal[] = [];
   const output: ((group: ColumnGroup) => SqlValue)[] = [];
   let countRows = false;
   for (const call of calls) {
@@ -120,6 +113,8 @@ function prepareTotals(
       );
       total.sumLimit = power10(total.sumType.precision);
       total.sumNumberLimit = Number(total.sumLimit);
+      total.fastNumberSum =
+        total.sumNumberLimit > Number.MAX_SAFE_INTEGER;
     }
     if (mean) {
       total.count = true;
@@ -141,166 +136,6 @@ function prepareTotals(
   return { totals, output, countRows };
 }
 
-const addExact = exactArithmetic('+');
-
-function smallAmount(group: ColumnGroup, index: number): number {
-  return requireValue(group.small[index], 'Missing small decimal total');
-}
-
-function groupCount(group: ColumnGroup, index: number): bigint {
-  return requireValue(group.counts[index], 'Missing column aggregate count');
-}
-
-function addAmount(
-  group: ColumnGroup,
-  index: number,
-  value: number | bigint,
-  total: Total,
-) {
-  if (total.sumType) {
-    const previous = smallAmount(group, index);
-    const bigPart = group.totals[index] ?? 0n;
-    if (typeof value === 'bigint' || bigPart !== 0n) {
-      const coefficient = bigPart + BigInt(previous) + BigInt(value);
-      const limit = requireValue(total.sumLimit, 'Missing decimal sum limit');
-      if (coefficient >= limit || coefficient <= -limit) {
-        decimalAtScale(
-          decimal(coefficient, total.scale),
-          total.sumType.precision,
-          total.sumType.scale,
-        );
-      }
-    } else if (typeof value === 'number') {
-      const next = previous + value;
-      if (!Number.isSafeInteger(next)) {
-        const coefficient = BigInt(previous) + BigInt(value);
-        const limit = requireValue(total.sumLimit, 'Missing decimal sum limit');
-        if (coefficient >= limit || coefficient <= -limit) {
-          decimalAtScale(
-            decimal(coefficient, total.scale),
-            total.sumType.precision,
-            total.sumType.scale,
-          );
-        }
-      } else {
-        const numberLimit = requireValue(
-          total.sumNumberLimit,
-          'Missing decimal sum limit',
-        );
-        if (
-          numberLimit <= Number.MAX_SAFE_INTEGER &&
-          (next >= numberLimit || next <= -numberLimit)
-        ) {
-          decimalAtScale(
-            decimal(BigInt(next), total.scale),
-            total.sumType.precision,
-            total.sumType.scale,
-          );
-        }
-      }
-    }
-  }
-  if (typeof value === 'bigint') {
-    group.totals[index] = (group.totals[index] ?? 0n) + value;
-    return;
-  }
-  const previous = smallAmount(group, index);
-  const next = previous + value;
-  if (Number.isSafeInteger(next)) {
-    group.small[index] = next;
-    group.totals[index] ??= 0n;
-  } else {
-    group.totals[index] = (group.totals[index] ?? 0n) + BigInt(previous);
-    group.small[index] = value;
-  }
-}
-
-function groupOperations(
-  { totals, output, countRows }: NonNullable<ReturnType<typeof prepareTotals>>,
-  grouped: boolean,
-) {
-  const emptyTotals: (bigint | null)[] = [];
-  const emptyCounts: bigint[] = [];
-  const emptySmall = new Float64Array(0);
-  const width = totals.length;
-  const create = (example: SqlRow): ColumnGroup => ({
-    example,
-    totals: width ? new Array<bigint | null>(width).fill(null) : emptyTotals,
-    small: width ? new Float64Array(width) : emptySmall,
-    counts: width ? new Array<bigint>(width).fill(0n) : emptyCounts,
-    rows: 0,
-  });
-  const finishGroup = (group: ColumnGroup): SqlRow => [
-    ...group.example,
-    ...output.map((read) => read(group)),
-  ];
-  const countPerRow = grouped && countRows;
-  const addBatchRows = !grouped && countRows
-    ? (group: ColumnGroup, rows: number) => {
-        group.rows = addExact(group.rows, rows);
-      }
-    : undefined;
-  const addTotals = (
-    group: ColumnGroup,
-    vectors: readonly ColumnVector[],
-    row: number,
-  ) => {
-    if (countPerRow) {
-      group.rows = addExact(group.rows, 1);
-    }
-    for (let index = 0; index < width; index++) {
-      const total = requireValue(totals[index], 'Missing column total');
-      const value = total.read(vectors, row);
-      if (value === null) {
-        continue;
-      }
-      addAmount(group, index, value, total);
-      if (total.count) {
-        group.counts[index] = groupCount(group, index) + 1n;
-      }
-    }
-  };
-  const add = width === 0
-    ? (group: ColumnGroup) => {
-        const rows = group.rows;
-        group.rows = typeof rows === 'number' && rows < Number.MAX_SAFE_INTEGER
-          ? rows + 1
-          : BigInt(rows) + 1n;
-      }
-    : addTotals;
-  const mergeGroup = (target: ColumnGroup, group: ColumnGroup) => {
-    target.rows = addExact(target.rows, group.rows);
-    for (const [index, amount] of group.totals.entries()) {
-      if (amount !== null) {
-        const total = requireValue(totals[index], 'Missing column total');
-        const coefficient = BigInt(target.totals[index] ?? 0n) +
-          BigInt(smallAmount(target, index)) +
-          amount +
-          BigInt(smallAmount(group, index));
-        if (total.sumType) {
-          decimalAtScale(
-            decimal(coefficient, total.scale),
-            total.sumType.precision,
-            total.sumType.scale,
-          );
-        }
-        target.totals[index] = coefficient;
-        target.small[index] = 0;
-      }
-      target.counts[index] =
-        groupCount(target, index) + groupCount(group, index);
-    }
-  };
-  function* finish(
-    groups: Iterable<ColumnGroup, unknown, unknown>,
-  ): Generator<SqlRow, void, unknown> {
-    for (const group of groups) {
-      yield finishGroup(group);
-    }
-  }
-  return { create, add, addBatchRows, mergeGroup, finish, finishGroup };
-}
-
 export function prepareColumnAggregation(
   keys: readonly Expr[],
   calls: readonly ExprCall[],
@@ -317,14 +152,24 @@ export function prepareColumnAggregation(
   ) {
     return;
   }
-  const { create, add, addBatchRows, finish, finishGroup, mergeGroup } =
-    groupOperations(totals, indices.length !== 0);
+  const {
+    create,
+    add,
+    bindBatch,
+    bindUngroupedBatch,
+    addBatchRows,
+    finish,
+    finishGroup,
+    mergeGroup,
+  } = groupOperations(totals, indices.length !== 0);
   const accumulate = groupColumnBatches(
     indices,
     context.columns,
     create,
     add,
     addBatchRows,
+    bindBatch,
+    bindUngroupedBatch,
   );
   const merge = function* (
     parts: readonly (readonly ColumnGroup[])[],

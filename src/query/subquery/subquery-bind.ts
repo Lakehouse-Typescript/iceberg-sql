@@ -200,12 +200,18 @@ async function bindExists(
       signal,
     )) {
       const column = requireValue(vectors[0], 'Missing inner key vector');
+      if (!signal) {
+        for (let index = 0; index < rowCount; index++) {
+          addKey(scalarKey(column.get(index)));
+        }
+        continue;
+      }
       for (let index = 0; index < rowCount; index++) {
-        if (signal && ++count % cooperativeYieldInterval === 0 &&
+        if (++count % cooperativeYieldInterval === 0 &&
           cooperativeYieldsEnabled(signal)) {
           await cooperativeYield(signal);
         } else {
-          signal?.throwIfAborted();
+          signal.throwIfAborted();
         }
         const key = scalarKey(column.get(index));
         addKey(key);

@@ -1,6 +1,9 @@
 import { invalidArgument, SqlError } from '../../shared/errors.ts';
 import { signed64Bits } from '../../values/constants.ts';
-import { maxGroupingExpressions } from './aggregate-policy.ts';
+import {
+  maxGroupingExpressions,
+  maxGroupingSets,
+} from './aggregate-policy.ts';
 import {
   expressionChildren,
   expressionKey,
@@ -143,7 +146,14 @@ export function groupingPlan(
         'grouping expressions',
     );
   }
-  return { keys, positions, sets: analytics ? product(parts) : undefined };
+  const sets = analytics ? product(parts) : undefined;
+  if (sets && sets.count > BigInt(maxGroupingSets)) {
+    throw new SqlError(
+      'UNSUPPORTED_FEATURE',
+      `Grouping sets support at most ${maxGroupingSets} generated sets`,
+    );
+  }
+  return { keys, positions, sets };
 }
 
 export function groupingIndicator(expression: Expr): boolean {
