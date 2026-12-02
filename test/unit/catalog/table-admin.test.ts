@@ -1,0 +1,715 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import {
+  icebergDefaultValue,
+  icebergTableConstraint,
+} from '../../../src/iceberg/catalog/catalog-v4.ts';
+import type {
+  SqlConstraintEdit,
+} from '../../../src/iceberg/catalog/catalog.ts';
+import { parseSql } from '../../../src/parser/parse.ts';
+import type {
+  CallStatement,
+  Expr,
+  TableConstraintDefinition,
+} from '../../../src/parser/ast.ts';
+import type {
+  IcebergSnapshotMetadata,
+} from '../../../src/iceberg/table-metadata.ts';
+import type {
+  IcebergField,
+  IcebergScanTable,
+} from '../../../src/table-source/source.ts';
+import type {
+  IcebergTableAdmin,
+  TableAction,
+} from '../../../src/iceberg/write/table-command.ts';
+import {
+  resolveProcedure,
+  runTableAction,
+} from '../../../src/iceberg/write/table-command.ts';
+import {
+  runV4TableAction,
+} from '../../../src/iceberg/write/table-command-v4.ts';
+
+function expression(sql: string): Expr {
+  const statement = parseSql(`SELECT ${sql}`);
+  assert.equal(statement.type, 'select');
+  const selected = statement.columns[0]?.expr;
+  assert(selected);
+  return selected;
+}
+
+function alterAction(sql: string): TableAction {
+  const statement = parseSql(`ALTER TABLE items ${sql}`);
+  assert.equal(statement.type, 'alter-table');
+  return statement.action;
+}
+
+test('retries frozen v4 constraint metadata with mutable edit copies', async () => {
+  const attempts: (readonly SqlConstraintEdit[])[] = [];
+  const table: IcebergTableAdmin<string> &
+    Pick<IcebergScanTable, 'metadata' | 'schema'> = {
+      schema: {
+        fields: [{ id: 1, name: 'id', type: 'long', required: true }],
+      },
+      metadata: {
+        'format-version': 4,
+        constraints: [{
+          'constraint-id': 1,
+          name: 'existing_key',
+          type: 'unique',
+          'field-ids': [1],
+          enforced: true,
+          'timestamp-ms': 1,
+        }],
+      } satisfies IcebergSnapshotMetadata,
+      async updateConstraints(edits) {
+        attempts.push(structuredClone(edits));
+        if (attempts.length === 1) {
+          throw new TypeError(
+            "Cannot assign to read only property 'timestamp-ms'",
+          );
+        }
+        return 'updated';
+      },
+    };
+  const action: Extract<TableAction, { type: 'add-constraint' }> = {
+    type: 'add-constraint',
+    constraint: {
+      type: 'unique',
+      name: 'new_key',
+      columns: ['id'],
+      enforced: true,
+    },
+  };
+
+  const result = runV4TableAction(table, action);
+  assert.equal(result.handled, true);
+  assert.equal(await result.result, 'updated');
+  assert.deepEqual(attempts, [
+    [{
+      action: 'add',
+      constraint: {
+        name: 'new_key',
+        type: 'unique',
+        'field-ids': [1],
+        enforced: true,
+      },
+    }],
+    [
+      {
+        action: 'update',
+        name: 'existing_key',
+        constraint: {
+          name: 'existing_key',
+          type: 'unique',
+          'field-ids': [1],
+          enforced: false,
+        },
+      },
+      {
+        action: 'update',
+        name: 'existing_key',
+        constraint: {
+          name: 'existing_key',
+          type: 'unique',
+          'field-ids': [1],
+          enforced: true,
+        },
+      },
+      {
+        action: 'add',
+        constraint: {
+          name: 'new_key',
+          type: 'unique',
+          'field-ids': [1],
+          enforced: true,
+        },
+      },
+    ],
+  ]);
+});
+
+test('binds CHECK, UNIQUE, and PRIMARY KEY constraints to Iceberg field IDs', () => {
+  const fields: IcebergField[] = [
+    { id: 1, name: 'id', type: 'long', required: true },
+    { id: 2, name: 'label', type: 'string' },
+    {
+      id: 3,
+      name: 'details',
+      type: {
+        type: 'struct',
+        fields: [{ id: 4, name: 'region', type: 'string', required: true }],
+      },
+    },
+  ];
+  const check: TableConstraintDefinition = {
+    type: 'check',
+    name: 'valid_id',
+    enforced: false,
+    expression: expression('id > 0 AND label IS NOT NULL'),
+  };
+  assert.deepEqual(icebergTableConstraint(check, fields), {
+    name: 'valid_id',
+    enforced: false,
+    type: 'check',
+    expression: {
+      type: 'and',
+      left: {
+        type: 'or',
+        left: {
+          type: 'gt',
+          left: { type: 'reference', id: 1 },
+          right: { type: 'literal', 'data-type': 'long', value: 0n },
+        },
+        right: { type: 'is-null', child: { type: 'reference', id: 1 } },
+      },
+      right: {
+        type: 'not-null',
+        child: { type: 'reference', id: 2 },
+      },
+    },
+  });
+  assert.deepEqual(icebergTableConstraint({
+    type: 'check',
+    name: 'known_ids',
+    enforced: true,
+    expression: expression('id IN (1, 2)'),
+  }, fields), {
+    name: 'known_ids',
+    enforced: true,
+    type: 'check',
+    expression: {
+      type: 'or',
+      left: {
+        type: 'in',
+        child: { type: 'reference', id: 1 },
+        values: [1n, 2n].map((value) => ({
+          type: 'literal', 'data-type': 'long', value,
+        })),
+      },
+      right: { type: 'is-null', child: { type: 'reference', id: 1 } },
+    },
+  });
+  assert.deepEqual(icebergTableConstraint({
+    type: 'unique',
+    name: 'unique_label',
+    columns: ['LABEL'],
+    enforced: true,
+  }, fields), {
+    name: 'unique_label',
+    enforced: true,
+    type: 'unique',
+    'field-ids': [2],
+  });
+  assert.deepEqual(icebergTableConstraint({
+    type: 'primary-key',
+    name: 'primary_id',
+    columns: ['ID'],
+    enforced: true,
+  }, fields), {
+    name: 'primary_id',
+    enforced: true,
+    type: 'primary-key',
+    'field-ids': [1],
+  });
+});
+
+test('rejects CHECK and key constraints Iceberg cannot store exactly', () => {
+  const fields: IcebergField[] = [
+    { id: 1, name: 'id', type: 'long', required: false },
+    { name: 'no_id', type: 'string', required: true },
+  ];
+  const check = (sql: string): TableConstraintDefinition => ({
+    type: 'check',
+    name: 'invalid_check',
+    enforced: true,
+    expression: expression(sql),
+  });
+  assert.throws(
+    () => icebergTableConstraint(check('id + 1 > 0'), fields),
+    { sqlCode: 'UNSUPPORTED_FEATURE' },
+  );
+  assert.throws(
+    () => icebergTableConstraint({
+      type: 'primary-key',
+      name: 'nullable_key',
+      columns: ['id'],
+      enforced: true,
+    }, fields),
+    /must be NOT NULL/,
+  );
+  assert.throws(
+    () => icebergTableConstraint({
+      type: 'unique', name: 'missing', columns: ['absent'], enforced: true,
+    }, fields),
+    { sqlCode: 'COLUMN_NOT_FOUND' },
+  );
+  assert.throws(
+    () => icebergTableConstraint({
+      type: 'unique', name: 'no_id', columns: ['no_id'], enforced: true,
+    }, fields),
+    /no Iceberg field ID/,
+  );
+  assert.throws(
+    () => icebergTableConstraint({
+      type: 'unique', name: 'ambiguous', columns: ['ID'], enforced: true,
+    }, [
+      ...fields,
+      { id: 3, name: 'ID', type: 'long', required: true },
+    ]),
+    { sqlCode: 'AMBIGUOUS_COLUMN' },
+  );
+});
+
+test('stores literal and current-timestamp Iceberg defaults by format version', () => {
+  assert.deepEqual(icebergDefaultValue(
+    'int', expression('42'), true, 3,
+  ), { initial: 42, write: 42 });
+  assert.deepEqual(icebergDefaultValue(
+    'long', expression('CURRENT_TIMESTAMP'), false, 4,
+  ), {
+    write: {
+      type: 'apply',
+      function: {
+        catalog: 'sql_functions',
+        identifier: ['current_timestamp'],
+      },
+      arguments: [],
+    },
+  });
+  assert.deepEqual(icebergDefaultValue(
+    'long', expression('CURRENT_TIMESTAMP()'), false, 4,
+  ), icebergDefaultValue('long', expression('CURRENT_TIMESTAMP'), false, 4));
+  assert.throws(
+    () => icebergDefaultValue('int', expression('1'), false, 2),
+    { sqlCode: 'UNSUPPORTED_FEATURE' },
+  );
+  assert.throws(
+    () => icebergDefaultValue(
+      'long', expression('CURRENT_TIMESTAMP'), false, 3,
+    ),
+    { sqlCode: 'UNSUPPORTED_FEATURE' },
+  );
+  assert.throws(
+    () => icebergDefaultValue('int', expression('id'), false, 4),
+    { sqlCode: 'UNSUPPORTED_FEATURE' },
+  );
+});
+
+test('normalizes v4 schema edits and applies column defaults', async () => {
+  const edits: unknown[] = [];
+  const table: IcebergTableAdmin<string> &
+    Pick<IcebergScanTable, 'metadata' | 'schema'> = {
+      schema: {
+        fields: [
+          { id: 1, name: 'ID', type: 'long', required: true },
+          { id: 2, name: 'name', type: 'string' },
+        ],
+      },
+      metadata: { 'format-version': 4 },
+      async updateSchema(edit) {
+        edit({
+          addColumn(name, type, options) {
+            edits.push(['add', name, type, options]);
+          },
+          renameColumn(name, next) {
+            edits.push(['rename', name, next]);
+          },
+          deleteColumn(name) {
+            edits.push(['drop', name]);
+          },
+          setIdentifierFields(names) {
+            edits.push(['identifiers', names]);
+          },
+          updateColumnDefault(name, value) {
+            edits.push(['default', name, value]);
+          },
+        });
+        return 'updated';
+      },
+    };
+  for (const sql of [
+    "ADD COLUMN source STRING NOT NULL DEFAULT 'batch'",
+    'RENAME COLUMN id TO identifier',
+    'DROP COLUMN NAME',
+    'SET IDENTIFIER FIELDS id',
+    'ADD COLUMN created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP',
+  ]) {
+    const result = runV4TableAction(table, alterAction(sql));
+    assert.equal(result.handled, true);
+    assert.equal(await result.result, 'updated');
+  }
+  const defaultAction = runV4TableAction(table, {
+    type: 'update-column-default',
+    column: 'NAME',
+    value: expression("'next'"),
+  });
+  assert.equal(await defaultAction.result, 'updated');
+  assert.deepEqual(edits, [
+    [
+      'add', 'source', 'string',
+      { required: true, doc: undefined, defaultValue: 'batch' },
+    ],
+    ['rename', 'ID', 'identifier'],
+    ['drop', 'name'],
+    ['identifiers', ['ID']],
+    ['add', 'created_at', 'timestamptz', { required: false, doc: undefined }],
+    ['default', 'created_at', {
+      type: 'apply',
+      function: {
+        catalog: 'sql_functions',
+        identifier: ['current_timestamp'],
+      },
+      arguments: [],
+    }],
+    ['default', 'name', 'next'],
+  ]);
+  assert.throws(() => runV4TableAction(table, alterAction('ADD COLUMN id INT')),
+    /Duplicate ALTER TABLE column/);
+  assert.throws(
+    () => runV4TableAction(table, alterAction('RENAME COLUMN name TO ID')),
+    /Duplicate ALTER TABLE column/);
+  assert.throws(() => runV4TableAction(table, {
+    type: 'update-column-default', column: 'missing', value: expression('1'),
+  }), { sqlCode: 'COLUMN_NOT_FOUND' });
+});
+
+test('applies v4 constraint changes and reports unsupported schema capabilities', async () => {
+  const edits: unknown[] = [];
+  const table: IcebergTableAdmin<string> &
+    Pick<IcebergScanTable, 'metadata' | 'schema'> = {
+      schema: {
+        fields: [{ id: 1, name: 'id', type: 'long', required: true }],
+      },
+      metadata: { 'format-version': 4 },
+      async updateConstraints(changes) {
+        edits.push(structuredClone(changes));
+        return 'updated';
+      },
+      async validateConstraints(options) {
+        assert.deepEqual(options?.names, ['valid_id']);
+        return 'validated';
+      },
+    };
+  const add = runV4TableAction(table, {
+    type: 'add-constraint',
+    constraint: {
+      type: 'check', name: 'valid_id', enforced: true,
+      expression: expression('id > 0'),
+    },
+  });
+  assert.equal(await add.result, 'updated');
+  const drop = runV4TableAction(table, {
+    type: 'drop-constraint', name: 'valid_id',
+  });
+  assert.equal(await drop.result, 'updated');
+  const validate = runV4TableAction(table, {
+    type: 'validate-constraint', name: 'valid_id',
+  });
+  assert.equal(await validate.result, 'validated');
+  assert.deepEqual(edits, [
+    [{
+      action: 'add',
+      constraint: {
+        name: 'valid_id',
+        enforced: true,
+        type: 'check',
+        expression: {
+          type: 'or',
+          left: {
+            type: 'gt',
+            left: { type: 'reference', id: 1 },
+            right: { type: 'literal', 'data-type': 'long', value: 0n },
+          },
+          right: { type: 'is-null', child: { type: 'reference', id: 1 } },
+        },
+      },
+    }],
+    [{ action: 'remove', name: 'valid_id' }],
+  ]);
+
+  const absent = runV4TableAction({}, { type: 'drop-constraint', name: 'key' });
+  assert.equal(absent.handled, true);
+  assert.throws(() => runV4TableAction({ metadata: { 'format-version': 4 } }, {
+    type: 'add-constraint', constraint: {
+      type: 'unique', name: 'key', columns: ['id'], enforced: true,
+    },
+  }), { sqlCode: 'INVALID_OPERATION' });
+  assert.equal(runV4TableAction({}, {
+    type: 'set-properties', properties: { owner: 'test' },
+  }).handled, false);
+});
+
+function call(sql: string): CallStatement {
+  const statement = parseSql(sql);
+  assert.equal(statement.type, 'call-statement');
+  return statement;
+}
+
+const schema = {
+  fields: [
+    { id: 1, name: 'id', type: 'long', required: true },
+    { id: 2, name: 'event_time', type: 'timestamp' },
+  ],
+};
+
+function admin(
+  metadata: IcebergSnapshotMetadata = {
+    'format-version': 2,
+    'current-snapshot-id': 10n,
+    snapshots: [{ 'snapshot-id': 10n }],
+    refs: { release: { type: 'tag', 'snapshot-id': 8n } },
+    'partition-specs': [{
+      'spec-id': 0,
+      fields: [
+        {
+          'field-id': 1000,
+          'source-id': 2,
+          name: 'event_day',
+          transform: 'day',
+        },
+        { 'field-id': 1001, 'source-id': 1, name: 'id', transform: 'identity' },
+      ],
+    }],
+  },
+) {
+  const calls: unknown[] = [];
+  const table: IcebergTableAdmin<string> &
+    Pick<IcebergScanTable, 'metadata' | 'schema'> = {
+      schema,
+      metadata,
+      async updatePartitionSpec(fields, options) {
+        calls.push(['partition', fields, options]);
+        return 'updated';
+      },
+      async createRef(name, id, type, ifNotExists, options) {
+        calls.push(['ref', name, id, type, ifNotExists, options]);
+        return 'updated';
+      },
+      async updateProperties(properties, removals, options) {
+        calls.push(['properties', properties, removals, options]);
+        return 'updated';
+      },
+      async fastForwardBranch(from, to, options) {
+        calls.push(['fast-forward', from, to, options]);
+        return 'updated';
+      },
+      async rollback(id, options) {
+        calls.push(['rollback', id, options]);
+        return 'updated';
+      },
+      async rollbackToTime(at, options) {
+        calls.push(['rollback-to-time', at, options]);
+        return 'updated';
+      },
+      async compact(options) {
+        calls.push(['compact', options]);
+        return 'updated';
+      },
+      async rewriteManifests(options) {
+        calls.push(['rewrite-manifests', options]);
+        return 'updated';
+      },
+      async expireSnapshots(options) {
+        calls.push(['expire', options]);
+        return 'updated';
+      },
+    };
+  return { table, calls };
+}
+
+test('resolves named and positional Iceberg system procedure calls', () => {
+  const named = resolveProcedure(call(
+    "CALL lake.system.upgrade_table(table => 'reporting.orders', " +
+      'format_version => 4)',
+  ), []);
+  assert.deepEqual(named, {
+    target: {
+      name: 'orders',
+      schema: 'lake.reporting',
+      path: ['lake', 'reporting'],
+    },
+    catalog: 'lake',
+    action: { type: 'upgrade', formatVersion: 4 },
+  });
+  assert.deepEqual(resolveProcedure(call(
+    "CALL system.fast_forward('events', 'main', 'candidate')",
+  ), []), {
+    target: { name: 'events' },
+    action: { type: 'fast-forward', branch: 'main', to: 'candidate' },
+    catalog: undefined,
+  });
+  assert.deepEqual(resolveProcedure(call(
+    "CALL system.rollback_to_snapshot(table => 'events', snapshot_id => '42')",
+  ), []), {
+    target: { name: 'events' },
+    action: { type: 'rollback', id: 42n },
+    catalog: undefined,
+  });
+  assert.deepEqual(resolveProcedure(call(
+    "CALL system.rollback_to_timestamp(table => 'events', " +
+      "timestamp => '2024-01-02T00:00:00Z')",
+  ), []), {
+    target: { name: 'events' },
+    action: { type: 'rollback-to-time', at: 1704153600000n },
+    catalog: undefined,
+  });
+  assert.deepEqual(resolveProcedure(call(
+    "CALL system.rewrite_data_files(table => 'events', rewrite_all => TRUE)",
+  ), []), {
+    target: { name: 'events' },
+    action: { type: 'compact', rewriteAll: true },
+    catalog: undefined,
+  });
+  assert.deepEqual(resolveProcedure(call(
+    "CALL system.expire_snapshots(table => 'events', retain_last => 3)",
+  ), []), {
+    target: { name: 'events' },
+    action: {
+      type: 'expire',
+      options: { olderThan: undefined, retainLast: 3 },
+    },
+    catalog: undefined,
+  });
+});
+
+test('rejects malformed procedure paths and arguments', () => {
+  for (const sql of [
+    "CALL system.unknown(table => 'events')",
+    "CALL wrong.fast_forward(table => 'events')",
+    "CALL lake.reporting.system.rewrite_manifests(table => 'events')",
+  ]) {
+    assert.throws(() => resolveProcedure(call(sql), []), {
+      sqlCode: 'UNSUPPORTED_FEATURE',
+    });
+  }
+  assert.throws(() => resolveProcedure(call(
+    "CALL system.rewrite_data_files('events', rewrite_all => TRUE)",
+  ), []), /either positional or named/);
+  assert.throws(() => resolveProcedure(call(
+    "CALL system.rewrite_data_files(table => 'events', unknown => TRUE)",
+  ), []), /Unexpected or repeated procedure argument/);
+  assert.throws(() => resolveProcedure(call(
+    "CALL system.rewrite_data_files(table => 'events', table => 'other')",
+  ), []), /Unexpected or repeated procedure argument/);
+  assert.throws(() => resolveProcedure(call(
+    "CALL system.upgrade_table(table => 'events', format_version => 5)",
+  ), []), /Unsupported format_version/);
+  assert.throws(() => resolveProcedure(call(
+    "CALL system.rewrite_data_files(table => 'events', rewrite_all => 1)",
+  ), []), /Expected a boolean/);
+  assert.throws(() => resolveProcedure(call(
+    "CALL system.expire_snapshots(table => 'events', retain_last => 0)",
+  ), []), /retain_last must be a positive/);
+});
+
+test('evolves partition specs and resolves references for table actions', async () => {
+  const { table, calls } = admin();
+  const signal = new AbortController().signal;
+  await runTableAction(table, {
+    type: 'add-partition',
+    field: { transform: 'days', source: 'event_time' },
+  }, [], signal);
+  const added = calls[0];
+  assert.deepEqual(added, ['partition', [
+    { 'field-id': 1000, 'source-id': 2, name: 'event_day', transform: 'day' },
+    { 'field-id': 1001, 'source-id': 1, name: 'id', transform: 'identity' },
+    { 'source-id': 2, name: 'event_time_day', transform: 'day' },
+  ], { signal }]);
+
+  await runTableAction(
+    table,
+    { type: 'drop-partition', name: 'EVENT_DAY' },
+    [],
+  );
+  assert.deepEqual(calls[1], ['partition', [
+    { 'field-id': 1001, 'source-id': 1, name: 'id', transform: 'identity' },
+  ], { signal: undefined }]);
+  await runTableAction(table, {
+    type: 'replace-partition',
+    name: 'id',
+    field: {
+      transform: 'bucket',
+      source: 'id',
+      argument: 16,
+      name: 'id_bucket',
+    },
+  }, []);
+  assert.deepEqual(calls[2], ['partition', [
+    { 'field-id': 1000, 'source-id': 2, name: 'event_day', transform: 'day' },
+    { 'source-id': 1, name: 'id_bucket', transform: 'bucket[16]' },
+  ], { signal: undefined }]);
+
+  await runTableAction(table, {
+    type: 'create-ref', name: 'new_ref', ref: 'branch', ifNotExists: false,
+    version: expression("'release'"),
+  }, []);
+  assert.deepEqual(calls[3], [
+    'ref', 'new_ref', 8n, 'branch', false, { signal: undefined },
+  ]);
+  await runTableAction(
+    table,
+    { type: 'create-ref', name: 'current_ref', ref: 'tag', ifNotExists: true },
+    [],
+  );
+  assert.deepEqual(calls[4], [
+    'ref', 'current_ref', 10n, 'tag', true, { signal: undefined },
+  ]);
+});
+
+test('dispatches maintenance, property, rollback, and branch actions', async () => {
+  const { table, calls } = admin();
+  const actions: readonly TableAction[] = [
+    { type: 'set-properties', properties: { owner: 'analytics' } },
+    { type: 'fast-forward', branch: 'main', to: 'candidate' },
+    { type: 'rollback', id: 7n },
+    { type: 'rollback-to-time', at: 1234n },
+    { type: 'compact', rewriteAll: false },
+    { type: 'rewrite-manifests' },
+    { type: 'expire', options: { olderThan: 2000n, retainLast: 2 } },
+  ];
+  for (const action of actions) {
+    assert.equal(await runTableAction(table, action, []), 'updated');
+  }
+  assert.deepEqual(calls, [
+    ['properties', { owner: 'analytics' }, [], { signal: undefined }],
+    ['fast-forward', 'main', 'candidate', { signal: undefined }],
+    ['rollback', 7n, { signal: undefined }],
+    ['rollback-to-time', 1234n, { signal: undefined }],
+    ['compact', { signal: undefined, selection: { rewriteAll: false } }],
+    ['rewrite-manifests', { signal: undefined }],
+    ['expire', { olderThan: 2000n, retainLast: 2, signal: undefined }],
+  ]);
+});
+
+test('uses format-one void partition fields and rejects unavailable actions', async () => {
+  const old = admin({
+    'format-version': 1,
+    'partition-spec': [
+      { 'field-id': 1000, 'source-id': 2, name: 'event_day', transform: 'day' },
+    ],
+  });
+  await runTableAction(
+    old.table,
+    { type: 'drop-partition', name: 'event_day' },
+    [],
+  );
+  assert.deepEqual(old.calls[0], ['partition', [
+    { 'field-id': 1000, 'source-id': 2, name: 'event_day', transform: 'void' },
+  ], { signal: undefined }]);
+
+  assert.throws(() => runTableAction(old.table, {
+    type: 'drop-partition', name: 'missing',
+  }, []), { sqlCode: 'COLUMN_NOT_FOUND' });
+  const noUpdates = admin();
+  delete noUpdates.table.updatePartitionSpec;
+  assert.throws(() => runTableAction(noUpdates.table, {
+    type: 'add-partition', field: { transform: 'identity', source: 'id' },
+  }, []), { sqlCode: 'UNSUPPORTED_FEATURE' });
+  const noSnapshot = admin({ 'current-snapshot-id': -1n });
+  assert.throws(() => runTableAction(noSnapshot.table, {
+    type: 'create-ref', name: 'bad', ref: 'tag', ifNotExists: false,
+  }, []), /existing snapshot/);
+});

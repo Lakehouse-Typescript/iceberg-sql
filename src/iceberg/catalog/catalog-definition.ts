@@ -4,6 +4,7 @@ import {
   columnDefaultsFormatVersion,
   defaultIcebergFormatVersion,
   fileAndConstraintsFormatVersion,
+  isSupportedIcebergFormatVersion,
 } from '../format-version.ts';
 import { icebergNestedType } from '../scan/read-values.ts';
 import { icebergTypedPrimitive } from './catalog-primitives.ts';
@@ -321,6 +322,12 @@ export function tableDefinition(
   const formatVersion = Number(
     statement.properties?.['format-version'] ?? defaultIcebergFormatVersion,
   );
+  if (!isSupportedIcebergFormatVersion(formatVersion)) {
+    throw invalidArgument(
+      `Invalid Iceberg format version: ` +
+        `${statement.properties?.['format-version'] ?? formatVersion}`,
+    );
+  }
   const fields = statement.columns.map((field) =>
     definitionField(field, next, formatVersion),
   );

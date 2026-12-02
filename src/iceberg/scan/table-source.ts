@@ -397,11 +397,15 @@ export function icebergSource(
     },
     ...((table.scanChanges || table.scanAppends) && {
       snapshotRange(kind, range) {
-        const selected = snapshotRangeTable(table, fields, kind, range);
+        const selected = snapshotRangeTable(table, tableFields, kind, range);
         const provider = icebergSource(selected.table, {
           fields: selected.fields,
         });
-        return { ...provider, supportsPredicatePushdown: false };
+        return {
+          ...provider,
+          columns: provider.columns.filter(({ hidden }) => !hidden),
+          supportsPredicatePushdown: false,
+        };
       },
     }),
     ...(table.scanMetadata && {
