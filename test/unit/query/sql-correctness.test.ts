@@ -559,6 +559,24 @@ test('join reordering preserves original ON-clause name bindings', async () => {
   `), { sqlCode: 'AMBIGUOUS_COLUMN' });
 });
 
+test('composite ON equalities retain a hash join', async () => {
+  const db = new SqlSession()
+    .register('left_rows', memoryTable([
+      { name: 'id', type: 'integer' },
+      { name: 'day', type: 'integer' },
+    ], [[1, 10], [2, 10]]))
+    .register('right_rows', memoryTable([
+      { name: 'id', type: 'integer' },
+      { name: 'day', type: 'integer' },
+    ], [[1, 10], [1, 11], [2, 11]]));
+  const query = `SELECT l.id FROM left_rows l JOIN right_rows r
+    ON l.id = r.id AND l.day = r.day`;
+  assert.deepEqual((await db.query(query)).rows, [[1]]);
+  const plan = JSON.stringify(await db.explain(query));
+  assert.match(plan, /"operator":"HashJoin"/);
+  assert.doesNotMatch(plan, /NestedLoopJoin/);
+});
+
 test('named join keys bind against both schemas even for projections that omit them', async () => {
   const db = session();
   assert.deepEqual(

@@ -42,6 +42,10 @@ import type {
   FromInput,
 } from './session-plan.ts';
 import type { PredicateCandidate } from '../query/join/join.ts';
+import {
+  innerJoinsReorderable,
+  joinConditionsSpanInputs,
+} from './join-reorder.ts';
 import { requireValue } from '../shared/require-value.ts';
 import { referencedColumns } from '../query/subquery/subquery.ts';
 import type { BindSource } from './session-scan.ts';
@@ -97,14 +101,8 @@ export function planFrom(
   const scanFilters = hasJoinFilters
     ? scanConditions(sources, whereCandidates)
     : undefined;
-  const reorder = sources.every(
-    (from) =>
-      !from.join ||
-      (!from.join.on &&
-        !from.join.using &&
-        !from.join.natural &&
-        (from.join.type === 'INNER JOIN' || from.join.type === 'CROSS JOIN')),
-  );
+  const { joinTypes: reorderableJoinTypes, withoutOn: reorderWithoutOn } =
+    innerJoinsReorderable(sources);
   const joinKeys = sources.some(
     (from) => from.join?.using || from.join?.natural,
   )
@@ -121,7 +119,7 @@ export function planFrom(
     sources,
     topTerms,
     scanFilters,
-    reorder,
+    reorder: reorderableJoinTypes,
     joinKeys,
     planDerived,
     environment,
@@ -146,12 +144,22 @@ export function planFrom(
   const inputs = sources.flatMap((from, index) =>
     from.type === 'unnest' ? [] : [bind(from, index)],
   );
+  const inputColumns = inputs.map(({ relation }) => relation.columns);
+  const columns = inputColumns.flat();
+  const reorder = reorderWithoutOn ||
+    (inputs.length > 2 && reorderableJoinTypes && !lateral &&
+      joinConditionsSpanInputs(
+        sources,
+        inputColumns,
+        columns,
+      ));
   if (inputs.length === 1) {
     return finish(requireValue(inputs[0], 'Expected an input'));
   }
   if (reorder) {
     return finish(
       reorderedSource({
+        sources,
         inputs,
         whereCandidates,
         parameters,
@@ -244,6 +252,7 @@ function lateralSource(
 }
 
 interface ReorderInputs {
+  readonly sources: readonly From[];
   readonly inputs: readonly FromInput[];
   readonly whereCandidates: readonly PredicateCandidate[];
   readonly parameters: SqlRow;
@@ -254,6 +263,7 @@ interface ReorderInputs {
 }
 
 function reorderedSource({
+  sources,
   inputs,
   whereCandidates,
   parameters,
@@ -309,7 +319,12 @@ function reorderedSource({
       ),
     );
   }
-  const conditions = whereCandidates.map(({ expression }) => expression);
+  const conditions = [
+    ...sources.flatMap((from) =>
+      from.join?.on ? conjunctions(from.join.on) : []
+    ),
+    ...whereCandidates.map(({ expression }) => expression),
+  ];
   return {
     relation: joinInnerInputs(
       filtered,
