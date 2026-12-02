@@ -409,6 +409,7 @@ export function bindBinary<Input>(
   typeOf: TypeOf,
   empty: Input,
   decimalTypeOf: DecimalTypeOf,
+  isFloat: (expression: Expr) => boolean,
   maxStringLength?: number,
 ): Evaluate<Input> {
   const left = compile(expression.left);
@@ -434,7 +435,10 @@ export function bindBinary<Input>(
       const { evaluate } = concatCall([
         typeOf(expression.left),
         typeOf(expression.right),
-      ], maxStringLength);
+      ], maxStringLength, [
+        isFloat(expression.left),
+        isFloat(expression.right),
+      ]);
       return (row) => evaluate([left(row), right(row)]);
     }
     case 'IS DISTINCT FROM':

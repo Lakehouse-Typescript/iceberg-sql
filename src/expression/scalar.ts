@@ -36,6 +36,7 @@ import { interval, isIntervalType } from '../values/interval.ts';
 import { arity, requireType, strict } from './scalar-signature.ts';
 import type { ScalarCall } from './scalar-signature.ts';
 import { sparkScalar } from './spark-scalar.ts';
+import { sparkDoubleString, sparkFloatString } from './expression-cast.ts';
 import {
   checkStringLength,
   defaultMaxStringLength,
@@ -180,6 +181,7 @@ function truncateTimestamp(
 export function concatCall(
   args: readonly SqlType[],
   maximum = defaultMaxStringLength,
+  floatArguments?: readonly boolean[],
 ): ScalarCall {
   if (args.includes('list')) {
     if (args.some((type) => type !== 'list' && type !== 'unknown')) {
@@ -199,7 +201,14 @@ export function concatCall(
     throw invalidArgument('CONCAT expects strings or lists');
   }
   return strict('string', (values) => {
-    const parts = values.map(sqlString);
+    const parts = values.map((value, index) => {
+      if (typeof value !== 'number' || args[index] !== 'double') {
+        return sqlString(value);
+      }
+      return floatArguments?.[index]
+        ? sparkFloatString(value)
+        : sparkDoubleString(value);
+    });
     let length = 0;
     for (const part of parts) {
       length += part.length;
@@ -297,6 +306,7 @@ function specializedCall(
   name: string,
   args: readonly SqlType[],
   maximum: number,
+  floatArguments?: readonly boolean[],
 ): ScalarCall | undefined {
   switch (name) {
     case 'array_length':
@@ -305,7 +315,7 @@ function specializedCall(
     case 'unix_micros':
       return unixMicrosCall(args);
     case 'concat':
-      return concatCall(args, maximum);
+      return concatCall(args, maximum, floatArguments);
     default:
       return undefined;
   }
@@ -349,9 +359,12 @@ export function scalarCall(
   name: string,
   args: readonly SqlType[],
   maxStringLength = defaultMaxStringLength,
+  floatArguments?: readonly boolean[],
 ): ScalarCall | undefined {
   const [first = 'unknown', second = 'unknown'] = args;
-  const specialized = specializedCall(name, args, maxStringLength);
+  const specialized = specializedCall(
+    name, args, maxStringLength, floatArguments,
+  );
   if (specialized) {
     return specialized;
   }

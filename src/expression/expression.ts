@@ -34,7 +34,9 @@ import type {
 import { parameter } from './expression-context.ts';
 import { decimalLiteral, integralLiteral } from '../values/decimal-type.ts';
 import type { DecimalType } from '../values/decimal-type.ts';
-import { bindTryCast, cast } from './expression-cast.ts';
+import {
+  bindTryCast, cast, sparkFloatString,
+} from './expression-cast.ts';
 import { bindBinary } from './expression-binary.ts';
 import {
   bindUnary,
@@ -237,7 +239,7 @@ function bindExpressionValue<Input>(
       return () => value;
     }
     case 'cast':
-      return bindCast(expression, compile, typeOf, bindings.empty);
+      return bindCast(expression, compile, typeOf, bindings.empty, context);
     case 'unary':
       return bindUnary(expression, compile, typeOf, decimalTypeOf);
     case 'binary': {
@@ -247,6 +249,7 @@ function bindExpressionValue<Input>(
         typeOf,
         bindings.empty,
         decimalTypeOf,
+        (operand) => expressionFieldType(operand, context) === 'float',
         context.maxStringLength,
       );
       if (expressionFieldType(expression, context) === 'float') {
@@ -346,20 +349,27 @@ function bindCast<Input>(
   compile: Compile<Input>,
   typeOf: TypeOf,
   empty: Input,
+  context: ExpressionContext,
 ): Evaluate<Input> {
   const operand = compile(expression.operand);
   const type = expression.to;
   const tolerant = expression.onError === 'null';
   const stringify = ['string', 'text', 'varchar'].includes(type.name);
+  const floatInput = stringify &&
+    expressionFieldType(expression.operand, context) === 'float';
   const input = tolerant || isIntervalType(type.name) || stringify
     ? typeOf(expression.operand)
     : 'unknown';
   const convert = tolerant
     ? bindTryCast(type, input)
     : (value: SqlValue) => cast(type, value, input);
+  const convertValue = (value: SqlValue) =>
+    floatInput && typeof value === 'number'
+      ? sparkFloatString(value)
+      : convert(value);
   if (expression.operand.type === 'string') {
     try {
-      const value = convert(operand(empty));
+      const value = convertValue(operand(empty));
       return () => value;
     } catch (error) {
       const code = getSqlErrorCode(error);
@@ -369,5 +379,5 @@ function bindCast<Input>(
       return () => { throw error; };
     }
   }
-  return (row) => convert(operand(row));
+  return (row) => convertValue(operand(row));
 }

@@ -329,7 +329,12 @@ function bindScalarCall<Input>(
 ): Evaluate<Input> | undefined {
   const name = expression.function.name;
   const argumentTypes = expression.args.map(typeOf);
-  const bound = scalarCall(name, argumentTypes, maxStringLength);
+  const bound = scalarCall(
+    name,
+    argumentTypes,
+    maxStringLength,
+    expression.args.map(isFloat),
+  );
   if (bound) {
     const args = expression.args.map(compile);
     const [operand, scale] = expression.args;

@@ -21,6 +21,7 @@ import { unicodeCodePoint } from '../shared/unicode-constants.ts';
 function lineStart(position: number, input: readonly number[]): boolean {
   const previous = input[position - 1];
   return position === 0 || (
+    position < input.length &&
     lineTerminator(previous) &&
     !(previous === unicodeCodePoint.carriageReturn &&
       input[position] === unicodeCodePoint.lineFeed)
@@ -49,7 +50,9 @@ function assertionMatches(
         return true;
       }
       if (position === input.length - 1) {
-        return lineTerminator(input[position]);
+        return lineTerminator(input[position]) &&
+          !(input[position] === unicodeCodePoint.lineFeed &&
+            input[position - 1] === unicodeCodePoint.carriageReturn);
       }
       return position === input.length - 2 &&
         input[position] === unicodeCodePoint.carriageReturn &&
@@ -262,7 +265,7 @@ export class CompiledRegex {
 
   private budget(inputLength: number): MatchBudget {
     const expected =
-      (inputLength + 1) *
+      (inputLength + 1) ** 2 *
       (this.instructions.length + 1) *
       inputStepsPerInstruction;
     return {

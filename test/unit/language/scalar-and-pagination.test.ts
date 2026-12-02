@@ -69,6 +69,16 @@ test('evaluates Spark-style string functions, including Unicode and null concate
   );
 });
 
+test('formats float and double values like Spark in strings and concatenation', async () => {
+  const { rows } = await new SqlSession().query(
+    "SELECT 'v' || 1.0D, CONCAT('v', 1.0D), " +
+      "CAST(CAST(0.1 AS FLOAT) AS STRING), " +
+      "CAST(CAST(0.0001 AS FLOAT) AS STRING), " +
+      "CAST(CAST(1E7 AS FLOAT) AS STRING), 'v' || CAST(0.1 AS FLOAT)",
+  );
+  assert.deepEqual(rows, [['v1.0', 'v1.0', '0.1', '1.0E-4', '1.0E7', 'v0.1']]);
+});
+
 test('limits repeat and padding output before allocating oversized strings', async () => {
   const sql = new SqlSession({ limits: { maxStringLength: 8 } });
   const result = await sql.query(

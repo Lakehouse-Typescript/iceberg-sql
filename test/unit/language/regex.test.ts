@@ -137,6 +137,22 @@ test('regex matching stays bounded for nested repetitions', async () => {
   assert.deepEqual(rows, [[false]]);
 });
 
+test('regex replacement handles repeated scans and Java CRLF anchors', async () => {
+  const sql = new SqlSession();
+  const repeated = await sql.query(
+    "SELECT REGEXP_REPLACE(REPEAT('a', 200), 'a*b|a', 'x')",
+  );
+  assert.deepEqual(repeated.rows, [['x'.repeat(200)]]);
+
+  const anchored = await sql.query(
+    "SELECT REGEXP_REPLACE($1, '$', 'X'), " +
+      "REGEXP_REPLACE($1, r'(?m)^', 'X'), " +
+      "REGEXP_REPLACE($2, r'(?m)^', 'X')",
+    { parameters: ['a\r\n', 'a\r\nb'] },
+  );
+  assert.deepEqual(anchored.rows, [['aX\r\nX', 'Xa\r\n', 'Xa\r\nXb']]);
+});
+
 test('regex reports unsupported constructs and malformed patterns', async () => {
   const sql = new SqlSession();
   await assert.rejects(
