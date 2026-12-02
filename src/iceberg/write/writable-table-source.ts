@@ -306,6 +306,9 @@ export function writableIcebergSource(
       };
     });
   return {
+    snapshotForStatement() {
+      return source();
+    },
     get columns() {
       return source().columns;
     },

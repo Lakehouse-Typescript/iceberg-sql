@@ -17,9 +17,13 @@ import type {
   Column,
   IcebergMutationTable,
   IcebergScanTable,
+  ScanRequest,
   SqlErrorCode,
   SqlRow,
+  TableProvider,
 } from '../../../src/index.ts';
+import { parseSql } from '../../../src/parser/parse.ts';
+import { mutationRequest } from '../../../src/session/mutation.ts';
 import type {
   IcebergColumnBatch,
   IcebergScanOptions,
@@ -40,6 +44,90 @@ test('rejects case-only column collisions at registration', async () => {
   const result = await db.query('SELECT * FROM items');
   assert.equal(result.columns[0]?.name, 'ID');
   assert.deepEqual((await db.query('SELECT id FROM items')).rows, [[1]]);
+});
+
+test('captures one registered table provider view per statement', async () => {
+  const columns: readonly Column[] = [{ name: 'id', type: 'integer' }];
+  let current = memoryTable(columns, [[1]]);
+  let snapshots = 0;
+  const provider: TableProvider = {
+    get columns() {
+      return current.columns;
+    },
+    scan(request: ScanRequest) {
+      return current.scan(request);
+    },
+    snapshotForStatement() {
+      snapshots++;
+      const captured = current;
+      return {
+        columns: captured.columns,
+        scan: (request: ScanRequest) => captured.scan(request),
+      };
+    },
+  };
+  const db = new SqlSession().register('versions', provider);
+  const query =
+    'SELECT left_side.id, right_side.id FROM versions left_side ' +
+    'CROSS JOIN versions right_side';
+  assert.deepEqual((await db.query(query)).rows, [[1, 1]]);
+  assert.equal(snapshots, 1);
+
+  current = memoryTable(columns, [[2]]);
+  assert.deepEqual((await db.query(query)).rows, [[2, 2]]);
+  assert.equal(snapshots, 2);
+});
+
+test('keeps Iceberg UUID string predicates local', async () => {
+  const uuid = 'f79c3e09-677c-4bbd-a479-3f349cb785e7';
+  const table = memoryTable(
+    [{ name: 'id', type: 'string', icebergType: 'uuid' }],
+    [[uuid]],
+  );
+  const pushed: (ScanRequest['where'])[] = [];
+  const db = new SqlSession().register('uuid_rows', {
+    ...table,
+    supportsPredicatePushdown: true,
+    scan(request: ScanRequest) {
+      pushed.push(request.where);
+      if (request.where) {
+        throw new Error('UUID predicates must stay local');
+      }
+      return table.scan(request);
+    },
+  });
+  assert.deepEqual(
+    (await db.query("SELECT id FROM uuid_rows WHERE id = 'abc'")).rows,
+    [],
+  );
+  assert.deepEqual(
+    (await db.query(
+      `SELECT id FROM uuid_rows WHERE id = '${uuid.toUpperCase()}'`,
+    )).rows,
+    [],
+  );
+  assert.deepEqual(pushed, [undefined, undefined]);
+});
+
+test('rejects UUID DELETE predicates that Iceberg cannot evaluate exactly', () => {
+  const uuid = 'f79c3e09-677c-4bbd-a479-3f349cb785e7';
+  const table = memoryTable(
+    [{ name: 'id', type: 'string', icebergType: 'uuid' }],
+    [],
+  );
+  const statement = parseSql(
+    `DELETE FROM uuid_rows WHERE id = '${uuid.toUpperCase()}'`,
+  );
+  if (statement.type !== 'delete') {
+    throw new Error('Expected DELETE statement');
+  }
+  assert.throws(
+    () => mutationRequest(statement, table, []),
+    {
+      sqlCode: 'UNSUPPORTED_FEATURE',
+      message: /requires a WHERE predicate that Iceberg can evaluate exactly/,
+    },
+  );
 });
 
 test('reads Iceberg UUID, binary, fixed, time, and variant through a catalog', async () => {

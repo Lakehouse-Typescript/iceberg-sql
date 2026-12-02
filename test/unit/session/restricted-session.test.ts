@@ -5,7 +5,9 @@ import {
   memoryTable,
   SqlSession,
 } from '../../../src/index.ts';
-import type { SqlCatalog, SqlSessionOptions } from '../../../src/index.ts';
+import type {
+  ScanRequest, SqlCatalog, SqlSessionOptions, TableProvider,
+} from '../../../src/index.ts';
 import { parseSql } from '../../../src/parser/parse.ts';
 
 const denied = { sqlCode: 'ACCESS_DENIED' };
@@ -13,6 +15,18 @@ const orders = memoryTable([
   { name: 'id', type: 'integer' },
   { name: 'reference', type: 'string' },
 ], [[1, "O'Reilly; report"], [2, 'web']]);
+
+class ClassTableProvider implements TableProvider {
+  readonly #source = orders;
+
+  get columns() {
+    return this.#source.columns;
+  }
+
+  scan(request: ScanRequest) {
+    return this.#source.scan(request);
+  }
+}
 
 test('restricted reads bind parameters and use a session-local registry', async () => {
   const reader = new SqlSession({
@@ -33,6 +47,15 @@ test('restricted reads bind parameters and use a session-local registry', async 
   await assert.rejects(reader.query('SELECT 1; SELECT 2'), {
     sqlCode: 'SYNTAX_ERROR',
   });
+});
+
+test('restricted reads preserve class-based table provider methods', async () => {
+  const reader = new SqlSession({ access: 'restricted' })
+    .register('orders', new ClassTableProvider());
+  assert.deepEqual(
+    (await reader.query('SELECT id FROM orders ORDER BY id')).rows,
+    [[1], [2]],
+  );
 });
 
 test('restricted planning applies registry permissions in nested reads', async () => {

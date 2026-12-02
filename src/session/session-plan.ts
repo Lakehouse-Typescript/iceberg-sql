@@ -13,6 +13,9 @@ import type { ReadCount, Relation } from '../query-plan/plan.ts';
 import { selectRelation } from '../query/select/select.ts';
 import type { SelectInput } from '../query/select/select.ts';
 import type { TableProvider } from '../table-source/source.ts';
+import type {
+  IcebergMetadataTable,
+} from '../iceberg/scan/metadata-table-source.ts';
 import { prepareSubqueries } from '../query/subquery/subquery.ts';
 import type { SubqueryPlanner } from '../query/subquery/subquery.ts';
 import { isMetadataTable } from '../iceberg/scan/metadata-table-source.ts';
@@ -58,11 +61,43 @@ export interface FromInput {
   readonly countRows?: ReadCount | undefined;
 }
 
+type ProviderMethod = (...argumentsList: unknown[]) => unknown;
+
+function isProviderMethod(value: unknown): value is ProviderMethod {
+  return typeof value === 'function';
+}
+
+function restrictedTableView(provider: TableProvider): TableProvider {
+  const bound = new WeakMap<ProviderMethod, ProviderMethod>();
+  return new Proxy(provider, {
+    get(_target, property) {
+      if (property === 'columns') {
+        return provider.columns.filter(({ hidden }) => !hidden);
+      }
+      const value: unknown = Reflect.get(provider, property, provider);
+      if (!isProviderMethod(value)) {
+        return value;
+      }
+      const known = bound.get(value);
+      if (known) {
+        return known;
+      }
+      const method: ProviderMethod = (...argumentsList) => {
+        const result: unknown = Reflect.apply(value, provider, argumentsList);
+        return result;
+      };
+      bound.set(value, method);
+      return method;
+    },
+  });
+}
+
 export class SessionPlanner {
   readonly #tables: TableRegistry;
   readonly #limits: ResolvedSqlLimits;
   readonly #restricted: boolean;
   readonly #ctes: SessionCtePlanner;
+  readonly #statementProviders = new WeakMap<TableProvider, TableProvider>();
 
   constructor(
     tables: TableRegistry,
@@ -270,7 +305,10 @@ export class SessionPlanner {
     parameters: SqlRow,
     range?: SnapshotRangeClause,
   ): TableProvider {
-    const registered = resolvedTable(this.#tables, name);
+    const registeredSource = resolvedTable(this.#tables, name);
+    const registered = registeredSource
+      ? this.#snapshotProvider(registeredSource)
+      : undefined;
     if (this.#restricted) {
       if (!registered || snapshot || range) {
         throw new SqlError(
@@ -278,15 +316,13 @@ export class SessionPlanner {
           'Restricted sessions read only the registered table view',
         );
       }
-      return registered;
+      return restrictedTableView(registered);
     }
     const metadata = identifierKey(name.name);
     const provider =
       registered ??
       (name.schema && isMetadataTable(metadata)
-        ? this.#tables
-            .get(registeredTableKey(name.schema))
-            ?.metadataTable?.(metadata)
+        ? this.#metadataTable(name.schema, metadata)
         : undefined);
     if (!provider) {
       throw new SqlError(
@@ -316,6 +352,24 @@ export class SessionPlanner {
       );
     }
     return provider.atSnapshot(snapshotSelection(snapshot, parameters));
+  }
+
+  #snapshotProvider(provider: TableProvider): TableProvider {
+    const known = this.#statementProviders.get(provider);
+    if (known) {
+      return known;
+    }
+    const snapshot = provider.snapshotForStatement?.() ?? provider;
+    this.#statementProviders.set(provider, snapshot);
+    return snapshot;
+  }
+
+  #metadataTable(
+    schema: string,
+    name: IcebergMetadataTable,
+  ): TableProvider | undefined {
+    const parent = this.#tables.get(registeredTableKey(schema));
+    return parent && this.#snapshotProvider(parent).metadataTable?.(name);
   }
 
   from(
