@@ -1,0 +1,414 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import {
+  icebergWriteRows,
+  writableIcebergSource,
+} from '../../../src/iceberg/write/writable-table-source.ts';
+import type {
+  IcebergMutationTable,
+} from '../../../src/iceberg/write/row-mutations.ts';
+import type {
+  IcebergRow,
+} from '../../../src/iceberg/write/writable-table-source.ts';
+import type {
+  AppendRequest,
+  Column,
+  IcebergField,
+  IcebergScanOptions,
+} from '../../../src/table-source/source.ts';
+import type {
+  IcebergSnapshotMetadata,
+} from '../../../src/iceberg/table-metadata.ts';
+import type { SqlRow } from '../../../src/values/values.ts';
+import type {
+  ScanPredicate,
+} from '../../../src/table-source/scan-predicate.ts';
+
+type DetailedIcebergField = IcebergField & {
+  readonly doc?: string;
+  readonly 'initial-default'?: unknown;
+};
+
+const fields: readonly DetailedIcebergField[] = [
+  {
+    id: 1, name: 'id', type: 'long', doc: 'row identity',
+    'initial-default': 0, 'write-default': 1,
+  },
+  { id: 2, name: 'label', type: 'string', 'write-default': null },
+];
+
+interface FixtureOptions {
+  readonly partitionSpec?: IcebergSnapshotMetadata['partition-spec'];
+}
+
+function fixture(options: FixtureOptions = {}) {
+  const calls: unknown[][] = [];
+  const writes: IcebergRow[][] = [];
+  const mutations: unknown[] = [];
+  let schemaFields = [...fields];
+  let metadataLocation = 'metadata-v1';
+  const metadata: IcebergSnapshotMetadata = {
+    'current-schema-id': 0,
+    'current-snapshot-id': 1,
+    snapshots: [{ 'snapshot-id': 1, summary: { 'total-records': '7' } }],
+    ...(options.partitionSpec !== undefined && {
+      'partition-spec': options.partitionSpec,
+    }),
+  };
+  const table: IcebergMutationTable = {
+    get schema() {
+      return { 'schema-id': 0, fields: schemaFields };
+    },
+    get metadata() {
+      return metadata;
+    },
+    get metadataLocation() {
+      return metadataLocation;
+    },
+    exactColumnPredicates: true,
+    async *scanColumns({ columns: requested }: IcebergScanOptions) {
+      calls.push(['scan', requested]);
+      const values: Readonly<Record<string, readonly unknown[]>> = {
+        id: [42n],
+        label: ['answer'],
+      };
+      yield {
+        rowCount: 1,
+        columns: Object.fromEntries(
+          requested.map((name) => [name, values[name] ?? []]),
+        ),
+      };
+    },
+    async runLocalColumnPartitions<T>(
+      scan: IcebergScanOptions,
+      program: URL,
+      input: unknown,
+    ): Promise<readonly T[]> {
+      calls.push(['partitions', scan, program, input]);
+      return [];
+    },
+    async countRows(scan) {
+      calls.push(['count', scan]);
+      return 9n;
+    },
+    async *scanAppends(scan) {
+      calls.push(['appends', scan]);
+      yield { id: 42n };
+    },
+    async *scanChanges(scan) {
+      calls.push(['changes', scan]);
+      yield {
+        row: { id: 42n },
+        type: 'INSERT',
+        snapshotId: 1n,
+        ordinal: 0,
+      };
+    },
+    async *scanMetadata(name, scan) {
+      calls.push(['metadata', name, scan]);
+      yield { snapshot_id: 1n, operation: 'append' };
+    },
+    async append(rows, appendOptions) {
+      calls.push(['append', appendOptions]);
+      const values = await Array.fromAsync(rows);
+      writes.push(values);
+      metadataLocation = `metadata-append-${writes.length}`;
+      return table;
+    },
+    async replacePartitions(rows, replaceOptions) {
+      calls.push(['replace', replaceOptions]);
+      writes.push(await Array.fromAsync(rows));
+      metadataLocation = 'metadata-replaced';
+      return table;
+    },
+    async updateProperties(updates, removals, commandOptions) {
+      calls.push(['properties', updates, removals, commandOptions]);
+      metadataLocation = 'metadata-properties';
+      return table;
+    },
+    async createRef(name, id, type, ifNotExists, commandOptions) {
+      calls.push(['ref', name, id, type, ifNotExists, commandOptions]);
+      return table;
+    },
+    async updateWhere(where, update, updateOptions) {
+      mutations.push(update({ id: 42n, label: 'before' }));
+      calls.push(['update', where, updateOptions]);
+      return table;
+    },
+    async deleteWhere(where, deleteOptions) {
+      calls.push(['delete', where, deleteOptions]);
+      return table;
+    },
+    async updateSchema(edit) {
+      const editor = {
+        addColumn() {},
+        renameColumn(name: string, next: string) {
+          schemaFields = schemaFields.map((field) =>
+            field.name === name ? { ...field, name: next } : field,
+          );
+        },
+        deleteColumn(name: string) {
+          schemaFields = schemaFields.filter((field) => field.name !== name);
+        },
+      };
+      edit(editor);
+      return table;
+    },
+  };
+  return { table, calls, writes, mutations };
+}
+
+async function* inputRows(
+  rows: readonly SqlRow[],
+): AsyncGenerator<SqlRow, void, unknown> {
+  yield* rows;
+}
+
+test('forwards Iceberg reads, counts, ranges, metadata and table actions', async () => {
+  const { table, calls, mutations } = fixture();
+  const provider = writableIcebergSource(table, { estimatedRows: 20 });
+  const id = provider.columns.find(({ name }) => name === 'id');
+  assert(id);
+  assert.equal(provider.estimatedRows, 20);
+
+  const scanned = await Array.fromAsync(provider.scan({ columns: [id] }));
+  assert.equal(scanned[0]?.vectors[0]?.get(0), 42n);
+  assert.equal(await provider.countRows?.({}), 9n);
+
+  const where: ScanPredicate = {
+    op: 'and',
+    predicates: [
+      { op: 'eq', column: ['id'], value: 42n },
+      { op: 'gt', column: ['id'], value: 0n },
+    ],
+  };
+  assert.equal(await provider.countRows?.({ where }), 0n);
+  assert.equal(calls.at(-1)?.[0], 'partitions');
+
+  const historical = provider.atSnapshot?.({ snapshotId: 1n });
+  assert(historical);
+  await Array.fromAsync(historical.scan({ columns: [id] }));
+  assert.deepEqual(calls.find(([kind]) => kind === 'scan')?.[1], ['id']);
+
+  const range = provider.snapshotRange?.('changes', {
+    fromSnapshotExclusive: 1n,
+    toSnapshot: 1n,
+  });
+  assert(range);
+  const changeColumns = range.columns.filter(({ name }) =>
+    name === 'id' || name === '_change_type'
+  );
+  const changes = await Array.fromAsync(range.scan({ columns: changeColumns }));
+  assert.equal(changes[0]?.vectors[1]?.get(0), 'INSERT');
+
+  const snapshots = provider.metadataTable?.('snapshots');
+  assert(snapshots);
+  const snapshotId = snapshots.columns.find(
+    ({ name }) => name === 'snapshot_id',
+  );
+  assert(snapshotId);
+  const metadata = await Array.fromAsync(
+    snapshots.scan({ columns: [snapshotId] }),
+  );
+  assert.equal(metadata[0]?.vectors[0]?.get(0), 1n);
+
+  const skipped = await provider.manage?.({
+    type: 'create-ref', name: 'stable', ref: 'branch', ifNotExists: true,
+  }, []);
+  assert.deepEqual(skipped, {
+    status: 'skipped', metadataLocation: 'metadata-v1',
+  });
+  const applied = await provider.manage?.({
+    type: 'set-properties', properties: { owner: 'analytics' },
+  }, []);
+  assert.deepEqual(applied, {
+    status: 'applied', metadataLocation: 'metadata-properties',
+  });
+  assert.equal(provider.estimatedRows, 7);
+
+  const mutable = writableIcebergSource(table, { estimatedRows: 20 });
+  const mutate = mutable.mutate;
+  assert(mutate);
+  const mutationWhere: ScanPredicate = {
+    op: 'eq', column: ['id'], value: 42n,
+  };
+  await mutate({
+    type: 'update',
+    where: mutationWhere,
+    update: () => ({ label: 'after' }),
+  });
+  assert.deepEqual(mutations, [{ label: 'after' }]);
+  assert.equal(mutable.estimatedRows, 20);
+  await mutate({ type: 'delete', where: mutationWhere });
+  assert.equal(mutable.estimatedRows, 7);
+});
+
+test('appends and replaces rows while tracking estimates and metadata', async () => {
+  const { table, writes } = fixture({
+    partitionSpec: [{ 'source-id': 1, name: 'id', transform: 'identity' }],
+  });
+  const provider = writableIcebergSource(table, { estimatedRows: 10 });
+  const columns: readonly Column[] = [
+    { name: 'id', type: 'bigint' },
+    { name: 'label', type: 'string' },
+  ];
+  const append = provider.append;
+  assert(append);
+  const appended = await append({
+    columns,
+    rows: inputRows([[1n, 'one'], [2n, 'two']]),
+  });
+  assert.deepEqual(appended, {
+    rowsWritten: 2n, metadataLocation: 'metadata-append-1',
+  });
+  assert.deepEqual(writes[0], [
+    { id: 1n, label: 'one' }, { id: 2n, label: 'two' },
+  ]);
+  assert.equal(provider.estimatedRows, 12);
+  await assert.rejects(append({
+    columns: [{ name: 'missing', type: 'bigint' }],
+    rows: inputRows([[3n]]),
+  }), { sqlCode: 'COLUMN_NOT_FOUND' });
+
+  const replacePartitions = provider.replacePartitions;
+  assert(replacePartitions);
+  const replaced = await replacePartitions({
+    columns: [{ name: 'id', type: 'bigint' }],
+    rows: inputRows([[9n]]),
+  });
+  assert.deepEqual(replaced, {
+    rowsWritten: 1n, metadataLocation: 'metadata-replaced',
+  });
+  assert.deepEqual(writes[1], [{ id: 9n }]);
+  assert.equal(provider.estimatedRows, 7);
+
+  const unpartitioned = writableIcebergSource(
+    fixture({ partitionSpec: [] }).table,
+  );
+  const replaceUnpartitioned = unpartitioned.replacePartitions;
+  assert(replaceUnpartitioned);
+  await assert.rejects(replaceUnpartitioned({
+    columns: [{ name: 'id', type: 'bigint' }],
+    rows: inputRows([[1n]]),
+  }), { sqlCode: 'INVALID_OPERATION' });
+
+  const unsupported = fixture();
+  const replace = unsupported.table.replacePartitions;
+  assert(replace);
+  let canReplace = true;
+  Object.defineProperty(unsupported.table, 'replacePartitions', {
+    configurable: true,
+    get: () => canReplace ? replace : undefined,
+  });
+  const queuedProvider = writableIcebergSource(unsupported.table);
+  canReplace = false;
+  const queuedReplace = queuedProvider.replacePartitions;
+  assert(queuedReplace);
+  await assert.rejects(queuedReplace({
+    columns: [{ name: 'id', type: 'bigint' }],
+    rows: inputRows([[3n]]),
+  }), { sqlCode: 'UNSUPPORTED_FEATURE' });
+});
+
+test('rebinds projected columns after a schema change action', async () => {
+  function tableWith(fields: readonly IcebergField[]): IcebergMutationTable {
+    const table: IcebergMutationTable = {
+      schema: { 'schema-id': fields[0]?.id ?? 0, fields },
+      async *scanColumns() {},
+      async append() {
+        return table;
+      },
+      async updateSchema(edit) {
+        let nextFields = [...fields];
+        edit({
+          addColumn() {},
+          renameColumn(name, next) {
+            nextFields = nextFields.map((field) =>
+              field.name === name ? { ...field, name: next } : field,
+            );
+          },
+          deleteColumn(name) {
+            nextFields = nextFields.filter((field) => field.name !== name);
+          },
+        });
+        return tableWith(nextFields);
+      },
+    };
+    return table;
+  }
+
+  const sourceFields: readonly IcebergField[] = [
+    { id: 1, name: 'id', type: 'long' },
+    { id: 2, name: 'label', type: 'string' },
+  ];
+  const selected = sourceFields[0];
+  assert(selected);
+  const provider = writableIcebergSource(tableWith(sourceFields), {
+    fields: [selected],
+  });
+  await provider.manage?.({
+    type: 'rename-column', column: 'id', name: 'renamed_id',
+  }, []);
+  assert.deepEqual(
+    provider.columns.filter(({ hidden }) => !hidden).map(({ name }) => name),
+    ['renamed_id'],
+  );
+});
+
+test('validates write rows and rejects a queued write after schema changes', async () => {
+  const field = fields[0];
+  assert(field);
+  const rows = icebergWriteRows(inputRows([[1n, 'extra']]), [field]);
+  await assert.rejects(Array.fromAsync(rows), {
+    sqlCode: 'INVALID_ARGUMENT',
+    message: /differ from the target column count/,
+  });
+  const invalid = icebergWriteRows(inputRows([['wrong']]), [field]);
+  await assert.rejects(Array.fromAsync(invalid), {
+    sqlCode: 'INVALID_ARGUMENT', message: /INSERT field id at row 1/,
+  });
+
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let changed = false;
+  let schemaFields = [...fields];
+  const table: IcebergMutationTable = {
+    get schema() {
+      return { 'schema-id': Number(changed), fields: schemaFields };
+    },
+    async *scanColumns() {},
+    async append(rowsToWrite) {
+      await Array.fromAsync(rowsToWrite);
+      if (!changed) {
+        started.resolve();
+        await release.promise;
+        changed = true;
+        schemaFields = [{ ...field, name: 'renamed_id' }];
+      }
+      return table;
+    },
+  };
+  const provider = writableIcebergSource(table);
+  const append = provider.append;
+  assert(append);
+  const request: AppendRequest = {
+    columns: [{ name: 'id', type: 'bigint' }],
+    rows: inputRows([[1n]]),
+  };
+  const first = append(request);
+  await started.promise;
+  const queued = append(request);
+  release.resolve();
+  await first;
+  await assert.rejects(queued, {
+    sqlCode: 'INVALID_OPERATION',
+    message: /schema changed while the write was queued/,
+  });
+
+  const stopped = new Error('already cancelled');
+  const controller = new AbortController();
+  controller.abort(stopped);
+  await assert.rejects(append({
+    ...request, signal: controller.signal,
+  }), (error) => error === stopped);
+});

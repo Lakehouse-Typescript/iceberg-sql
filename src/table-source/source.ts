@@ -1,6 +1,6 @@
 import { invalidArgument } from '../shared/errors.ts';
 import type { SqlRow, SqlType, SqlValue } from '../values/values.ts';
-import type { ScanPredicate } from './scan-predicate.ts';
+import type { IcebergPredicate, ScanPredicate } from './scan-predicate.ts';
 import type {
   IcebergMetadataTable,
 } from '../iceberg/scan/metadata-table-source.ts';
@@ -57,6 +57,8 @@ export interface ScanTelemetry {
 export interface TableProvider {
   readonly columns: readonly Column[];
   readonly estimatedRows?: number | undefined;
+  /** Captures the provider view that a query should read for its statement. */
+  snapshotForStatement?(): TableProvider;
   readonly supportsPredicatePushdown?: boolean;
   readonly exactColumnPredicates?: boolean | undefined;
   readonly exposesDecimalCoefficients?: boolean;
@@ -194,7 +196,7 @@ export interface IcebergSnapshotSelection {
 export interface IcebergCountOptions
   extends IcebergSnapshotSelection,
     Partial<ScanTelemetry> {
-  readonly where?: ScanPredicate | undefined;
+  readonly where?: IcebergPredicate | undefined;
   readonly signal?: AbortSignal | undefined;
 }
 

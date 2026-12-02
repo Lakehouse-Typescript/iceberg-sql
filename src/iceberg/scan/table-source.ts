@@ -1,6 +1,9 @@
 import { metadataScanTable } from './metadata-table-source.ts';
 import type { IcebergMetadataTable } from './metadata-table-source.ts';
 import { fieldsAtSnapshot, snapshotRowEstimate } from '../table-metadata.ts';
+import {
+  requireIcebergPredicate,
+} from '../../table-source/scan-predicate.ts';
 import type { ScanPredicate } from '../../table-source/scan-predicate.ts';
 import {
   convertIcebergField,
@@ -162,7 +165,7 @@ function scanOptions(
   return {
     ...snapshot,
     columns,
-    where,
+    where: where && requireIcebergPredicate(where),
     signal,
     ...(decimalRepresentation && { decimalRepresentation }),
   };
@@ -177,6 +180,7 @@ function countReader(
     return;
   }
   return async function ({ where, signal, telemetry }: CountRequest) {
+    const icebergWhere = where && requireIcebergPredicate(where);
     if (
       !workingMemory(signal) && where &&
       'predicates' in where &&
@@ -184,7 +188,12 @@ function countReader(
       table.runLocalColumnPartitions &&
       partitionCollector
     ) {
-      const options = { ...snapshot, columns: [], where, signal };
+      const options = {
+        ...snapshot,
+        columns: [],
+        where: icebergWhere,
+        signal,
+      };
       const counts = await table.runLocalColumnPartitions<bigint>(
         options,
         partitionCollector,
@@ -196,8 +205,8 @@ function countReader(
       }
     }
     return count(
-      where || signal || telemetry || Object.keys(snapshot).length
-        ? { ...snapshot, where, signal, ...telemetry }
+      icebergWhere || signal || telemetry || Object.keys(snapshot).length
+        ? { ...snapshot, where: icebergWhere, signal, ...telemetry }
         : undefined,
     );
   };

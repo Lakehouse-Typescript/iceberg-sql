@@ -27,6 +27,12 @@ const decimalVectorCacheCapacity = 128;
 const decimalVectorCacheHitLimit = 128;
 const binaryIcebergTypes = new Set(['geometry', 'geography']);
 
+function isBinaryIcebergType(type: string): boolean {
+  return binaryIcebergTypes.has(type) ||
+    type.startsWith('geometry(') || type.startsWith('geography(') ||
+    /^fixed\[\s*[1-9]\d*\s*\]$/.test(type);
+}
+
 type IcebergFileValue = Record<
   string,
   string | bigint | Uint8Array | null
@@ -58,10 +64,7 @@ function icebergColumnType(declared: IcebergFieldType): SqlType {
   if (type.startsWith('decimal(')) {
     return 'decimal';
   }
-  if (/^fixed\[\s*[1-9]\d*\s*\]$/.test(type)) {
-    return 'binary';
-  }
-  if (binaryIcebergTypes.has(type)) {
+  if (isBinaryIcebergType(type)) {
     return 'binary';
   }
   switch (type) {
@@ -83,6 +86,7 @@ function icebergColumnType(declared: IcebergFieldType): SqlType {
     case 'time':
     case 'binary':
     case 'variant':
+    case 'unknown':
     case 'file':
     case 'boolean':
     case 'string':
@@ -318,7 +322,7 @@ export function convertIcebergValue(
   value: unknown,
   nanoseconds: boolean,
 ): SqlValue {
-  if (value === null) {
+  if (value === null || type === 'unknown') {
     return null;
   }
   return type === 'file'

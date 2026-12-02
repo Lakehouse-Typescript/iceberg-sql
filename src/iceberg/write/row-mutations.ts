@@ -8,7 +8,10 @@ import type { SqlOperationOptions } from '../catalog/catalog.ts';
 import type {
   MutationRequest, RowAction, RowPatch,
 } from '../../session/mutation.ts';
-import type { ScanPredicate } from '../../table-source/scan-predicate.ts';
+import {
+  requireIcebergPredicate,
+} from '../../table-source/scan-predicate.ts';
+import type { IcebergPredicate } from '../../table-source/scan-predicate.ts';
 import { equal, valueType } from '../../values/values.ts';
 import type { SqlRow, SqlType, SqlValue } from '../../values/values.ts';
 import { requireValue } from '../../shared/require-value.ts';
@@ -38,11 +41,11 @@ export interface NativeMergeOptions extends SqlOperationOptions {
 export interface IcebergMutationTable extends IcebergAppendTable {
   readonly supportsUnmatchedNullMergeKeys?: boolean | undefined;
   deleteWhere?(
-    where: ScanPredicate,
+    where: IcebergPredicate,
     options?: SqlOperationOptions,
   ): Promise<IcebergMutationTable>;
   updateWhere?(
-    where: ScanPredicate,
+    where: IcebergPredicate,
     update: NativeUpdate,
     options?: SqlOperationOptions & { columnFiles?: boolean },
   ): Promise<IcebergMutationTable>;
@@ -121,7 +124,10 @@ export async function applyMutation(
         'This Iceberg table does not support DELETE',
       );
     }
-    return table.deleteWhere(request.where, { signal });
+    return table.deleteWhere(
+      requireIcebergPredicate(request.where),
+      { signal },
+    );
   }
   if (request.type === 'update') {
     if (!table.updateWhere) {
@@ -131,7 +137,7 @@ export async function applyMutation(
       );
     }
     return table.updateWhere(
-      request.where,
+      requireIcebergPredicate(request.where),
       (row) => nativePatch(request.update(sql(row)), native),
       {
         signal,

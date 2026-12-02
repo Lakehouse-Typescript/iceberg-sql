@@ -19,7 +19,7 @@ import {
   isWholeHistoryMetadataTable,
 } from '../scan/metadata-table-source.ts';
 import type { IcebergMetadataTable } from '../scan/metadata-table-source.ts';
-import type { ScanPredicate } from '../../table-source/scan-predicate.ts';
+import type { IcebergPredicate } from '../../table-source/scan-predicate.ts';
 import type {
   IcebergChange,
   IcebergRangeScanOptions,
@@ -98,12 +98,12 @@ export interface IcebergRestCatalog
   ): Promise<PublishedTable>;
   deleteWhere?(
     id: SqlTableIdentifier,
-    where: ScanPredicate,
+    where: IcebergPredicate,
     options?: SqlOperationOptions,
   ): Promise<PublishedTable>;
   updateWhere?(
     id: SqlTableIdentifier,
-    where: ScanPredicate,
+    where: IcebergPredicate,
     update: NativeUpdate,
     options?: SqlOperationOptions & { columnFiles?: boolean },
   ): Promise<PublishedTable>;

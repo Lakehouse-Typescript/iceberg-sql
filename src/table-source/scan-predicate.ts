@@ -13,6 +13,27 @@ export type ScanPredicate =
   | { op: 'in'; column: readonly string[]; values: readonly Literal[] }
   | { op: 'is-null' | 'not-null'; column: readonly string[] };
 
+export type IcebergPredicate =
+  | { op: 'and' | 'or'; predicates: IcebergPredicate[] }
+  | Exclude<ScanPredicate, { op: 'runtime' | 'and' | 'or' }>;
+
+export function requireIcebergPredicate(
+  predicate: ScanPredicate,
+): IcebergPredicate {
+  if (predicate.op === 'runtime') {
+    throw invalidArgument(
+      'Runtime predicates cannot be passed to Iceberg tables',
+    );
+  }
+  if ('predicates' in predicate) {
+    return {
+      op: predicate.op,
+      predicates: predicate.predicates.map(requireIcebergPredicate),
+    };
+  }
+  return predicate;
+}
+
 interface Translation {
   readonly predicate: ScanPredicate;
   readonly exact: boolean;

@@ -1,0 +1,214 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import {
+  catalogError,
+  icebergLocalCatalog,
+} from '../../../src/iceberg/catalog/catalog.ts';
+import type {
+  IcebergLocalCatalog,
+  SqlTableIdentifier,
+} from '../../../src/iceberg/catalog/catalog.ts';
+import type {
+  SqlTableDefinition,
+} from '../../../src/iceberg/catalog/catalog-definition.ts';
+import {
+  createOrReplaceTableAs,
+  tableAs,
+} from '../../../src/iceberg/catalog/catalog-rest-create-table.ts';
+
+const identifier: SqlTableIdentifier = { namespace: ['lake'], name: 'events' };
+const definition: SqlTableDefinition = {
+  schema: { type: 'struct', 'schema-id': 0, fields: [] },
+  properties: { 'format-version': '4', owner: 'analytics' },
+};
+
+async function* inputRows() {
+  yield { id: 1 };
+}
+
+test('adapts local namespace, table, and transaction operations', async () => {
+  const calls: unknown[][] = [];
+  const local: IcebergLocalCatalog = {
+    listNamespaces(parent, options) {
+      calls.push(['namespaces', parent, options]);
+      return [];
+    },
+    listTables(namespace, options) {
+      calls.push(['tables', namespace, options]);
+      return [];
+    },
+    async loadTable(id, options) {
+      calls.push(['load', id, options]);
+      return {
+        schema: { fields: [] },
+        async *scanColumns() {},
+      };
+    },
+    createNamespace(namespace, properties, options) {
+      calls.push(['create-namespace', namespace, properties, options]);
+    },
+    async createTable(id, schema, options) {
+      calls.push(['create', id, schema, options]);
+      return { metadataLocation: 'table.metadata.json' };
+    },
+    async createTransaction(id, schema, work, optionsDefinition, options) {
+      calls.push(['create-tx', id, schema, optionsDefinition, options]);
+      await work({
+        table: {
+          async append(rows, appendOptions) {
+            calls.push(['append', await Array.fromAsync(rows), appendOptions]);
+          },
+        },
+      });
+      return {};
+    },
+    async createOrReplaceTransaction(
+      id,
+      schema,
+      work,
+      optionsDefinition,
+      options,
+    ) {
+      calls.push(['replace-tx', id, schema, optionsDefinition, options]);
+      await work({
+        table: {
+          async append(rows, appendOptions) {
+            calls.push([
+              'replace-append', await Array.fromAsync(rows), appendOptions,
+            ]);
+          },
+        },
+      });
+      return {};
+    },
+  };
+  const signal = new AbortController().signal;
+  const catalog = icebergLocalCatalog(local);
+  catalog.listNamespaces(['lake'], { signal });
+  catalog.listTables(['lake'], { signal });
+  await catalog.loadTable(identifier, { signal });
+  catalog.createNamespace?.(['lake', 'new'], { signal });
+  await catalog.createTable?.(identifier, definition, { signal });
+  await catalog.createTableAs?.(
+    identifier, definition, inputRows(), { signal },
+  );
+  await catalog.createOrReplaceTableAs?.(
+    identifier,
+    definition,
+    inputRows(),
+    { signal },
+  );
+
+  assert.deepEqual(calls[0], ['namespaces', ['lake'], { signal }]);
+  assert.deepEqual(calls[1], ['tables', ['lake'], { signal }]);
+  assert.deepEqual(calls[3], [
+    'create-namespace', ['lake', 'new'], undefined, { signal },
+  ]);
+  assert.deepEqual(calls[4], [
+    'create', identifier, definition.schema,
+    {
+      properties: { owner: 'analytics' },
+      formatVersion: 4,
+      signal,
+    },
+  ]);
+  assert.equal(calls[5]?.[0], 'create-tx');
+  assert.equal(calls[6]?.[0], 'append');
+  assert.equal(calls[7]?.[0], 'replace-tx');
+  assert.equal(calls[8]?.[0], 'replace-append');
+  assert.deepEqual(catalog.listTables(['lake']), []);
+});
+
+test('maps catalog conflict and missing errors while preserving cancellation', () => {
+  assert.equal(catalogError({ status: 409 }, 'exists'), true);
+  assert.equal(catalogError({ status: 404 }, 'missing'), true);
+  assert.equal(
+    catalogError({ code: 'CATALOG_ALREADY_EXISTS' }, 'exists'),
+    true,
+  );
+  assert.equal(catalogError({ code: 'CATALOG_NOT_FOUND' }, 'missing'), true);
+  assert.equal(
+    catalogError({ icebergCode: 'CATALOG_NOT_FOUND' }, 'missing'),
+    true,
+  );
+  assert.equal(
+    catalogError({ icebergCode: 'OTHER', status: 404 }, 'missing'),
+    false,
+  );
+  assert.equal(catalogError({ code: 'OTHER', status: 404 }, 'missing'), true);
+  assert.equal(catalogError(null, 'exists'), false);
+  const reason = new Error('cancelled');
+  const controller = new AbortController();
+  controller.abort(reason);
+  assert.equal(catalogError(reason, 'missing', controller.signal), false);
+  const hostile = Object.defineProperty({}, 'status', {
+    get() {
+      throw new Error('unreadable status');
+    },
+  });
+  assert.equal(catalogError(hostile, 'missing'), false);
+});
+
+test('adapts direct and transactional REST table creation methods', async () => {
+  const calls: unknown[][] = [];
+  const directCreate = tableAs({
+    async createTableAs(id, tableDefinition, rows, options) {
+      calls.push([
+        'direct-create', id, tableDefinition,
+        await Array.fromAsync(rows), options,
+      ]);
+      return {};
+    },
+  });
+  await directCreate?.(
+    identifier, definition, inputRows(), { signal: undefined },
+  );
+
+  const transactionCreate = tableAs({
+    async createTransaction(id, tableDefinition, work, options) {
+      calls.push(['create-transaction', id, tableDefinition, options]);
+      await work({
+        async append(rows, appendOptions) {
+          calls.push(['append', await Array.fromAsync(rows), appendOptions]);
+        },
+      });
+      return {};
+    },
+  });
+  await transactionCreate?.(identifier, definition, inputRows());
+
+  const directReplace = createOrReplaceTableAs({
+    async createOrReplaceTableAs(id, tableDefinition, rows, options) {
+      calls.push([
+        'direct-replace', id, tableDefinition,
+        await Array.fromAsync(rows), options,
+      ]);
+      return {};
+    },
+  });
+  await directReplace?.(identifier, definition, inputRows());
+
+  const transactionReplace = createOrReplaceTableAs({
+    async createOrReplaceTransaction(id, tableDefinition, work, options) {
+      calls.push(['replace-transaction', id, tableDefinition, options]);
+      await work({
+        async append(rows, appendOptions) {
+          calls.push([
+            'replace-append', await Array.fromAsync(rows), appendOptions,
+          ]);
+        },
+      });
+      return {};
+    },
+  });
+  await transactionReplace?.(identifier, definition, inputRows());
+
+  assert.equal(tableAs({}), undefined);
+  assert.equal(createOrReplaceTableAs({}), undefined);
+  assert.equal(calls[0]?.[0], 'direct-create');
+  assert.equal(calls[1]?.[0], 'create-transaction');
+  assert.equal(calls[2]?.[0], 'append');
+  assert.equal(calls[3]?.[0], 'direct-replace');
+  assert.equal(calls[4]?.[0], 'replace-transaction');
+  assert.equal(calls[5]?.[0], 'replace-append');
+});
