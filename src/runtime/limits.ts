@@ -7,8 +7,8 @@ export interface SqlLimits {
   readonly maxRecursionRows?: number | undefined;
   /** Maximum rows collected by query(), also applied to restricted reads. */
   readonly maxResultRows?: number | undefined;
-  /** Estimated bytes retained in tracked execution state per statement. */
-  readonly maxWorkingMemoryBytes?: number | undefined;
+  /** Estimated bytes retained per statement; null disables the budget. */
+  readonly maxWorkingMemoryBytes?: number | null | undefined;
   /** Maximum UTF-16 code units in a SQL statement. */
   readonly maxSqlLength?: number | undefined;
   /** Maximum SQL tokens, excluding comments and whitespace. */
@@ -17,6 +17,22 @@ export interface SqlLimits {
   readonly maxScannedRows?: number | undefined;
   /** Maximum UTF-16 code units in a SQL string value. */
   readonly maxStringLength?: number | undefined;
+}
+
+const sqlLimitNames: readonly (keyof SqlLimits)[] = [
+  'maxRecursionLevel',
+  'maxRecursionRows',
+  'maxResultRows',
+  'maxWorkingMemoryBytes',
+  'maxSqlLength',
+  'maxSqlTokens',
+  'maxScannedRows',
+  'maxStringLength',
+];
+const sqlLimitNameSet = new Set<string>(sqlLimitNames);
+
+function isSqlLimitName(name: string): name is keyof SqlLimits {
+  return sqlLimitNameSet.has(name);
 }
 
 export interface SqlSessionOptions {
@@ -68,8 +84,12 @@ export function checkStringLength(
 const defaultRecursionLevel = 100;
 const defaultRecursionRows = 1_000_000;
 export const defaultMaxStringLength = 1_000_000;
+const fullWorkingMemoryBytes = 256 * 1024 * 1024;
 const restrictedWorkingMemoryBytes = 64 * 1024 * 1024;
-const restrictedDefaults: SqlLimits = {
+const fullDefaults: Partial<Record<keyof SqlLimits, number>> = {
+  maxWorkingMemoryBytes: fullWorkingMemoryBytes,
+};
+const restrictedDefaults: Partial<Record<keyof SqlLimits, number>> = {
   maxRecursionLevel: defaultRecursionLevel,
   maxSqlLength: 16_384,
   maxSqlTokens: 1_024,
@@ -81,21 +101,50 @@ const restrictedDefaults: SqlLimits = {
 
 export function validateLimit(
   name: keyof SqlLimits,
-  value: number | undefined,
+  value: unknown,
 ): number | undefined {
-  if (value !== undefined && (!Number.isSafeInteger(value) || value < 0)) {
+  if (name === 'maxWorkingMemoryBytes' && value === null) {
+    return;
+  }
+  if (value !== undefined &&
+    (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0)) {
     throw invalidArgument(`${name} must be a nonnegative safe integer`);
   }
-  return value;
+  return typeof value === 'number' ? value : undefined;
+}
+
+/** Validates SQL limit keys and values without applying engine defaults. */
+export function validateSqlLimits(
+  limits: unknown,
+): asserts limits is SqlLimits | undefined {
+  if (limits === undefined) {
+    return;
+  }
+  if (!limits || typeof limits !== 'object' || Array.isArray(limits)) {
+    throw invalidArgument('SQL limits must be an options object');
+  }
+  const entries: [string, unknown][] = Object.entries(limits);
+  for (const [name, value] of entries) {
+    if (!isSqlLimitName(name)) {
+      throw invalidArgument(`Unknown SQL limit: ${name}`);
+    }
+    validateLimit(name, value);
+  }
 }
 
 export function resolveLimits(
   limits: SqlLimits | undefined,
   restricted = false,
 ) {
-  const get = (name: keyof SqlLimits) =>
-    validateLimit(name, limits?.[name]) ??
-      (restricted ? restrictedDefaults[name] : undefined);
+  validateSqlLimits(limits);
+  const get = (name: keyof SqlLimits) => {
+    const value = limits?.[name];
+    if (value === null) {
+      return undefined;
+    }
+    return validateLimit(name, value) ??
+      (restricted ? restrictedDefaults[name] : fullDefaults[name]);
+  };
   return {
     maxRecursionLevel: get('maxRecursionLevel'),
     maxRecursionRows: get('maxRecursionRows') ?? defaultRecursionRows,

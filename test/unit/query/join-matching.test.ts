@@ -1,0 +1,346 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import {
+  matchColumns,
+  matchesRows,
+} from '../../../src/query/join/join-matching.ts';
+import type {
+  BuildIndex,
+  JoinEntry,
+  JoinExecutionPlan,
+  JoinInputPlan,
+  JoinMatch,
+} from '../../../src/query/join/join-execution.ts';
+import type { Relation, RowBatch } from '../../../src/query-plan/plan.ts';
+import { hashKey } from '../../../src/values/values.ts';
+import type { HashKey, SqlRow } from '../../../src/values/values.ts';
+import { joinKey } from '../../../src/query/join/join-keys.ts';
+
+function relation(name: string): Relation {
+  return {
+    columns: [
+      { name, type: 'integer' },
+      { name: `${name}_label`, type: 'string' },
+    ],
+    plan: { operator: 'Values' },
+    async *rows() {},
+  };
+}
+
+function joinPlan(
+  type: JoinExecutionPlan['type'],
+  keys: JoinExecutionPlan['keys'] = [[0, 0]],
+): JoinExecutionPlan {
+  return {
+    left: relation('left_id'),
+    right: relation('right_id'),
+    type,
+    keys,
+    leftKeys: keys.map(([left]) => left),
+    rightKeys: keys.map(([, right]) => right),
+    coercions: undefined,
+    predicates: [],
+    predicateSlots: undefined,
+    named: undefined,
+    kept: undefined,
+    project: (row) => row,
+    leftSlots: [],
+    rightSlots: [],
+    preserveLeft: false,
+    preserveRight: false,
+    defaultBuildRight: true,
+    canPropagate: undefined,
+  };
+}
+
+function joinInputs(
+  plan: JoinExecutionPlan,
+  keepProbe = false,
+): JoinInputPlan {
+  return {
+    buildRight: true,
+    build: plan.right,
+    probe: plan.left,
+    buildKeys: plan.rightKeys,
+    probeKeys: plan.leftKeys,
+    buildFilters: [],
+    probeFilters: [],
+    keepBuild: false,
+    keepProbe,
+    combine: (probe, build) => probe.concat(build),
+  };
+}
+
+function indexFor(entries: JoinEntry[]): BuildIndex {
+  const key = joinKey([1], [0]);
+  assert(key !== null);
+  return new Map([[key, entries]]);
+}
+
+function singleIndexFor(entry: JoinEntry): BuildIndex {
+  const key = joinKey([1], [0]);
+  assert(key !== null);
+  return new Map([[key, entry]]);
+}
+
+function probeRows(rows: readonly SqlRow[]): RowBatch {
+  return rows;
+}
+
+async function* asyncProbeRows(
+  rows: readonly SqlRow[],
+): AsyncGenerator<SqlRow, void, unknown> {
+  yield* rows;
+}
+
+test('yields cooperatively while probing a large column join batch', async () => {
+  const signal = new AbortController().signal;
+  const candidates = [{ row: ['first'] }, { row: ['second'] }];
+  const index = new Map([[hashKey(1), candidates]]);
+  const rows = await Array.fromAsync(matchColumns(
+    0,
+    {
+      rowCount: 1_024,
+      vectors: [{ get: () => 1 }],
+    },
+    index,
+    () => undefined,
+    signal,
+    (_vectors, row, key, entry) => [row, key, entry.row[0] ?? null],
+  ));
+  assert.equal(rows.length, 2_048);
+  assert.deepEqual(rows[0], [0, 1, 'first']);
+  assert.deepEqual(rows[1], [0, 1, 'second']);
+  assert.deepEqual(rows.at(-1), [1_023, 1, 'second']);
+});
+
+test('matches synchronous rows for keyed, nested-loop, and outer joins', async () => {
+  const entries: JoinEntry[] = [
+    { row: [1, 'first'] },
+    { row: [1, 'second'] },
+  ];
+  const matching: JoinMatch = (row, entry) =>
+    row[0] === entry.row[0] ? row.concat(entry.row) : undefined;
+  const inner = joinPlan('INNER JOIN');
+  const matchInner = matchesRows(
+    inner, joinInputs(inner), entries, indexFor(entries), matching,
+  );
+  assert.deepEqual(
+    await Array.fromAsync(matchInner(probeRows([
+      [1, 'probe'], [2, 'miss'], [null, 'null'],
+    ]))),
+    [
+      [1, 'probe', 1, 'first'],
+      [1, 'probe', 1, 'second'],
+    ],
+  );
+
+  const left = joinPlan('LEFT JOIN');
+  const matchLeft = matchesRows(
+    left, joinInputs(left, true), entries, indexFor(entries), matching,
+  );
+  assert.deepEqual(
+    await Array.fromAsync(matchLeft(probeRows([
+      [1, 'probe'], [2, 'miss'], [null, 'null'],
+    ]))),
+    [
+      [1, 'probe', 1, 'first'],
+      [1, 'probe', 1, 'second'],
+      [2, 'miss', null, null],
+      [null, 'null', null, null],
+    ],
+  );
+
+  const nested = joinPlan('CROSS JOIN', []);
+  const matchNested = matchesRows(
+    nested, joinInputs(nested), entries, new Map(), matching,
+  );
+  assert.deepEqual(
+    await Array.fromAsync(matchNested(probeRows([[1, 'probe']]))),
+    [
+      [1, 'probe', 1, 'first'],
+      [1, 'probe', 1, 'second'],
+    ],
+  );
+
+  const singleIndex = singleIndexFor(entries[0] ?? { row: [1, 'fallback'] });
+  const singleMatch = matchesRows(
+    inner,
+    joinInputs(inner),
+    entries,
+    singleIndex,
+    matching,
+  );
+  assert.deepEqual(
+    await Array.fromAsync(singleMatch(probeRows([[1, 'probe']]))),
+    [[1, 'probe', 1, 'first']],
+  );
+
+  const semi = joinPlan('SEMI JOIN');
+  const matchSemi = matchesRows(
+    semi, joinInputs(semi), entries, indexFor(entries), matching,
+  );
+  assert.deepEqual(
+    await Array.fromAsync(matchSemi(probeRows([[1, 'probe'], [2, 'miss']]))),
+    [[1, 'probe', 1, 'first']],
+  );
+
+  const anti = joinPlan('ANTI JOIN');
+  const matchAnti = matchesRows(
+    anti,
+    joinInputs(anti),
+    entries,
+    indexFor(entries),
+    (row, entry) => row[0] === entry.row[0] ? row : undefined,
+  );
+  assert.deepEqual(
+    await Array.fromAsync(matchAnti(probeRows([[1, 'found'], [2, 'miss']]))),
+    [[2, 'miss']],
+  );
+});
+
+test('implements SEMI and ANTI matching for async rows and cancellation', async () => {
+  const entries: JoinEntry[] = Array.from({ length: 1_024 }, (_, index) => ({
+    row: [1, index],
+  }));
+  let visited = 0;
+  const matching: JoinMatch = (row, entry) => {
+    visited++;
+    return entry.row[1] === 1_023 ? row : undefined;
+  };
+  const semi = joinPlan('SEMI JOIN');
+  const signal = new AbortController().signal;
+  const matchSemi = matchesRows(
+    semi, joinInputs(semi), entries, indexFor(entries), matching, signal,
+  );
+  assert.deepEqual(
+    await Array.fromAsync(
+      matchSemi(asyncProbeRows([[1, 'found'], [2, 'miss']])),
+    ),
+    [[1, 'found']],
+  );
+  assert.equal(visited, 1_024);
+
+  const anti = joinPlan('ANTI JOIN');
+  const matchAnti = matchesRows(
+    anti,
+    joinInputs(anti),
+    entries,
+    indexFor(entries),
+    (row, entry) => row[0] === entry.row[0] ? row : undefined,
+  );
+  assert.deepEqual(
+    await Array.fromAsync(
+      matchAnti(asyncProbeRows([[1, 'found'], [2, 'miss']])),
+    ),
+    [[2, 'miss']],
+  );
+
+  const single = entries[0];
+  assert(single);
+  const singleSemi = matchesRows(
+    semi,
+    joinInputs(semi),
+    [single],
+    singleIndexFor(single),
+    (row, entry) => row[0] === entry.row[0] ? row : undefined,
+    signal,
+  );
+  assert.deepEqual(
+    await Array.fromAsync(singleSemi(asyncProbeRows([[1, 'found']]))),
+    [[1, 'found']],
+  );
+
+  const outer = joinPlan('LEFT JOIN');
+  const matchOuter = matchesRows(
+    outer,
+    joinInputs(outer, true),
+    entries,
+    indexFor(entries),
+    matching,
+    signal,
+  );
+  assert.deepEqual(
+    await Array.fromAsync(matchOuter(asyncProbeRows([[2, 'miss']]))),
+    [[2, 'miss', null, null]],
+  );
+
+  const asyncRowsPlan = joinPlan('CROSS JOIN', []);
+  const matchAsyncRows = matchesRows(
+    asyncRowsPlan,
+    joinInputs(asyncRowsPlan),
+    [],
+    new Map(),
+    matching,
+    signal,
+  );
+  const manyProbeRows = Array.from({ length: 1_024 }, (_, index) => [index]);
+  assert.deepEqual(
+    await Array.fromAsync(matchAsyncRows(asyncProbeRows(manyProbeRows))),
+    [],
+  );
+
+  const controller = new AbortController();
+  const reason = new Error('stop matching rows');
+  controller.abort(reason);
+  const aborted = matchesRows(
+    semi, joinInputs(semi), entries, indexFor(entries), matching,
+    controller.signal,
+  );
+  await assert.rejects(
+    Array.fromAsync(aborted(asyncProbeRows([[1, 'found']]))),
+    (error: unknown) => error === reason,
+  );
+});
+
+test('matches columns through vector projection and skips missing keys', async () => {
+  const bucket: JoinEntry[] = [
+    { row: [1, 'first'] },
+    { row: [1, 'second'] },
+  ];
+  const key = hashKey(1);
+  const index = new Map<HashKey, JoinEntry | JoinEntry[]>();
+  index.set(key, bucket);
+  index.set(hashKey(2), { row: [2, 'single'] });
+  const batch = {
+    rowCount: 4,
+    vectors: [
+      { get: (row: number) => [null, 1, 2, 1][row] ?? null },
+      { get: (row: number) => ['null', 'a', 'b', 'c'][row] ?? null },
+    ],
+  };
+  const rows = await Array.fromAsync(matchColumns(
+    0,
+    batch,
+    index,
+    (probe, entry) => probe.concat(entry.row),
+  ));
+  assert.deepEqual(rows, [
+    [1, 'a', 1, 'first'],
+    [1, 'a', 1, 'second'],
+    [2, 'b', 2, 'single'],
+    [1, 'c', 1, 'first'],
+    [1, 'c', 1, 'second'],
+  ]);
+
+  const projected = await Array.fromAsync(matchColumns(
+    0,
+    batch,
+    index,
+    () => undefined,
+    undefined,
+    (_vectors, row, value, entry) => [row, value, entry.row[1] ?? null],
+  ));
+  assert.deepEqual(projected, [
+    [1, 1, 'first'],
+    [1, 1, 'second'],
+    [2, 2, 'single'],
+    [3, 1, 'first'],
+    [3, 1, 'second'],
+  ]);
+
+  await assert.rejects(
+    Array.fromAsync(matchColumns(3, batch, index, () => undefined)),
+    { sqlCode: 'INTERNAL_ERROR', message: /Missing join probe key vector/ },
+  );
+});

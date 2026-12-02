@@ -31,7 +31,10 @@ export type {
   TableCommandResult,
   TableProvider,
 } from './table-source/source.ts';
-export type { ScanPredicate } from './table-source/scan-predicate.ts';
+export type {
+  IcebergPredicate,
+  ScanPredicate,
+} from './table-source/scan-predicate.ts';
 export type {
   IcebergChange,
   IcebergRangeRead,
@@ -78,7 +81,7 @@ export type {
 } from './session/mutation.ts';
 export { getSqlErrorCode, SqlError, SqlSyntaxError } from './shared/errors.ts';
 export type { SqlErrorCode } from './shared/errors.ts';
-export { SqlLimitError } from './runtime/limits.ts';
+export { SqlLimitError, validateSqlLimits } from './runtime/limits.ts';
 export type { SqlLimits, SqlSessionOptions } from './runtime/limits.ts';
 export {
   binary, date, decimal, file, formatDate, formatDecimal, time,

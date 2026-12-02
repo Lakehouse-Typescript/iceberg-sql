@@ -34,6 +34,15 @@ test('working memory limits sorts, joins, and windows in streaming reads', async
   await rejectsMemory(db.query(`EXPLAIN ANALYZE ${order}`), 'Sort');
 });
 
+test('null disables the default working memory budget', async () => {
+  const db = new SqlSession({
+    limits: { maxWorkingMemoryBytes: null },
+  }).register('numbers', numbers);
+  const plan = await db.explainAnalyze(order);
+  assert.equal(plan.peakWorkingMemoryBytes, undefined);
+  assert.deepEqual((await db.query(order)).rows, [[1], [2], [3], [4]]);
+});
+
 test('query collection counts value bytes and closes a scan on exhaustion', async () => {
   const table = memoryTable([{ name: 'text', type: 'string' }],
     [['x'.repeat(1024)], ['second']], 1);

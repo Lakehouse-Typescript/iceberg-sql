@@ -3,6 +3,11 @@ import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { SqlSession } from '../../../src/index.ts';
 import type { IcebergScanTable, QueryResult } from '../../../src/index.ts';
+import { flattenBatches } from '../../../src/query-plan/plan.ts';
+import type { Relation, RowBatch } from '../../../src/query-plan/plan.ts';
+import { analyzePlan, profiled } from '../../../src/runtime/profile.ts';
+import type { ScopeColumn } from '../../../src/expression/expression.ts';
+import type { SqlRow } from '../../../src/values/values.ts';
 
 function profileRows({ columns, rows }: QueryResult) {
   return rows.map((row) =>
@@ -58,14 +63,17 @@ test('analyzes planning, first row and completion on both entry points', async (
   assert.equal(emptyRoot?.first_row_ms, null);
 });
 
-test('reports distinct storage paths separately from data files', async () => {
+test('reports scan and exact-count read telemetry', async () => {
   const db = new SqlSession().attachCatalog('lake', {
     listNamespaces: () => [],
     listTables: () => [],
     async loadTable() {
       return {
         schema: { fields: [{ name: 'id', type: 'int' }] },
-        async *scanColumns({ readObserver, dataFileObserver }) {
+        async *scanColumns({
+          readObserver,
+          dataFileObserver,
+        }) {
           dataFileObserver?.('data');
           dataFileObserver?.('cached');
           readObserver?.('data', 7);
@@ -73,6 +81,16 @@ test('reports distinct storage paths separately from data files', async () => {
           readObserver?.('delete', 13);
           readObserver?.('empty', 0);
           yield { rowCount: 1, columns: { id: [1] } };
+        },
+        async countRows({
+          readObserver,
+          dataFileObserver,
+          metricsReporter,
+        } = {}) {
+          dataFileObserver?.('count.parquet');
+          readObserver?.('count.parquet', 12);
+          metricsReporter?.({ skippedDataFiles: 2 });
+          return 9n;
         },
       } satisfies IcebergScanTable;
     },
@@ -85,6 +103,71 @@ test('reports distinct storage paths separately from data files', async () => {
   assert.equal(scan.bytesRead, 31n);
   const [, scanRow] = profileRows(await db.query(`EXPLAIN ANALYZE ${sql}`));
   assert.equal(scanRow?.storage_paths_read, 2n);
+
+  const profile = await db.explainAnalyze(
+    'SELECT count(*) FROM lake.default.events',
+  );
+  const countScan = profile.inputs?.[0];
+  assert.equal(profile.outputRows, 1n);
+  assert.equal(countScan?.operator, 'Scan');
+  assert.equal(countScan?.filesRead, 1n);
+  assert.equal(countScan?.storagePathsRead, 1n);
+  assert.equal(countScan?.bytesRead, 12n);
+  assert.equal(countScan?.filesPruned, 2n);
+});
+
+test('profiles asynchronous row batches and closes an interrupted batch', async () => {
+  let view: Relation;
+  const columns: readonly ScopeColumn[] = [
+    { name: 'id', type: 'integer' },
+  ];
+  const source: Relation = {
+    columns,
+    plan: { operator: 'AsyncBatches' },
+    batches: async function*(): AsyncGenerator<
+      RowBatch<SqlRow>, void, unknown
+    > {
+      yield (async function*(): AsyncGenerator<SqlRow, void, unknown> {
+        yield [1];
+        yield [2];
+      })();
+    },
+    async *rows(signal) {
+      const read = view.batches;
+      if (read) {
+        yield* flattenBatches(read(signal), signal);
+      }
+    },
+  };
+  view = profiled(source);
+
+  const profile = await analyzePlan(view);
+  assert.equal(profile.outputRows, 2n);
+
+  const abort = new AbortController();
+  const reason = new Error('Stop after the first async batch row');
+  let closed = false;
+  const interrupted: Relation = {
+    ...source,
+    batches: async function*(): AsyncGenerator<
+      RowBatch<SqlRow>, void, unknown
+    > {
+      yield (async function*(): AsyncGenerator<SqlRow, void, unknown> {
+        try {
+          yield [1];
+          abort.abort(reason);
+          yield [2];
+        } finally {
+          closed = true;
+        }
+      })();
+    },
+  };
+  view = profiled(interrupted);
+  await assert.rejects(
+    analyzePlan(view, abort.signal), (error) => error === reason,
+  );
+  assert.equal(closed, true);
 });
 
 test('preserves the cancellation reason when a scan finishes without a row', async () => {
