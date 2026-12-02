@@ -1,4 +1,4 @@
-import { invalidArgument, SqlError } from '../shared/errors.ts';
+import { SqlError } from '../shared/errors.ts';
 import type {
   From,
   QName,
@@ -6,7 +6,6 @@ import type {
   SelectStatement,
   SnapshotClause,
   SnapshotRangeClause,
-  WithStatement,
 } from '../parser/ast.ts';
 import type { ScopeColumn } from '../expression/expression.ts';
 import { namedJoinColumns } from '../query/join/join.ts';
@@ -20,14 +19,12 @@ import { isMetadataTable } from '../iceberg/scan/metadata-table-source.ts';
 import {
   snapshotRangeSelection, snapshotSelection,
 } from '../iceberg/scan/snapshot-selection.ts';
+import { identifierKey } from '../parser/identifiers.ts';
 import {
   registeredTableKey,
   resolvedTable,
   tableName,
-  tableReferenceCount,
 } from './table-references.ts';
-import { identifierKey } from '../parser/identifiers.ts';
-import { recursiveRelation, recursiveTerms } from './recursive-cte.ts';
 import { orderQuery, setRelation } from './set-operation.ts';
 import { unnestColumns } from './unnest.ts';
 import type { SqlRow } from '../values/values.ts';
@@ -36,12 +33,12 @@ import {
   drainInput,
   partitionDemand,
   rename,
-  reuse,
   valuesRelation,
 } from './session-relations.ts';
 import type { TableRegistry } from './session-catalogs.ts';
 import { planFrom } from './session-from.ts';
 import type { ResolvedSqlLimits } from '../runtime/limits.ts';
+import { SessionCtePlanner } from './session-cte-planner.ts';
 
 export type CommonTables = ReadonlyMap<string, Relation>;
 export type DerivedSource = Extract<From, { type: 'statement' }>;
@@ -65,6 +62,7 @@ export class SessionPlanner {
   readonly #tables: TableRegistry;
   readonly #limits: ResolvedSqlLimits;
   readonly #restricted: boolean;
+  readonly #ctes: SessionCtePlanner;
 
   constructor(
     tables: TableRegistry,
@@ -74,6 +72,11 @@ export class SessionPlanner {
     this.#tables = tables;
     this.#limits = limits;
     this.#restricted = restricted;
+    this.#ctes = new SessionCtePlanner(
+      (statement, parameters, scoped) =>
+        this.plan(statement, parameters, scoped),
+      limits,
+    );
   }
 
   get maxStringLength(): number {
@@ -88,7 +91,7 @@ export class SessionPlanner {
   ): Relation {
     switch (statement.type) {
       case 'with':
-        return this.#with(statement, parameters, tables);
+        return this.#ctes.plan(statement, parameters, tables);
       case 'values':
         return valuesRelation(
           statement, parameters, this.#limits.maxStringLength,
@@ -143,74 +146,6 @@ export class SessionPlanner {
         );
       }
     }
-  }
-
-  #with(
-    statement: WithStatement,
-    parameters: SqlRow,
-    tables: CommonTables,
-  ): Relation {
-    const scoped = new Map(tables);
-    const current = new Set<string>();
-    for (const [
-      index,
-      { alias, columns, maxRecursionLevel, statement: query },
-    ] of statement.bind.entries()) {
-      const key = identifierKey(alias.name);
-      if (current.has(key)) {
-        throw invalidArgument('Duplicate CTE: ' + alias.name);
-      }
-      current.add(key);
-      const recursive =
-        statement.recursive && recursiveTerms(query, alias.name);
-      if (recursive) {
-        const prior = new Map(scoped);
-        const anchor = rename(
-          this.plan(recursive.anchor, parameters, prior),
-          alias.name,
-          columns,
-        );
-        if (columns && columns.length !== anchor.columns.length) {
-          throw invalidArgument(
-            `Recursive CTE ${alias.name} requires one alias per output column`,
-          );
-        }
-        const planStep = (previous: Relation) =>
-          this.plan(
-            recursive.step,
-            parameters,
-            new Map(prior).set(key, previous),
-          );
-        scoped.set(
-          key,
-          recursiveRelation(
-            alias.name,
-            anchor,
-            planStep,
-            this.#limits,
-            maxRecursionLevel,
-          ),
-        );
-      } else {
-        const relation = rename(
-          this.plan(query, parameters, scoped),
-          alias.name,
-          columns,
-        );
-        const references =
-          tableReferenceCount(statement.in, alias.name) +
-          statement.bind
-            .slice(index + 1)
-            .reduce(
-              (count, binding) =>
-                count +
-                tableReferenceCount(binding.statement, alias.name),
-              0,
-            );
-        scoped.set(key, references === 1 ? relation : reuse(relation));
-      }
-    }
-    return this.plan(statement.in, parameters, scoped);
   }
 
   #derivedPlanner(

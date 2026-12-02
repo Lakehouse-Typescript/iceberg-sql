@@ -36,7 +36,7 @@ import {
 } from '../values/decimal-type.ts';
 import type { DecimalType } from '../values/decimal-type.ts';
 import { sameIdentifier } from '../parser/identifiers.ts';
-import { subqueryMemory } from '../runtime/working-memory.ts';
+import { subqueryMemory, workingMemory } from '../runtime/working-memory.ts';
 import { checkResultRows } from '../runtime/query-limits.ts';
 import {
   cooperativeYield,
@@ -194,8 +194,12 @@ function containsRecursion(plan: PlanStep): boolean {
   return recursive;
 }
 
-export function reuse(relation: Relation, retainRankLimit = false): Relation {
-  if (containsRecursion(relation.plan)) {
+export function reuse(
+  relation: Relation,
+  retainRankLimit = false,
+  statementLifetime = false,
+): Relation {
+  if (containsRecursion(relation.plan) && !statementLifetime) {
     return relation;
   }
   let cache: Promise<SqlRow[]> | undefined;
@@ -211,7 +215,9 @@ export function reuse(relation: Relation, retainRankLimit = false): Relation {
     async *rows(signal) {
       cache ??= (async () => {
         const result: SqlRow[] = [];
-        const memory = subqueryMemory(signal, 'CommonTable');
+        const memory = statementLifetime
+          ? workingMemory(signal)?.reserve('CommonTable')
+          : subqueryMemory(signal, 'CommonTable');
         let count = 0;
         try {
           for await (const row of relation.rows(signal)) {
