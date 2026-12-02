@@ -60,6 +60,7 @@ export interface TableProvider {
   /** Captures the provider view that a query should read for its statement. */
   snapshotForStatement?(): TableProvider;
   readonly supportsPredicatePushdown?: boolean;
+  readonly supportsBranchWrites?: boolean;
   readonly exactColumnPredicates?: boolean | undefined;
   readonly exposesDecimalCoefficients?: boolean;
   scan(request: ScanRequest): AsyncIterable<ColumnBatch, unknown, unknown>;
@@ -90,7 +91,9 @@ export type CountRequest = Omit<ScanRequest, 'columns' | 'collectPartitions'>;
 
 export interface AppendRequest {
   readonly columns: readonly Column[];
+  readonly sourceColumns?: readonly Column[] | undefined;
   readonly rows: AsyncIterable<SqlRow, unknown, unknown>;
+  readonly branch?: string | undefined;
   readonly signal?: AbortSignal | undefined;
 }
 

@@ -15,7 +15,11 @@ import type {
 } from '../../../src/iceberg/catalog/catalog.ts';
 import type {
   IcebergScanOptions,
+  IcebergRangeScanOptions,
 } from '../../../src/table-source/source.ts';
+import type {
+  IcebergPartitionField,
+} from '../../../src/iceberg/table-metadata.ts';
 import type { SchemaEdit } from '../../../src/iceberg/write/table-command.ts';
 import type {
   IcebergRow,
@@ -62,19 +66,34 @@ async function* emptyRows(): AsyncGenerator<IcebergRow, void, unknown> {}
 const id: SqlTableIdentifier = { namespace: ['default'], name: 'items' };
 
 type WritableCatalogTable = CatalogTable & {
+  readonly supportsUnmatchedNullMergeKeys?: boolean | undefined;
   append(
     rows: AsyncIterable<IcebergRow, unknown, unknown>,
     options?: SqlOperationOptions,
-  ): Promise<CatalogTable>;
+  ): Promise<WritableCatalogTable>;
+  updatePartitionSpec?(
+    fields: readonly IcebergPartitionField[],
+    options?: SqlOperationOptions,
+  ): Promise<WritableCatalogTable>;
 };
 
 function hasAppend(table: CatalogTable): table is WritableCatalogTable {
   return 'append' in table && typeof table.append === 'function';
 }
 
+function hasMethod(value: object, name: string): boolean {
+  return typeof Object.getOwnPropertyDescriptor(value, name)?.value ===
+    'function';
+}
+
 test('pins REST reads to the metadata returned by a write', async () => {
   const scanSnapshots: (number | bigint | undefined)[] = [];
   const countSnapshots: (number | bigint | undefined)[] = [];
+  const rangeSettings: IcebergRangeScanOptions[] = [];
+  const partitionUpdates: (SqlOperationOptions & {
+    expectedSpecId?: number;
+  })[] = [];
+  const creationCalls: unknown[][] = [];
   const before = table('before', 9n, scanSnapshots, countSnapshots);
   const latest = table('latest', 11n, scanSnapshots, countSnapshots);
   const publishedSchema = {
@@ -84,26 +103,107 @@ test('pins REST reads to the metadata returned by a write', async () => {
   const publishedMetadata = {
     'current-schema-id': 1,
     'current-snapshot-id': 10n,
+    'default-spec-id': 3,
     schema: publishedSchema,
     schemas: [publishedSchema],
     snapshots: [{ 'snapshot-id': 10n, 'schema-id': 1 }],
   };
+  const writeMethod = async () => ({ metadata: publishedMetadata });
   let loads = 0;
   const catalog: IcebergRestCatalog = {
-    listNamespaces: () => [],
+    supportsUnmatchedNullMergeKeys: true,
+    async *listNamespaces() {
+      yield ['default'];
+    },
     listTables: () => [],
+    createNamespace(namespace, properties, options) {
+      creationCalls.push([namespace, properties, options]);
+    },
+    async createTable(tableId, definition, options) {
+      creationCalls.push([tableId, definition, options]);
+      return { metadata: publishedMetadata };
+    },
     async loadTable() {
       return loads++ === 0 ? before : latest;
     },
-    async append() {
+    append: writeMethod,
+    replacePartitions: writeMethod,
+    deleteWhere: writeMethod,
+    updateWhere: writeMethod,
+    mergeInto: writeMethod,
+    updateSchema: writeMethod,
+    updateProperties: writeMethod,
+    updateConstraints: writeMethod,
+    validateConstraints: writeMethod,
+    upgrade: writeMethod,
+    async updatePartitionSpec(_id, _fields, options) {
+      partitionUpdates.push(options ?? {});
       return { metadata: publishedMetadata };
     },
+    createRef: writeMethod,
+    fastForwardBranch: writeMethod,
+    rollback: writeMethod,
+    rollbackToTime: writeMethod,
+    compact: writeMethod,
+    rewriteManifests: writeMethod,
+    expireSnapshots: writeMethod,
+    async *scanAppends(_id, options) {
+      rangeSettings.push(options);
+      yield { path: 'append.parquet' };
+    },
+    async *scanChanges(_id, options) {
+      rangeSettings.push(options);
+      yield {
+        row: { value: 10n },
+        type: 'INSERT',
+        snapshotId: 10n,
+        ordinal: 0,
+      };
+    },
   };
-  const loaded = await icebergRestCatalog(catalog).loadTable(id);
+  const rest = icebergRestCatalog(catalog);
+  assert.deepEqual(await Array.fromAsync(await rest.listNamespaces([])), [
+    ['default'],
+  ]);
+  const signal = new AbortController().signal;
+  await rest.createNamespace?.(['default', 'analytics'], { signal });
+  await rest.createTable?.(
+    id,
+    { schema: { type: 'struct', 'schema-id': 0, fields: [] } },
+    { signal },
+  );
+  assert.deepEqual(creationCalls, [
+    [['default', 'analytics'], undefined, { signal }],
+    [id, { schema: { type: 'struct', 'schema-id': 0, fields: [] } }, {
+      signal,
+    }],
+  ]);
+  const loaded = await rest.loadTable(id);
   assert(hasAppend(loaded));
   const published = await loaded.append(emptyRows());
 
   assert.equal(published.schema.fields[0]?.name, 'published');
+  assert.equal(published.supportsUnmatchedNullMergeKeys, true);
+  for (const method of [
+    'replacePartitions',
+    'deleteWhere',
+    'updateWhere',
+    'mergeInto',
+    'updateSchema',
+    'updateProperties',
+    'updateConstraints',
+    'validateConstraints',
+    'upgrade',
+    'createRef',
+    'fastForwardBranch',
+    'rollback',
+    'rollbackToTime',
+    'compact',
+    'rewriteManifests',
+    'expireSnapshots',
+  ]) {
+    assert.equal(hasMethod(published, method), true);
+  }
   const batches = await Array.fromAsync(
     published.scanColumns({ columns: ['published'] }),
   );
@@ -119,6 +219,28 @@ test('pins REST reads to the metadata returned by a write', async () => {
   assert.equal(await published.countRows?.({ snapshotId: 8n }), 8n);
   assert.deepEqual(scanSnapshots, [10n, 8n]);
   assert.deepEqual(countSnapshots, [10n, 8n]);
+
+  const range = {
+    fromSnapshotExclusive: 9n,
+    toSnapshot: 10n,
+    columns: ['published'],
+  };
+  assert.deepEqual(
+    await Array.fromAsync(published.scanAppends?.(range) ?? []),
+    [{ path: 'append.parquet' }],
+  );
+  assert.deepEqual(
+    await Array.fromAsync(published.scanChanges?.(range) ?? []),
+    [{
+      row: { value: 10n },
+      type: 'INSERT',
+      snapshotId: 10n,
+      ordinal: 0,
+    }],
+  );
+  await published.updatePartitionSpec?.([], { signal });
+  assert.deepEqual(rangeSettings, [range, range]);
+  assert.deepEqual(partitionUpdates, [{ signal, expectedSpecId: 3 }]);
 });
 
 test('uses the published schema while pinning a post-schema-write snapshot', async () => {

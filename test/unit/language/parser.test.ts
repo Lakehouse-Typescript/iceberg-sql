@@ -7,6 +7,7 @@ import {
   decimal,
   memoryTable,
 } from '../../../src/index.ts';
+import { parseSql, parseTableIdentifier } from '../../../src/parser/parse.ts';
 
 test('matches LIKE patterns and validates operands and escape characters', async () => {
   const db = new SqlSession();
@@ -252,6 +253,27 @@ test('composes inline VALUES with joins, set operations, and pagination', async 
   assert.deepEqual(page.rows, [[2]]);
 });
 
+test('parses grouping forms and wrapped snapshot table sources', () => {
+  const queries = [
+    'SELECT a, b, count(*) FROM t GROUP BY a, b WITH ROLLUP',
+    'SELECT a, b, count(*) FROM t GROUP BY a, b WITH CUBE',
+    'SELECT a, b, count(*) FROM t GROUP BY (a, b)',
+    'SELECT a, count(*) FROM t GROUP BY (a)',
+    'SELECT a, count(*) FROM t GROUP BY GROUPING SETS ((a), ())',
+  ];
+  for (const query of queries) {
+    assert.equal(parseSql(query).type, 'select');
+  }
+  assert.equal(
+    parseSql('SELECT * FROM TABLE(TABLE_CHANGES(t, 1, 2))').type,
+    'select',
+  );
+  assert.equal(
+    parseSql('SELECT * FROM TABLE(TABLE_APPENDS(t, 1, 2))').type,
+    'select',
+  );
+});
+
 test('validates inline VALUES row widths, alias counts, and qualifiers', async () => {
   const db = new SqlSession();
   for (const sql of [
@@ -379,5 +401,62 @@ test('rejects OUTER before LEFT SEMI and LEFT ANTI joins', async () => {
       ),
       { sqlCode: 'SYNTAX_ERROR', message: /OUTER is not valid/ },
     );
+  }
+});
+
+test('parses catalog DDL, partition transforms, and mutation variants', () => {
+  const statements = [
+    'ALTER TABLE t ALTER COLUMN c SET DEFAULT 1',
+    'ALTER TABLE t ALTER COLUMN c DROP DEFAULT',
+    'ALTER TABLE t SET IDENTIFIER FIELDS id',
+    "ALTER TABLE t SET TBLPROPERTIES ('owner' = 'lake')",
+    'ALTER TABLE t DROP CONSTRAINT pk',
+    'ALTER TABLE t DROP PARTITION FIELD p',
+    'ALTER TABLE t REPLACE PARTITION FIELD p WITH truncate(2, value)',
+    'ALTER TABLE t VALIDATE CONSTRAINT pk',
+    'ALTER TABLE t CREATE BRANCH IF NOT EXISTS draft AS OF VERSION 1',
+    'SHOW SCHEMAS FROM lake',
+    'CREATE DATABASE IF NOT EXISTS lake.archive',
+    'CREATE OR REPLACE TABLE t AS SELECT 1 AS id',
+    "CREATE TABLE t (id INT NOT NULL COMMENT 'key' DEFAULT 1, " +
+      'CONSTRAINT ck CHECK (id > 0), CONSTRAINT uq UNIQUE (id) ' +
+      'NOT ENFORCED, CONSTRAINT pk PRIMARY KEY (id) NOT ENFORCED) ' +
+      "USING ICEBERG PARTITIONED BY (bucket(8, id), id AS id) " +
+      "LOCATION '/tables/t' TBLPROPERTIES ('owner' = 'lake')",
+    'INSERT INTO t.branch_draft VALUES (1)',
+    'DELETE FROM t.branch_draft',
+    'UPDATE t SET c = 1',
+    'UPDATE t SET t.c = 1',
+    'MERGE INTO t USING s ON t.id = s.id ' +
+      'WHEN MATCHED THEN DELETE ' +
+      'WHEN NOT MATCHED BY SOURCE AND t.active THEN UPDATE SET c = 1 ' +
+      'WHEN NOT MATCHED BY TARGET THEN INSERT *',
+  ].map((sql) => parseSql(sql));
+
+  assert.deepEqual(statements.map(({ type }) => type), [
+    'alter-table', 'alter-table', 'alter-table', 'alter-table',
+    'alter-table', 'alter-table', 'alter-table', 'alter-table',
+    'alter-table', 'show', 'create-namespace', 'create-table',
+    'create-table', 'insert', 'delete', 'update', 'update', 'merge',
+  ]);
+  assert.throws(() => parseTableIdentifier('lake.table trailing'), {
+    sqlCode: 'SYNTAX_ERROR',
+    message: /end of the table identifier/,
+  });
+  for (const sql of [
+    'ALTER TABLE t SET TBLPROPERTIES (\'x\' = \'1\', \'x\' = \'2\')',
+    'CREATE OR REPLACE TABLE IF NOT EXISTS t AS SELECT 1',
+    'CREATE TABLE t (id INT DEFAULT 1 DEFAULT 2)',
+    'CREATE TABLE t PARTITIONED BY (bucket(0, id))',
+    'CREATE TABLE t PARTITIONED BY (truncate(2147483648, id))',
+    'CREATE OR REPLACE TABLE t (id INT)',
+    "CREATE TABLE t TBLPROPERTIES ('x' = '1', 'x' = '2')",
+    'SHOW VIEWS',
+    'SELECT * FROM a NATURAL CROSS JOIN b',
+    'SELECT * FROM LATERAL a',
+    'SELECT * FROM TABLE(a)',
+    'SELECT * FROM t FOR SYSTEM_THING AS OF 1',
+  ]) {
+    assert.throws(() => parseSql(sql), { sqlCode: 'SYNTAX_ERROR' }, sql);
   }
 });

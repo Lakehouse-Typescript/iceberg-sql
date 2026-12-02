@@ -31,6 +31,10 @@ export interface SqlOperationOptions {
   readonly signal?: AbortSignal | undefined;
 }
 
+export interface SqlWriteOptions extends SqlOperationOptions {
+  readonly branch?: string | undefined;
+}
+
 export interface SqlCatalog {
   listNamespaces(
     parent: readonly string[],

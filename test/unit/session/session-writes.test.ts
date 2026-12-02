@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { resolveLimits } from '../../../src/runtime/limits.ts';
+import { SessionPlanner } from '../../../src/session/session-plan.ts';
 import { memoryTable, SqlSession } from '../../../src/index.ts';
 import type { AppendRequest, TableProvider } from '../../../src/index.ts';
+import type { MutationRequest } from '../../../src/session/mutation.ts';
+import { insertRows } from '../../../src/session/session-writes.ts';
+import { parseSql } from '../../../src/parser/parse.ts';
 import type { SqlRow } from '../../../src/values/values.ts';
 
 function writableTable(
@@ -127,6 +132,38 @@ test('validates write targets, required columns, and source width', async () => 
     sqlCode: 'INVALID_ARGUMENT',
     message: 'INSERT source and target have different column counts',
   });
+  await assert.rejects(db.execute(
+    'INSERT INTO readonly_items.branch_draft VALUES (1)',
+  ), {
+    sqlCode: 'UNSUPPORTED_FEATURE',
+    message: 'Branch writes are unavailable for table: readonly_items',
+  });
+
+  const base = memoryTable([{ name: 'id', type: 'integer' }], []);
+  const ambiguous: TableProvider = {
+    ...base,
+    columns: [
+      { name: 'id', type: 'integer' },
+      { name: 'ID', type: 'integer' },
+    ],
+    async append() {
+      return { rowsWritten: 0n };
+    },
+  };
+  const parsed = parseSql('INSERT INTO ambiguous_items (id) SELECT 1');
+  assert.equal(parsed.type, 'insert');
+  if (parsed.type !== 'insert') {
+    throw new Error('Expected an INSERT statement');
+  }
+  await assert.rejects(
+    insertRows(
+      parsed,
+      ambiguous,
+      new SessionPlanner(new Map(), resolveLimits({})),
+      [],
+    ),
+    { sqlCode: 'AMBIGUOUS_COLUMN', message: /Ambiguous INSERT target column/ },
+  );
 });
 
 test('reports mutation errors for absent and read-only tables', async () => {
@@ -145,4 +182,45 @@ test('reports mutation errors for absent and read-only tables', async () => {
       message: 'Row mutations are unavailable for table: readonly_items',
     },
   );
+});
+
+test('executes row mutations and prepares MERGE sources for the table', async () => {
+  const requests: MutationRequest[] = [];
+  const mergeRows: SqlRow[][] = [];
+  const base = memoryTable([
+    { name: 'id', type: 'integer' },
+    { name: 'label', type: 'string' },
+  ], [[1, 'before']]);
+  const table: TableProvider = {
+    ...base,
+    supportsBranchWrites: true,
+    async mutate(request) {
+      requests.push(request);
+      if (request.type === 'merge') {
+        mergeRows.push(await Array.fromAsync(request.rows));
+      }
+      return { rowsAffected: 1n, metadataLocation: 'warehouse/v1.json' };
+    },
+  };
+  const db = new SqlSession().register('items', table);
+
+  assert.deepEqual(await db.execute(
+    "UPDATE items.branch_draft SET label = 'after' WHERE id = 1",
+  ), {
+    kind: 'write',
+    rowsAffected: 1n,
+    metadataLocation: 'warehouse/v1.json',
+  });
+  assert.deepEqual(await db.execute(
+    "MERGE INTO items.branch_draft t " +
+      "USING (SELECT 1 AS id, 'merged' AS label) s ON t.id = s.id " +
+      'WHEN MATCHED THEN UPDATE SET label = s.label',
+  ), {
+    kind: 'write',
+    rowsAffected: 1n,
+    metadataLocation: 'warehouse/v1.json',
+  });
+  assert.deepEqual(requests.map(({ type }) => type), ['update', 'merge']);
+  assert.deepEqual(requests.map(({ branch }) => branch), ['draft', 'draft']);
+  assert.deepEqual(mergeRows, [[[1, 'merged']]]);
 });

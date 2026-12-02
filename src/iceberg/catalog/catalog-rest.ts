@@ -6,12 +6,14 @@ import type {
   PublishedTable,
   SqlCatalog,
   SqlOperationOptions,
+  SqlWriteOptions,
   SqlTableDefinition,
   SqlTableIdentifier,
 } from './catalog.ts';
 import type { IcebergRow } from '../write/writable-table-source.ts';
 import type {
   NativeMergeOptions,
+  NativePositionDelete,
   NativeRow,
   NativeUpdate,
 } from '../write/row-mutations.ts';
@@ -30,6 +32,10 @@ import type {
 import { currentSchema } from '../table-metadata.ts';
 import type { UpgradeableIcebergFormatVersion } from '../format-version.ts';
 import type { IcebergPartitionField } from '../table-metadata.ts';
+import {
+  hasSelection,
+  publishedSelection,
+} from './catalog-rest-selection.ts';
 import type {
   CompactOptions,
   ExpireOptions,
@@ -89,23 +95,28 @@ export interface IcebergRestCatalog
   append?(
     id: SqlTableIdentifier,
     rows: AsyncIterable<IcebergRow, unknown, unknown>,
-    options?: SqlOperationOptions,
+    options?: SqlWriteOptions,
   ): Promise<PublishedTable>;
   replacePartitions?(
     id: SqlTableIdentifier,
     rows: AsyncIterable<IcebergRow, unknown, unknown>,
-    options?: SqlOperationOptions,
+    options?: SqlWriteOptions,
   ): Promise<PublishedTable>;
   deleteWhere?(
     id: SqlTableIdentifier,
     where: IcebergPredicate,
-    options?: SqlOperationOptions,
+    options?: SqlWriteOptions,
+  ): Promise<PublishedTable>;
+  deletePositions?(
+    id: SqlTableIdentifier,
+    positions: Iterable<NativePositionDelete, unknown, unknown>,
+    options?: SqlWriteOptions,
   ): Promise<PublishedTable>;
   updateWhere?(
     id: SqlTableIdentifier,
     where: IcebergPredicate,
     update: NativeUpdate,
-    options?: SqlOperationOptions & { columnFiles?: boolean },
+    options?: SqlWriteOptions & { columnFiles?: boolean },
   ): Promise<PublishedTable>;
   mergeInto?(
     id: SqlTableIdentifier,
@@ -201,6 +212,7 @@ type WriteMethod =
   | 'append'
   | 'replacePartitions'
   | 'deleteWhere'
+  | 'deletePositions'
   | 'updateWhere'
   | 'mergeInto'
   | 'updateSchema'
@@ -232,27 +244,6 @@ type WrappedTable = CatalogTable & {
     ...args: TableArgs<IcebergRestCatalog[Key]>
   ) => Promise<WrappedTable>;
 };
-
-function hasSelection(selection: IcebergSnapshotSelection): boolean {
-  return (
-    selection.snapshotId !== undefined ||
-    selection.ref !== undefined ||
-    selection.asOf !== undefined
-  );
-}
-
-function publishedSelection<T extends IcebergSnapshotSelection>(
-  selection: T,
-  snapshotId: number | bigint | undefined,
-): T {
-  if (snapshotId === undefined || hasSelection(selection)) {
-    return selection;
-  }
-  return Object.assign({}, selection, {
-    snapshotId,
-    useSnapshotSchema: false,
-  });
-}
 
 function wrapRead(
   catalog: IcebergRestCatalogLike,
@@ -393,6 +384,7 @@ function wrapWrites(
   const append = bind(() => catalog.append);
   const replacePartitions = bind(() => catalog.replacePartitions);
   const deleteWhere = bind(() => catalog.deleteWhere);
+  const deletePositions = bind(() => catalog.deletePositions);
   const updateWhere = bind(() => catalog.updateWhere);
   const mergeInto = bind(() => catalog.mergeInto);
   const updateSchema = bind(() => catalog.updateSchema);
@@ -409,9 +401,14 @@ function wrapWrites(
   const rewriteManifests = bind(() => catalog.rewriteManifests);
   const expireSnapshots = bind(() => catalog.expireSnapshots);
   return {
+    supportsBranchWrites: Boolean(
+      append || replacePartitions || deleteWhere || deletePositions ||
+        updateWhere || mergeInto,
+    ),
     ...(append && { append }),
     ...(replacePartitions && { replacePartitions }),
     ...(deleteWhere && { deleteWhere }),
+    ...(deletePositions && { deletePositions }),
     ...(updateWhere && { updateWhere }),
     ...(mergeInto && {
       mergeInto,

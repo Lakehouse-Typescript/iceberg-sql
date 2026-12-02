@@ -46,7 +46,10 @@ export type MutationRequest = (
       bySource?: (target: SqlRow) => RowAction | undefined;
       byTarget?: (source: SqlRow) => RowPatch | undefined;
     }
-) & { signal?: AbortSignal | undefined };
+) & {
+  signal?: AbortSignal | undefined;
+  branch?: string | undefined;
+};
 
 function unique(names: readonly string[]): void {
   if (new Set(names).size !== names.length) {
@@ -279,8 +282,9 @@ export function mutationRequest(
       qualifier: alias ?? name,
       namespace: alias === undefined ? schema : undefined,
     }));
+  const branch = statement.target.branch;
   if (statement.type === 'merge') {
-    return merge(
+    const request = merge(
       statement,
       target,
       requireValue(source, 'Missing MERGE source'),
@@ -288,11 +292,11 @@ export function mutationRequest(
       signal,
       maxStringLength,
     );
+    return branch === undefined ? request : { ...request, branch };
   }
   const context = { columns: target, parameters, maxStringLength };
   let where: ScanPredicate;
   if (statement.where) {
-    compilePredicate(statement.where, context);
     const translated = translatePredicate(
       statement.where,
       target,
@@ -301,22 +305,29 @@ export function mutationRequest(
     if (!translated?.exact) {
       throw new SqlError(
         'UNSUPPORTED_FEATURE',
-        `${statement.type.toUpperCase()} requires a WHERE predicate ` +
-          'that Iceberg can evaluate exactly',
+        'Row mutation requires a WHERE predicate that Iceberg can ' +
+          'evaluate exactly',
       );
+    } else {
+      where = translated.predicate;
     }
-    where = translated.predicate;
   } else {
     where = allRowsPredicate(target);
   }
   if (statement.type === 'delete') {
-    return { type: 'delete', where, signal };
+    return {
+      type: 'delete',
+      where,
+      signal,
+      ...(branch !== undefined && { branch }),
+    };
   }
   return {
     type: 'update',
     update: assignments(statement.assignments, target, context),
     where,
     signal,
+    ...(branch !== undefined && { branch }),
     ...(updateOptions?.columnFiles === undefined
       ? {}
       : { columnFiles: updateOptions.columnFiles }),

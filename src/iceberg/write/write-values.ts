@@ -25,8 +25,9 @@ import {
   sqlNumber,
   sqlString,
 } from '../../values/values.ts';
-import type { SqlValue } from '../../values/values.ts';
+import type { SqlValue,SqlType } from '../../values/values.ts';
 import { asDecimal } from '../../values/values-core.ts';
+import { sparkFloatString } from '../../values/values-string.ts';
 import { identifierKey } from '../../parser/identifiers.ts';
 
 export type IcebergValue =
@@ -176,9 +177,46 @@ function writeExtended(
   }
 }
 
+function writeTimestamp(
+  value: Exclude<SqlValue, null>,
+  type: string,
+): IcebergValue | undefined {
+  if (
+    !['timestamp', 'timestamptz', 'timestamp_ns', 'timestamptz_ns']
+      .includes(type) ||
+    !isTimestamp(value) ||
+    value.withTimeZone !== type.startsWith('timestamptz')
+  ) {
+    return;
+  }
+  const divisor = type.endsWith('_ns') ? 1n : nanosecondsPerMicrosecond;
+  if (value.epochNanoseconds % divisor) {
+    throw new SqlError(
+      'NUMERIC_OUT_OF_RANGE',
+      'Timestamp exceeds target precision. Use an explicit CAST to round it.',
+    );
+  }
+  return integer(value.epochNanoseconds / divisor, signed64Bits);
+}
+
+function writeString(
+  value: Exclude<SqlValue, null>,
+  sourceType?: SqlType,
+  sourceFieldType?: string,
+): IcebergValue | undefined {
+  if (sourceType === 'double' && typeof value === 'number') {
+    return sourceFieldType === 'float'
+      ? sparkFloatString(value)
+      : sqlString(value, 'double');
+  }
+  return sqlString(value);
+}
+
 function writeScalar(
   value: Exclude<SqlValue, null>,
   type: string,
+  sourceType?: SqlType,
+  sourceFieldType?: string,
 ): IcebergValue {
   if (type === 'int' || type === 'long') {
     return writeInteger(value, type);
@@ -192,22 +230,9 @@ function writeScalar(
   if (type === 'date' && isDate(value)) {
     return value.day;
   }
-  if (
-    (type === 'timestamp' ||
-      type === 'timestamptz' ||
-      type === 'timestamp_ns' ||
-      type === 'timestamptz_ns') &&
-    isTimestamp(value) &&
-    value.withTimeZone === type.startsWith('timestamptz')
-  ) {
-    const divisor = type.endsWith('_ns') ? 1n : nanosecondsPerMicrosecond;
-    if (value.epochNanoseconds % divisor) {
-      throw new SqlError(
-        'NUMERIC_OUT_OF_RANGE',
-        'Timestamp exceeds target precision. Use an explicit CAST to round it.',
-      );
-    }
-    return integer(value.epochNanoseconds / divisor, signed64Bits);
+  const timestamp = writeTimestamp(value, type);
+  if (timestamp !== undefined) {
+    return timestamp;
   }
   if (type === 'boolean' && typeof value === 'boolean') {
     return value;
@@ -218,7 +243,10 @@ function writeScalar(
     !isMap(value) &&
     !isStruct(value)
   ) {
-    return sqlString(value);
+    return requireValue(
+      writeString(value, sourceType, sourceFieldType),
+      'Missing string value',
+    );
   }
   const match = /^decimal\((\d+)\s*,\s*(\d+)\)$/.exec(type);
   if (match) {
@@ -238,7 +266,12 @@ function writeScalar(
   return extended;
 }
 
-export function writeValue(value: SqlValue, field: IcebergField): IcebergValue {
+export function writeValue(
+  value: SqlValue,
+  field: IcebergField,
+  sourceType?: SqlType,
+  sourceFieldType?: string,
+): IcebergValue {
   if (value === null) {
     if (field.required) {
       throw invalidArgument('Required field cannot be NULL');
@@ -248,6 +281,6 @@ export function writeValue(value: SqlValue, field: IcebergField): IcebergValue {
   const nested = writeNested(value, icebergNestedType(field.type));
   const type =
     typeof field.type === 'string' ? field.type : field.type.type;
-  return nested ?? writeScalar(value, type);
+  return nested ?? writeScalar(value, type, sourceType, sourceFieldType);
 }
 

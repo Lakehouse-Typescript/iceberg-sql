@@ -287,6 +287,7 @@ export async function createCatalogObject(
         query.rows(signal),
         definition.schema.fields,
         signal,
+        query.columns,
       );
       const { metadataLocation } = await createAs(
         id,

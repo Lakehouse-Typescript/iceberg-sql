@@ -8,6 +8,7 @@ import {
 import type {
   AppendRequest,
   CountRequest,
+  Column,
   IcebergField,
   IcebergRangeRead,
   IcebergScanTable,
@@ -15,7 +16,9 @@ import type {
   TableCommandResult,
   TableProvider,
 } from '../../table-source/source.ts';
-import type { SqlOperationOptions } from '../catalog/catalog.ts';
+import type {
+  SqlWriteOptions,
+} from '../catalog/catalog.ts';
 import { requireValue } from '../../shared/require-value.ts';
 import { applyMutation } from './row-mutations.ts';
 import type {
@@ -40,11 +43,11 @@ export interface IcebergAppendTable
   readonly metadataLocation?: string | undefined;
   append(
     rows: AsyncIterable<IcebergRow, unknown, unknown>,
-    options?: SqlOperationOptions,
+    options?: SqlWriteOptions,
   ): Promise<IcebergAppendTable>;
   replacePartitions?(
     rows: AsyncIterable<IcebergRow, unknown, unknown>,
-    options?: SqlOperationOptions,
+    options?: SqlWriteOptions,
   ): Promise<IcebergAppendTable>;
 }
 
@@ -52,6 +55,7 @@ export function icebergWriteRows(
   rows: AsyncIterable<SqlRow, unknown, unknown>,
   fields: readonly IcebergField[],
   signal?: AbortSignal,
+  sourceColumns?: readonly Column[],
 ) {
   let count = 0n;
   return {
@@ -74,7 +78,15 @@ export function icebergWriteRows(
           (field, index): [string, IcebergValue] => {
             try {
               const value = requireValue(row[index], 'Missing input value');
-              return [field.name, writeValue(value, field)];
+              return [
+                field.name,
+                writeValue(
+                  value,
+                  field,
+                  sourceColumns?.[index]?.type,
+                  sourceColumns?.[index]?.icebergType,
+                ),
+              ];
             } catch (error) {
               throw invalidArgument(
                 'INSERT field ' +
@@ -175,7 +187,7 @@ function writeSchemaKey(
 async function appendRows(
   current: IcebergAppendTable,
   projection: readonly IcebergField[] | undefined,
-  { columns, rows, signal }: AppendRequest,
+  { columns, sourceColumns, rows, branch, signal }: AppendRequest,
   overwrite: boolean,
 ) {
   const metadata = overwrite && current.metadata;
@@ -202,7 +214,7 @@ async function appendRows(
     }
     return field;
   });
-  const input = icebergWriteRows(rows, selected, signal);
+  const input = icebergWriteRows(rows, selected, signal, sourceColumns);
   const append = overwrite ? current.replacePartitions : current.append;
   if (!append) {
     throw new SqlError(
@@ -210,7 +222,10 @@ async function appendRows(
       'This Iceberg table does not support partition replacement',
     );
   }
-  const table = await append.call(current, input, { signal });
+  const table = await append.call(current, input, {
+    signal,
+    ...(branch !== undefined && { branch }),
+  });
   return { table, count: input.count };
 }
 
@@ -218,6 +233,19 @@ type WritableIcebergSourceOptions = Pick<
   IcebergSourceOptions,
   'fields' | 'estimatedRows'
 >;
+
+function appendEstimate(
+  estimatedRows: number | undefined,
+  overwrite: boolean,
+  written: bigint,
+): number | undefined {
+  if (overwrite) {
+    return;
+  }
+  return estimatedRows === undefined
+    ? undefined
+    : estimatedRows + Number(written);
+}
 
 function actionResult(
   before: IcebergAppendTable,
@@ -251,7 +279,7 @@ function mutateTable(
     selected.map(({ name, type }) =>
       convertIcebergField(name, type, row[name]),
     );
-  return applyMutation(table, request, sql, native, field);
+  return applyMutation(table, request, sql, native, field, selected);
 }
 
 export function writableIcebergSource(
@@ -281,7 +309,10 @@ export function writableIcebergSource(
   const mutate = (request: MutationRequest) =>
     enqueueWrite(request.signal, async () => {
       current = await mutateTable(current, projection, request);
-      if (request.type !== 'update') {
+      if (
+        request.type !== 'update' &&
+        (request.branch === undefined || request.branch === 'main')
+      ) {
         estimatedRows = undefined;
       }
       return { metadataLocation: current.metadataLocation };
@@ -295,10 +326,10 @@ export function writableIcebergSource(
         overwrite,
       );
       current = result.table;
-      if (overwrite) {
-        estimatedRows = undefined;
-      } else if (estimatedRows !== undefined) {
-        estimatedRows += Number(result.count);
+      if (request.branch === undefined || request.branch === 'main') {
+        estimatedRows = appendEstimate(
+          estimatedRows, overwrite, result.count,
+        );
       }
       return {
         rowsWritten: result.count,
@@ -312,6 +343,7 @@ export function writableIcebergSource(
     get columns() {
       return source().columns;
     },
+    supportsBranchWrites: true,
     supportsPredicatePushdown: true,
     exactColumnPredicates: table.exactColumnPredicates,
     ...(table.countRows && {

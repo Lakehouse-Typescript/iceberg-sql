@@ -25,6 +25,12 @@ export async function mutateRows(
         : `Unknown table: ${name}`,
     );
   }
+  if (statement.target.branch !== undefined && !target.supportsBranchWrites) {
+    throw new SqlError(
+      'UNSUPPORTED_FEATURE',
+      `Branch writes are unavailable for table: ${name}`,
+    );
+  }
   const source =
     statement.type === 'merge'
       ? planner.from(
@@ -59,6 +65,12 @@ export async function insertRows(
   const name = tableName(statement.target);
   if (!target) {
     throw new SqlError('TABLE_NOT_FOUND', 'Unknown table: ' + name);
+  }
+  if (statement.branch !== undefined && !target.supportsBranchWrites) {
+    throw new SqlError(
+      'UNSUPPORTED_FEATURE',
+      `Branch writes are unavailable for table: ${name}`,
+    );
   }
   const write = statement.overwrite
     ? target.replacePartitions
@@ -114,7 +126,9 @@ export async function insertRows(
   signal?.throwIfAborted();
   const result = await write.call(target, {
     columns,
+    sourceColumns: source.columns,
     rows: source.rows(signal),
+    ...(statement.branch !== undefined && { branch: statement.branch }),
     signal: signal,
   });
   return {

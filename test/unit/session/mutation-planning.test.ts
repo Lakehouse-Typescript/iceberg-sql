@@ -114,6 +114,27 @@ test('plans MERGE clauses for matched and unmatched target and source rows', asy
   assert.deepEqual(request.byTarget?.([2, 'new']), { id: 2, label: 'new' });
   assert.deepEqual(request.bySource?.([2, 'old']), { type: 'delete' });
   assert.deepEqual(await Array.fromAsync(request.rows), [[2, 'new']]);
+
+  const starAndValues = mutationRequest(
+    mutation(
+      'MERGE INTO target t USING (SELECT 2 AS id, \'new\' AS label) s ' +
+        'ON t.id = s.id WHEN MATCHED THEN UPDATE SET * ' +
+        'WHEN NOT MATCHED BY TARGET THEN ' +
+        'INSERT (id, label) VALUES (s.id, s.label)',
+    ),
+    provider,
+    [],
+    sourceRelation(),
+  );
+  assert.equal(starAndValues.type, 'merge');
+  if (starAndValues.type === 'merge') {
+    assert.deepEqual(starAndValues.matched?.([1, 'old'], [2, 'new']), {
+      type: 'update', values: { id: 2, label: 'new' },
+    });
+    assert.deepEqual(starAndValues.byTarget?.([2, 'new']), {
+      id: 2, label: 'new',
+    });
+  }
 });
 
 test('rejects invalid MERGE keys, duplicate assignments, and omitted required fields', () => {
@@ -160,4 +181,27 @@ test('rejects invalid MERGE keys, duplicate assignments, and omitted required fi
     [],
     sourceRelation([{ name: 'id', type: 'integer', qualifier: 's' }]),
   ), /target columns must be unique/);
+
+  const duplicateTerminal = mutation(
+    'MERGE INTO target t USING (SELECT 2 AS id) s ON t.id = s.id ' +
+      'WHEN MATCHED THEN DELETE ' +
+      'WHEN MATCHED AND t.id > 0 THEN DELETE',
+  );
+  assert.throws(() => mutationRequest(
+    duplicateTerminal,
+    provider,
+    [],
+    sourceRelation([{ name: 'id', type: 'integer', qualifier: 's' }]),
+  ), /unconditional MERGE clause must be last/);
+
+  const insertCountMismatch = mutation(
+    'MERGE INTO target t USING (SELECT 2 AS id) s ON t.id = s.id ' +
+      'WHEN NOT MATCHED BY TARGET THEN INSERT (id, label) VALUES (s.id)',
+  );
+  assert.throws(() => mutationRequest(
+    insertCountMismatch,
+    provider,
+    [],
+    sourceRelation([{ name: 'id', type: 'integer', qualifier: 's' }]),
+  ), /column and value counts differ/);
 });

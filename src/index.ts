@@ -58,6 +58,7 @@ export type {
   IcebergRestCatalog,
   SqlCatalog,
   SqlOperationOptions,
+  SqlWriteOptions,
   SqlConstraintEdit,
   SqlConstraintInput,
   SqlTableDefinition,

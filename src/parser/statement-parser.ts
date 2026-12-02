@@ -15,6 +15,7 @@ import type {
 } from './ast.ts';
 import { QueryParser } from './query-parser.ts';
 import { qualified } from './token-parser.ts';
+import { writeTarget } from './statement-write-target.ts';
 import { maximumSigned32 } from '../values/constants.ts';
 
 export class StatementParser extends QueryParser {
@@ -393,7 +394,7 @@ export class StatementParser extends QueryParser {
     } else {
       this.expect('into');
     }
-    const target = this.qname();
+    const { target, branch } = writeTarget(this.qname());
     const columns = this.columnNames();
     if (overwrite) {
       this.expect('partitions');
@@ -401,6 +402,7 @@ export class StatementParser extends QueryParser {
     return {
       type: 'insert',
       target,
+      ...(branch !== undefined && { branch }),
       columns,
       source: this.query(),
       overwrite,
@@ -408,12 +410,12 @@ export class StatementParser extends QueryParser {
   }
 
   #target(): AliasedTable {
-    const table = this.qname();
+    const { target: table, branch } = writeTarget(this.qname());
     const alias =
       this.take('as') || (!this.has('set') && this.canName())
         ? this.name().name
         : undefined;
-    return { ...table, alias };
+    return { ...table, ...(branch !== undefined && { branch }), alias };
   }
 
   #assignments(): Assignment[] {
