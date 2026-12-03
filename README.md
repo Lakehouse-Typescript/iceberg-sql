@@ -1,14 +1,13 @@
 # iceberg-sql
 
-Run SQL from TypeScript or JavaScript. Query data held in your app, or read
-Apache Iceberg tables. A snapshot is a saved table version after a change is
-committed. Query the current version or an older one.
+Run SQL in a TypeScript or JavaScript app. Query data in your app or read
+Apache Iceberg tables. You can query a table's current version or an earlier
+saved version.
 
 ## Quickstart
 
-Use Node.js 22.15.0 or later. Install [iceberg-sql from npm](
-https://www.npmjs.com/package/iceberg-sql
-).
+Use Node.js 22.15 or later. This example uses an in-memory table, so you can
+run it before connecting a catalog. Install the package with npm:
 
 ```sh
 npm install iceberg-sql
@@ -50,8 +49,7 @@ console.log(result.rows);
 ```
 
 Run `node example.mjs`. The output shows one event in each category. The `n`
-in `1n` marks the value as a JavaScript `bigint`, which keeps large integers
-exact.
+in `1n` marks a JavaScript `bigint`. Bigints keep large counts exact.
 
 ```text
 [ [ 'purchase', 1n ], [ 'view', 1n ] ]

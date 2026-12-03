@@ -1,10 +1,10 @@
 # Compatibility
 
-Use this guide to check which Iceberg setups have been tested, adapt a query
-from Spark or DuckDB, or look up how a SQL feature works. `iceberg-sql` runs
-SQL queries. `iceberg-typescript` reads and writes Iceberg tables and connects
-to catalogs. A snapshot is a saved table version after a change is
-committed. A catalog stores table names and points to their data.
+Use this guide to see which Iceberg setups have been tested, adapt a query
+from Spark or DuckDB, and check which SQL features work. `iceberg-sql` runs
+SQL. `iceberg-typescript` reads and writes Iceberg tables and connects to
+catalogs. A snapshot is a saved version of a table. A catalog stores table
+names and their locations.
 
 The Apache Iceberg specification describes how tables store data and
 metadata. The REST Catalog specification describes requests and commits between

@@ -1,7 +1,7 @@
 # API
 
-Use the [quickstart](../README.md#quickstart) to run your first query. This
-guide shows how to run queries, connect tables, set limits, and handle errors.
+Run your first query with the [quickstart](../README.md#quickstart). This
+guide shows how to connect tables, set query limits, and handle errors.
 
 On this page
 
