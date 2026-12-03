@@ -50,6 +50,37 @@ test('moves subquery predicates out of inner joins and rejects outer joins', asy
     [1, 'x', 10], [1, 'y', 10], [2, 'x', 10], [2, 'y', 10],
   ]);
 
+  const lateralJoin = await sql.query(
+    "SELECT u.value, b.marker " +
+      "FROM UNNEST(SPLIT('x,y', ',')) AS u(value) " +
+      "JOIN VALUES (10) AS b(marker) ON u.value = 'x'",
+  );
+  assert.deepEqual(lateralJoin.rows, [['x', 10]]);
+
+  const sharedOrPredicate = await sql.query(`
+    WITH a(id) AS (VALUES (1), (2)), b(id) AS (VALUES (1), (2))
+    SELECT a.id FROM a CROSS JOIN b
+    WHERE (a.id = 1 AND b.id = 1) OR (a.id = 1 AND b.id = 2)`);
+  assert.deepEqual(sharedOrPredicate.rows, [[1], [1]]);
+
+  const reorderedJoin = await sql.query(`
+    WITH a(id) AS (VALUES (1), (2)), b(id) AS (VALUES (1), (2)),
+      c(id) AS (VALUES (1), (2))
+    SELECT a.id FROM a JOIN b ON a.id = b.id
+      JOIN c ON b.id = c.id WHERE a.id > 0 ORDER BY a.id`);
+  assert.deepEqual(reorderedJoin.rows, [[1], [2]]);
+
+  const emptySource = memoryTable([], [[]]);
+  const emptySources = new SqlSession()
+    .register('empty_left', emptySource)
+    .register('empty_right', emptySource);
+  assert.deepEqual(
+    (await emptySources.query(
+      'SELECT 1 FROM empty_left CROSS JOIN empty_right',
+    )).rows,
+    [[1]],
+  );
+
   await assert.rejects(sql.query(`
     WITH a(k) AS (VALUES (1)), b(k) AS (VALUES (1)), c(k) AS (VALUES (1))
     SELECT a.k FROM a LEFT JOIN b ON a.k = b.k AND EXISTS (
@@ -92,4 +123,44 @@ test('SEMI and ANTI WHERE clauses cannot read the hidden right side', async () =
     );
   }
   assert.deepEqual(pushed, []);
+});
+
+test('checks every USING key when some join columns have unknown types', async () => {
+  const left = memoryTable(
+    [
+      { name: 'x', type: 'integer' },
+      { name: 'y', type: 'unknown' },
+    ],
+    [[1, 1], [1, 2]],
+  );
+  const right = memoryTable(
+    [
+      { name: 'x', type: 'integer' },
+      { name: 'y', type: 'unknown' },
+    ],
+    [[1, 2]],
+  );
+  const sql = new SqlSession().register('left_keys', left)
+    .register('right_keys', right);
+
+  assert.deepEqual(
+    (await sql.query('SELECT * FROM left_keys JOIN right_keys USING (x, y)'))
+      .rows,
+    [[1, 2]],
+  );
+});
+
+test('rejects map UNNEST when the source column has no map schema', async () => {
+  const table = memoryTable([{ name: 'payload', type: 'unknown' }], [[{
+    kind: 'map', entries: [['key', 'value']],
+  }]]);
+  const sql = new SqlSession().register('unknown_maps', table);
+
+  await assert.rejects(
+    sql.query('SELECT * FROM unknown_maps m, UNNEST(m.payload) AS u'),
+    {
+      sqlCode: 'UNSUPPORTED_FEATURE',
+      message: /UNNEST map type must be known while planning the query/,
+    },
+  );
 });

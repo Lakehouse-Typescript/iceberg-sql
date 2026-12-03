@@ -6,6 +6,9 @@ import {
   run,
   transfer,
 } from '../../../src/query/join/grouped-count.ts';
+import {
+  maxGroupedCountMapEntries,
+} from '../../../src/query/join/join-policy.ts';
 import type {
   GroupedCountInput,
 } from '../../../src/query/join/grouped-count.ts';
@@ -120,4 +123,18 @@ test('declines keys that cannot be transferred as numeric groups', async () => {
 
   assert.equal(result, undefined);
   assert.deepEqual(transfer(result), []);
+});
+
+test('declines grouped counts when the key map reaches its limit', async () => {
+  const rowCount = maxGroupedCountMapEntries + 1;
+  const keys = Array.from({ length: rowCount }, (_, index) => BigInt(index));
+  const result = await run(batches({
+    rowCount,
+    columns: {
+      group_id: keys,
+      amount: keys,
+      active: keys.map(() => true),
+    },
+  }), input());
+  assert.equal(result, undefined);
 });

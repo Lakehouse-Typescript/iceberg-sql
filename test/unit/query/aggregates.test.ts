@@ -49,6 +49,11 @@ import type { ExprCall } from '../../../src/parser/ast.ts';
 import { parseSql } from '../../../src/parser/parse.ts';
 import { loadPartitionProgram } from '../../helpers/fixture-values.ts';
 import { interval } from '../../../src/values/interval.ts';
+import {
+  executionSignal,
+  workingMemory,
+} from '../../../src/runtime/working-memory.ts';
+import { resolveLimits } from '../../../src/runtime/limits.ts';
 
 const list = (...elements: SqlValue[]) => ({ kind: 'list', elements });
 
@@ -144,6 +149,52 @@ test('aggregates projected in-memory columns with the same exact and null semant
   );
 });
 
+test('groups adjacent rows when a query has more than two grouping keys', async () => {
+  const db = new SqlSession().register(
+    'wide_groups',
+    memoryTable(
+      [
+        { name: 'first_key', type: 'integer' },
+        { name: 'second_key', type: 'integer' },
+        { name: 'third_key', type: 'integer' },
+        { name: 'amount', type: 'integer' },
+      ],
+      [
+        [1, 1, 1, 5],
+        [1, 1, 1, 2],
+        [1, 1, 2, 7],
+        [1, 1, 2, 4],
+        [2, 2, 2, 1],
+      ],
+    ),
+  );
+  const result = await db.query(
+    'SELECT first_key, second_key, third_key, MIN(amount) ' +
+      'FROM wide_groups GROUP BY first_key, second_key, third_key ' +
+      'ORDER BY first_key, second_key, third_key',
+  );
+  const rowResult = await db.query(
+    'WITH buffered AS (SELECT * FROM wide_groups) ' +
+      'SELECT first_key, second_key, third_key, MIN(amount) ' +
+      'FROM buffered GROUP BY first_key, second_key, third_key ' +
+      'ORDER BY first_key, second_key, third_key',
+  );
+  const valuesResult = await new SqlSession().query(
+    'SELECT a, b, c, MIN(d) FROM (VALUES ' +
+      '(1, 1, 1, 5), (1, 1, 1, 2), (1, 1, 2, 7), ' +
+      '(1, 1, 2, 4), (2, 2, 2, 1)) t(a, b, c, d) ' +
+      'GROUP BY a, b, c ORDER BY a, b, c',
+  );
+
+  assert.deepEqual(result.rows, [
+    [1, 1, 1, 2],
+    [1, 1, 2, 4],
+    [2, 2, 2, 1],
+  ]);
+  assert.deepEqual(rowResult, result);
+  assert.deepEqual(valuesResult.rows, result.rows);
+});
+
 test('binds aggregate filters, vectors, distinct counts, and weighted rows', () => {
   const context: ExpressionContext = {
     columns: [{ name: 'v', type: 'integer' }],
@@ -160,7 +211,8 @@ test('binds aggregate filters, vectors, distinct counts, and weighted rows', () 
   const sumState = vectorSum.create();
   vectorSum.add(sumState, [2]);
   vectorSum.add(sumState, [3]);
-  assert.equal(vectorSum.finish(sumState), 5n);
+  vectorSum.addWeighted(sumState, [4], 1n);
+  assert.equal(vectorSum.finish(sumState), 9n);
   assert.throws(
     () => vectorSum.addWeighted(sumState, [1], 2n),
     { sqlCode: 'INTERNAL_ERROR' },
@@ -201,7 +253,9 @@ test('binds aggregate filters, vectors, distinct counts, and weighted rows', () 
   const filteredState = filtered.create();
   filtered.add(filteredState, [-1]);
   filtered.add(filteredState, [2]);
-  assert.equal(filtered.finish(filteredState), 1n);
+  filtered.addWeighted(filteredState, [3], 4n);
+  filtered.addWeighted(filteredState, [-2], 4n);
+  assert.equal(filtered.finish(filteredState), 5n);
   assert.throws(() => specification(
     aggregateCall('COUNT(v) FILTER (WHERE 1)'), context,
   ), { sqlCode: 'INVALID_ARGUMENT' });
@@ -213,6 +267,22 @@ test('binds aggregate filters, vectors, distinct counts, and weighted rows', () 
   tupleCount.add(tupleState, [2]);
   tupleCount.add(tupleState, [null]);
   assert.equal(tupleCount.finish(tupleState), 1n);
+  const distinctTupleCount = specification(
+    aggregateCall('COUNT(DISTINCT v, v + 1)'), context,
+  );
+  const distinctTupleState = distinctTupleCount.create();
+  distinctTupleCount.add(distinctTupleState, [2]);
+  distinctTupleCount.add(distinctTupleState, [2]);
+  distinctTupleCount.add(distinctTupleState, [null]);
+  assert.equal(distinctTupleCount.finish(distinctTupleState), 1n);
+  const distinctPair = specification(
+    aggregateCall('CORR(DISTINCT v, v)'), context,
+  );
+  const distinctPairState = distinctPair.create();
+  distinctPair.add(distinctPairState, [2]);
+  distinctPair.add(distinctPairState, [2]);
+  distinctPair.add(distinctPairState, [3]);
+  assert.equal(distinctPair.finish(distinctPairState), 1);
 
   assert.throws(() => specification({
     ...aggregateCall('COUNT(*)'), distinct: 'distinct',
@@ -264,6 +334,47 @@ test('binds aggregate filters, vectors, distinct counts, and weighted rows', () 
     },
   );
   assert.equal(approximate.finish(approximate.create()), 20n);
+  const nestedApproximateCall =
+    aggregateCall('APPROX_COUNT_DISTINCT(payload)');
+  nestedApproximateCall.args[0] = {
+    type: 'ref',
+    name: 'amount',
+    table: { name: 'payload', path: ['catalog', 'db', 'items'] },
+  };
+  const nestedApproximate = specification(
+    nestedApproximateCall,
+    {
+      columns: [{
+        name: 'payload',
+        qualifier: 'items',
+        namespace: 'catalog.db',
+        type: 'struct',
+        icebergFieldType: {
+          type: 'struct', fields: [{ id: 1, name: 'amount', type: 'int' }],
+        },
+      }],
+      parameters: [],
+      useDistinctStatistics: true,
+    },
+  );
+  assert.equal(nestedApproximate.vector, undefined);
+  const computedApproximateCall =
+    aggregateCall('APPROX_COUNT_DISTINCT(v)');
+  const computedArgument = computedApproximateCall.args[0];
+  assert(computedArgument);
+  const computedApproximate = specification(
+    computedApproximateCall,
+    {
+      ...context,
+      useDistinctStatistics: true,
+      columns: [{ name: 'v', type: 'integer', distinctValues: 20 }],
+      computed: new Map([[computedArgument, () => 1]]),
+    },
+  );
+  assert.notEqual(
+    computedApproximate.finish(computedApproximate.create()),
+    20n,
+  );
 
   const decimalContext: ExpressionContext = {
     columns: [{ name: 'v', type: 'decimal' }],
@@ -335,6 +446,37 @@ test('merges aggregate states across nulls, ties, and decimal bounds', () => {
   const partialSum = sum.create();
   sum.add(partialSum, 1.5, null);
   assert.equal(sum.finish(sum.merge(partialSum, sum.create())), 1.5);
+  assert.equal(sum.finish(sum.merge(sum.create(), partialSum)), 1.5);
+  const emptySum = sum.create();
+  sum.add(emptySum, null, null);
+  assert.equal(sum.finish(emptySum), null);
+  const otherSum = sum.create();
+  sum.add(otherSum, 2.5, null);
+  assert.equal(sum.finish(sum.merge(partialSum, otherSum)), 4);
+
+  const averageDouble = aggregateKernel('avg', 'double', false);
+  const averageValues = averageDouble.create();
+  averageDouble.add(averageValues, 1, null);
+  averageDouble.add(averageValues, 3, null);
+  assert.equal(averageDouble.finish(averageValues), 2);
+
+  const integerSum = aggregateKernel('sum', 'bigint', false);
+  const integerLeft = integerSum.create();
+  const integerRight = integerSum.create();
+  integerSum.add(integerLeft, Number.MAX_SAFE_INTEGER, null);
+  integerSum.add(integerRight, 1, null);
+  assert.equal(
+    integerSum.finish(integerSum.merge(integerLeft, integerRight)),
+    BigInt(Number.MAX_SAFE_INTEGER) + 1n,
+  );
+  const smallIntegerLeft = integerSum.create();
+  const smallIntegerRight = integerSum.create();
+  integerSum.add(smallIntegerLeft, 2, null);
+  integerSum.add(smallIntegerRight, 3, null);
+  assert.equal(
+    integerSum.finish(integerSum.merge(smallIntegerLeft, smallIntegerRight)),
+    5n,
+  );
 
   const average = aggregateKernel('avg', 'interval day', false);
   const partialAverage = average.create();
@@ -350,9 +492,58 @@ test('merges aggregate states across nulls, ties, and decimal bounds', () => {
   decimalSum.add(mixedScales, decimal('1.2'), null);
   decimalSum.add(mixedScales, decimal('0.03'), null);
   assert.deepEqual(decimalSum.finish(mixedScales), decimal('1.23'));
+  const decreasingScale = decimalSum.create();
+  decimalSum.add(decreasingScale, decimal('1.20'), null);
+  decimalSum.add(decreasingScale, decimal('3'), null);
+  assert.deepEqual(decimalSum.finish(decreasingScale), decimal('4.20'));
+
+  const boundedDecimalSum = aggregateKernel(
+    'sum', 'decimal', false, { precision: 5, scale: 0 },
+  );
+  const addBoundedCoefficient = requireValue(
+    boundedDecimalSum.addDecimalCoefficient,
+    'Missing bounded decimal coefficient path',
+  );
+  const positiveBound = boundedDecimalSum.create();
+  addBoundedCoefficient(positiveBound, 999_999_999_999_999, 0);
+  assert.throws(
+    () => addBoundedCoefficient(positiveBound, 1, 0),
+    { sqlCode: 'NUMERIC_OUT_OF_RANGE' },
+  );
+  const negativeBound = boundedDecimalSum.create();
+  addBoundedCoefficient(negativeBound, -999_999_999_999_999, 0);
+  assert.throws(
+    () => addBoundedCoefficient(negativeBound, -1, 0),
+    { sqlCode: 'NUMERIC_OUT_OF_RANGE' },
+  );
 
   const integerDecimalSum = aggregateKernel(
     'sum', 'decimal', false, { precision: 38, scale: 0 },
+  );
+  const numericCoefficient = integerDecimalSum.create();
+  const addCoefficient = requireValue(
+    integerDecimalSum.addDecimalCoefficient,
+    'Missing decimal coefficient path',
+  );
+  addCoefficient(numericCoefficient, Number.MAX_SAFE_INTEGER, 0);
+  addCoefficient(numericCoefficient, 1, 0);
+  assert.deepEqual(
+    integerDecimalSum.finish(numericCoefficient),
+    decimal('9007199254740992'),
+  );
+  const decimalAverage = aggregateKernel(
+    'avg', 'decimal', false, { precision: 38, scale: 0 },
+  );
+  const averageCoefficient = decimalAverage.create();
+  const addAverageCoefficient = requireValue(
+    decimalAverage.addDecimalCoefficient,
+    'Missing decimal average coefficient path',
+  );
+  addAverageCoefficient(averageCoefficient, 10, 0);
+  addAverageCoefficient(averageCoefficient, 20, 0);
+  assert.deepEqual(
+    decimalAverage.finish(averageCoefficient),
+    decimal('15.0000'),
   );
   const overflow = integerDecimalSum.create();
   integerDecimalSum.add(overflow, decimal('9'.repeat(38)), null);
@@ -391,6 +582,26 @@ test('merges approximate distinct registers and honors precomputed estimates', (
     typeof mergedEstimate === 'bigint' &&
       mergedEstimate >= leftEstimate,
   );
+
+  const highCardinality = kernel.create();
+  for (let value = 0; value < 10_000; value++) {
+    kernel.add(highCardinality, value, null);
+  }
+  const highEstimate = kernel.finish(highCardinality);
+  assert(typeof highEstimate === 'bigint' && highEstimate > 2_560n);
+
+  const signal = executionSignal(
+    undefined,
+    resolveLimits({ maxWorkingMemoryBytes: 4_096 }),
+  );
+  assert(signal);
+  const budget = workingMemory(signal);
+  assert(budget);
+  const memory = budget.reserve('Aggregate');
+  const measured = kernel.create();
+  kernel.add(measured, 'tracked', null, memory);
+  assert(budget.peakBytes > 0);
+  memory.release();
 
   for (const estimate of [Number.NaN, Infinity, -1]) {
     assert.equal(approximateDistinctKernel(estimate).finish({}), 0n);
@@ -1002,6 +1213,16 @@ test('summarizes factorized join rows and grouped distinct values', async () => 
     [null, 'b', null, null, 'x', null, 1n],
     [null, 'b', null, null, 'y', null, 1n],
   ]);
+  const factorizedMemorySignal = executionSignal(
+    undefined,
+    resolveLimits({ maxWorkingMemoryBytes: 1_000_000 }),
+  );
+  assert(factorizedMemorySignal);
+  const trackedRows = requireValue(
+    aggregateRows([], 2, factorizedMemorySignal),
+    'Expected memory tracked aggregate rows',
+  );
+  assert((await Array.fromAsync(trackedRows)).length > 0);
   const rightDistinct = requireValue(
     aggregateRows([1, 4], 5), 'Expected right distinct rows',
   );
@@ -1029,6 +1250,14 @@ test('summarizes factorized join rows and grouped distinct values', async () => 
       distinctCount: 0n,
     },
   ]);
+  const ungroupedOutput = requireValue(
+    aggregateGroups([], 2), 'Expected global aggregate groups',
+  );
+  assert.deepEqual(await Array.fromAsync(ungroupedOutput), [{
+    row: [null, null, null, null, null, null],
+    rowCount: 6n,
+    distinctCount: 1n,
+  }]);
   const rightDistinctPlan = {
     ...plan,
     right: relation(rightColumns, [[1, 'x', 20], [1, 'y', null]]),
@@ -1287,12 +1516,12 @@ test('computes centered statistical moments and regression with pairwise null ex
   assert.deepEqual(
     (
       await sql.query(
-        'SELECT var_pop(x), var_samp(x), covar_pop(x,x), ' +
+        'SELECT var_pop(x), var_samp(x), stddev_samp(x), covar_pop(x,x), ' +
           'covar_samp(x,x), corr(x,x), regr_slope(x,x)\n' +
           '    FROM (VALUES (1)) t(x)',
       )
     ).rows,
-    [[0, null, 0, null, null, null]],
+    [[0, null, null, 0, null, null, null]],
   );
   const centered = await sql.query(
     'SELECT var_pop(v), skewness(v), kurtosis(v), ' +
@@ -1304,6 +1533,13 @@ test('computes centered statistical moments and regression with pairwise null ex
   near(centered.rows[0]?.[1], 0);
   near(centered.rows[0]?.[2], -1.36);
   assert.deepEqual(centered.rows[0]?.slice(3), [1, null]);
+  assert.deepEqual(
+    (await sql.query(
+      'SELECT skewness(x), kurtosis(x), regr_intercept(y,x) ' +
+        'FROM (VALUES (2,5), (3,5)) t(y,x)',
+    )).rows,
+    [[null, null, null]],
+  );
   await assert.rejects(
     sql.query('SELECT corr(v, 5) FROM (VALUES (1), (2)) t(v)'),
     /Division by zero/,
@@ -1357,7 +1593,7 @@ test('merges moving window states in frame order', async () => {
     near(tails, Number(grouped.rows[0]?.[1]));
   }
 
-  const variance = statisticsKernel('var_pop', 1);
+  const variance = statisticsKernel('var_pop');
   const emptyVariance = variance.create();
   assert.equal(variance.finish(emptyVariance), null);
   const oneVariance = variance.create();
@@ -1365,7 +1601,7 @@ test('merges moving window states in frame order', async () => {
   assert.equal(variance.merge(emptyVariance, oneVariance), oneVariance);
   assert.equal(variance.merge(oneVariance, emptyVariance), oneVariance);
 
-  const regression = statisticsKernel('regr_avgx', 2);
+  const regression = statisticsKernel('regr_avgx');
   const emptyRegression = regression.create();
   assert.equal(regression.finish(emptyRegression), null);
   const firstRegression = regression.create();

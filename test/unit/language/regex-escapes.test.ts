@@ -11,6 +11,14 @@ import type {
   Node,
   RegexFlags,
 } from '../../../src/expression/regex-engine-support.ts';
+import {
+  classPredicate,
+  caseVariants,
+  horizontalWhitespace,
+  literal,
+  whitespace,
+  wordCharacter,
+} from '../../../src/expression/regex-engine-support.ts';
 
 const flags: RegexFlags = {
   ignoreCase: false,
@@ -41,6 +49,7 @@ test('reads Java character, hexadecimal, octal, and control escapes', () => {
   assert.equal(character(parser('0').parseEscape())(0), true);
   assert.equal(character(parser('0377').parseEscape())(255), true);
   assert.equal(character(parser('077').parseEscape())(63), true);
+  assert.equal(character(parser('037x').parseEscape())(31), true);
   assert.equal(character(parser('x41').parseEscape())(65), true);
   assert.equal(character(parser('x{1F600}').parseEscape())(0x1f600), true);
   assert.equal(
@@ -53,7 +62,9 @@ test('reads Java character, hexadecimal, octal, and control escapes', () => {
 });
 
 test('reads character classes, properties, negation, and quoted literals', () => {
+  assert.equal(atom('a').literal, 97);
   assert.equal(atom(']', true).literal, 93);
+  assert.equal(atom('\\-').literal, 45);
   assert.equal(atom('\\b').literal, 8);
   assert.equal(atom('\\d').test?.(55), true);
   assert.equal(atom('\\D').test?.(55), false);
@@ -103,9 +114,37 @@ test('reads anchors and all Java character classes', () => {
   assert.equal(lineBreak.kind, 'alternate');
 });
 
+test('classifies Unicode word characters, whitespace, and case variants', () => {
+  assert.equal(wordCharacter(undefined), false);
+  assert.equal(wordCharacter(0x5f), true);
+  assert.equal(wordCharacter(0x30), true);
+  assert.equal(wordCharacter(0x41), true);
+  assert.equal(wordCharacter(0x61), true);
+  assert.equal(wordCharacter(0x20), false);
+
+  assert.deepEqual(caseVariants(0x41, false), [0x41, 0x61]);
+  assert.deepEqual(caseVariants(0x61, false), [0x61, 0x41]);
+  assert.deepEqual(caseVariants(0x1f600, false), [0x1f600]);
+  assert.deepEqual(caseVariants(0xdf, true), [0xdf]);
+  assert.equal(
+    classPredicate([literal(0x61, false, false)], [], false, true, true)(0x41),
+    true,
+  );
+
+  for (const codePoint of [0x20, 0x09, 0x0a, 0x0b, 0x0c, 0x0d]) {
+    assert.equal(whitespace(codePoint), true);
+  }
+  for (const codePoint of [
+    0x20, 0x09, 0xa0, 0x1680, 0x180e, 0x2000, 0x202f, 0x205f, 0x3000,
+  ]) {
+    assert.equal(horizontalWhitespace(codePoint), true);
+  }
+});
+
 test('rejects malformed escapes and invalid character-class forms', () => {
   for (const source of [
-    '', 'x4', 'x{110000}', 'x{123456789}', 'u{', 'c1', 'pL', 'p{}',
+    '', 'x4', 'x{110000}', 'x{123456789}', 'u{', 'u{110000}', 'c1', 'pL',
+    'p{}',
     'p{UnknownValue}',
   ]) {
     assert.throws(() => parser(source).parseEscape(), SyntaxError, source);

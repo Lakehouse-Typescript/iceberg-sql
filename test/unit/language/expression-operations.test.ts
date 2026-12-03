@@ -3,7 +3,10 @@ import { test } from 'node:test';
 import { requireValue } from '../../../src/shared/require-value.ts';
 import { SqlSession } from '../../../src/index.ts';
 import { decimal } from '../../../src/values/values.ts';
-import { interval } from '../../../src/values/interval.ts';
+import {
+  interval,
+  makeCalendarInterval,
+} from '../../../src/values/interval.ts';
 import {
   expressionFieldType,
   expressionType,
@@ -25,7 +28,12 @@ import {
   structField,
   unknownColumn,
 } from '../../../src/expression/expression-columns.ts';
-import type { ScopeColumn } from '../../../src/expression/expression.ts';
+import {
+  compileExpression,
+  compileColumnExpression,
+  decimalExpressionType,
+  type ScopeColumn,
+} from '../../../src/expression/expression.ts';
 import { orderedStruct } from '../../../src/values/struct-order.ts';
 
 function parsedExpression(sql: string): Expr {
@@ -35,6 +43,64 @@ function parsedExpression(sql: string): Expr {
   assert(selected);
   return selected;
 }
+
+test('infers Iceberg field types for native collection constructors', () => {
+  const context: ExpressionContext = { columns: [], parameters: [] };
+  assert.deepEqual(
+    expressionFieldType(parsedExpression('array(1, 2)'), context),
+    { type: 'list', element: 'int', 'element-required': false },
+  );
+  assert.deepEqual(
+    expressionFieldType(parsedExpression('sequence(1, 2)'), context),
+    { type: 'list', element: 'int', 'element-required': true },
+  );
+  assert.deepEqual(
+    expressionFieldType(parsedExpression("struct(1, 'x')"), context),
+    {
+      type: 'struct',
+      fields: [
+        { name: 'col1', type: 'int' },
+        { name: 'col2', type: 'string' },
+      ],
+    },
+  );
+  assert.deepEqual(
+    expressionFieldType(parsedExpression('struct()'), context),
+    { type: 'struct', fields: [] },
+  );
+  assert.equal(
+    expressionFieldType(parsedExpression('array()'), context),
+    undefined,
+  );
+  assert.equal(
+    expressionFieldType(parsedExpression('struct(1, NULL)'), context),
+    undefined,
+  );
+
+  const reference: ExprRef = { type: 'ref', name: 'amount' };
+  const boundContext: ExpressionContext = {
+    columns: [],
+    parameters: [],
+    referenceFieldTypes: new Map([[reference, 'long']]),
+  };
+  assert.equal(expressionFieldType(reference, boundContext), 'long');
+});
+
+test('rejects out-of-range numeric literals and scalar subscripts', () => {
+  const context: ExpressionContext = { columns: [], parameters: [] };
+  assert.throws(
+    () => compileExpression(parsedExpression('1e999'), context),
+    { sqlCode: 'NUMERIC_OUT_OF_RANGE' },
+  );
+  const unknownContext: ExpressionContext = {
+    columns: [{ name: 'value', type: 'unknown' }],
+    parameters: [],
+  };
+  const subscript = compileExpression(
+    parsedExpression('value[1]'), unknownContext,
+  );
+  assert.throws(() => subscript([1]), { sqlCode: 'INVALID_ARGUMENT' });
+});
 
 test('evaluates unary predicates, NULLs, and BETWEEN bounds', async () => {
   const { rows } = await new SqlSession().query(
@@ -70,6 +136,14 @@ test('evaluates unary predicates, NULLs, and BETWEEN bounds', async () => {
     (await new SqlSession().query("SELECT -INTERVAL '2' DAY")).rows,
     [[interval(-172_800_000_000n, 'interval day')]],
   );
+  const negatedCalendar = compileExpression(
+    parsedExpression('-value'),
+    { columns: [{ name: 'value', type: 'unknown' }], parameters: [] },
+  );
+  assert.deepEqual(
+    negatedCalendar([makeCalendarInterval(1n, 2n, 3n)]),
+    makeCalendarInterval(-1n, -2n, -3n),
+  );
 
   const predicates = await new SqlSession().query(
     'SELECT value IS TRUE, value IS FALSE, value IS NOT FALSE ' +
@@ -87,14 +161,40 @@ test('evaluates unary predicates, NULLs, and BETWEEN bounds', async () => {
   assert.deepEqual(nullChecks.rows, [[true, false], [false, true]]);
 });
 
+test('evaluates DIV across decimals, intervals, nulls, and range errors', async () => {
+  const db = new SqlSession();
+  const result = await db.query(
+    'SELECT 9 DIV 2, -9 DIV 2, 1.9 DIV 0.5, NULL DIV 2, ' +
+      'INTERVAL 3 MONTH DIV INTERVAL 2 MONTH, ' +
+      'INTERVAL 3 DAY DIV INTERVAL 2 DAY',
+  );
+  assert.deepEqual(result.rows, [[4n, -4n, 3n, null, 1n, 1n]]);
+
+  await assert.rejects(db.query('SELECT 1 DIV 0'), {
+    sqlCode: 'DIVISION_BY_ZERO',
+  });
+  await assert.rejects(
+    db.query('SELECT INTERVAL 1 DAY DIV 2'),
+    /DIV expects integral, decimal, or compatible interval arguments/,
+  );
+  await assert.rejects(
+    db.query('SELECT INTERVAL 1 DAY DIV INTERVAL 0 DAY'),
+    { sqlCode: 'DIVISION_BY_ZERO' },
+  );
+  await assert.rejects(db.query('SELECT 9223372036854775808 DIV 1'), {
+    sqlCode: 'NUMERIC_OUT_OF_RANGE',
+  });
+});
+
 test('evaluates searched and simple CASE expressions with null branches', async () => {
   const { rows } = await new SqlSession().query(
     'SELECT CASE WHEN NULL THEN 1 WHEN TRUE THEN 2 ELSE 3 END, ' +
       'CASE 2 WHEN 1 THEN 10 WHEN 2 THEN 20 ELSE 30 END, ' +
       'CASE 1 WHEN CAST(1 AS DECIMAL(2, 0)) THEN 40 ELSE 50 END, ' +
+      'CASE CAST(1 AS FLOAT) WHEN 1 THEN 60 ELSE 70 END, ' +
       'CASE WHEN FALSE THEN 1 END',
   );
-  assert.deepEqual(rows, [[2, 20, 40, null]]);
+  assert.deepEqual(rows, [[2, 20, 40, 60, null]]);
 });
 
 test('extracts date and timestamp parts and reuses repeated date parts', async () => {
@@ -119,18 +219,50 @@ test('extracts date and timestamp parts and reuses repeated date parts', async (
   ]]);
 
   const seconds = await new SqlSession().query(
-    "SELECT EXTRACT(SECOND FROM t), EXTRACT(MONTH FROM i) FROM " +
+    'SELECT EXTRACT(SECOND FROM t), EXTRACT(MONTH FROM i), ' +
+      'EXTRACT(HOUR FROM t), EXTRACT(MINUTE FROM t), ' +
+      'EXTRACT(YEAR FROM t), EXTRACT(MONTH FROM t) FROM ' +
       "(VALUES (TIMESTAMP '2024-02-03 04:05:06.123456789', " +
       "INTERVAL '1-02' YEAR TO MONTH)) parts(t, i)",
   );
-  assert.deepEqual(seconds.rows, [[decimal('6.123456789'), 2]]);
+  assert.deepEqual(seconds.rows, [[
+    decimal('6.123456789'), 2, 4, 5, 2024, 2,
+  ]]);
 
   await assert.rejects(
     new SqlSession().query("SELECT EXTRACT(EPOCH FROM 1)"),
     { sqlCode: 'INVALID_ARGUMENT', message: /expects a date or timestamp/ },
   );
+  assert.deepEqual(
+    (await new SqlSession().query(
+      "SELECT EXTRACT(WEEK FROM DATE '2024-01-01')",
+    )).rows,
+    [[1]],
+  );
+  const calendarParts = await new SqlSession().query(
+    'SELECT EXTRACT(QUARTER FROM d), EXTRACT(DOW FROM d), ' +
+      'EXTRACT(DAYOFWEEK FROM d), EXTRACT(ISODOW FROM d), ' +
+      'EXTRACT(DAYOFWEEK_ISO FROM d), EXTRACT(DOY FROM d), ' +
+      'EXTRACT(DAYOFYEAR FROM d), EXTRACT(WEEK FROM t), ' +
+      'EXTRACT(QUARTER FROM t), EXTRACT(DOW FROM t), ' +
+      'EXTRACT(ISODOW FROM t), EXTRACT(DOY FROM t), EXTRACT(DAY FROM t) ' +
+      "FROM (VALUES (DATE '2024-02-29', TIMESTAMP '2024-02-29 23:07:08')) " +
+      'parts(d, t)',
+  );
+  assert.deepEqual(calendarParts.rows, [[
+    1, 5, 5, 4, 4, 60, 60, 9, 1, 5, 4, 60, 29,
+  ]]);
   await assert.rejects(
-    new SqlSession().query("SELECT EXTRACT(WEEK FROM DATE '2024-01-01')"),
+    new SqlSession().query("SELECT EXTRACT(DOW FROM INTERVAL '1' DAY)"),
+    {
+      sqlCode: 'INVALID_ARGUMENT',
+      message: /Cannot extract dow from an interval/,
+    },
+  );
+  await assert.rejects(
+    new SqlSession().query(
+      "SELECT EXTRACT(MILLISECOND FROM DATE '2024-02-29')",
+    ),
     { sqlCode: 'UNSUPPORTED_FEATURE', message: /Unsupported EXTRACT field/ },
   );
   await assert.rejects(
@@ -150,14 +282,47 @@ test('handles substring positions and optional lengths by Unicode character', as
   const { rows } = await new SqlSession().query(
     "SELECT SUBSTRING('😀abcdef' FROM -3 FOR 2), " +
       "SUBSTRING('😀abcdef' FROM 2), SUBSTRING('abc' FROM 0 FOR 2), " +
-      'SUBSTRING(NULL FROM 1)',
+      "SUBSTRING('abc' FOR 2), SUBSTRING(NULL FROM 1)",
   );
-  assert.deepEqual(rows, [['de', 'abcdef', 'ab', null]]);
+  assert.deepEqual(rows, [['de', 'abcdef', 'ab', 'ab', null]]);
+  const dynamic = compileExpression(
+    parsedExpression('SUBSTRING(value FOR 2)'),
+    { columns: [{ name: 'value', type: 'unknown' }], parameters: [] },
+  );
+  assert.equal(dynamic([123n]), '12');
+  const numeric = await new SqlSession().query(
+    'SELECT SUBSTRING(CAST(12.5 AS DOUBLE) FROM 1), ' +
+      'SUBSTRING(CAST(1.23456789 AS FLOAT) FROM 1)',
+  );
+  assert.deepEqual(numeric.rows, [['12.5', '1.2345679']]);
   await assert.rejects(
     new SqlSession().query(
       'SELECT SUBSTRING(value) FROM (VALUES (1)) input(value)',
     ),
     { sqlCode: 'INVALID_ARGUMENT', message: /SUBSTRING expects a string/ },
+  );
+});
+
+test('keeps window calls out of ordinary expression binding', () => {
+  const expression = parsedExpression('ROW_NUMBER() OVER ()');
+  assert.equal(expression.type, 'call');
+  assert.throws(
+    () => compileExpression(expression, { columns: [], parameters: [] }),
+    /Window functions are available in SELECT and ORDER BY/,
+  );
+});
+
+test('rejects query statements used as scalar expressions', () => {
+  const statement = parseSql('SELECT 1');
+  if (statement.type !== 'select') {
+    throw new Error('Expected a SELECT statement');
+  }
+  assert.throws(
+    () => compileExpression(statement, { columns: [], parameters: [] }),
+    {
+      sqlCode: 'UNSUPPORTED_FEATURE',
+      message: 'Unsupported SQL expression: select',
+    },
   );
 });
 
@@ -302,10 +467,12 @@ test('resolves qualified and nested column accesses with SQL null behavior', () 
     4,
     orderedStruct([['value', 9n]]),
   ]), 9n);
+  assert.equal(readColumn(nested)([4, null]), null);
   assert.equal(
     readColumn({ index: 0, path: [], column: firstColumn })([null]), null,
   );
   assert.equal(readFields(orderedStruct([['Value', 7]]), ['value']), 7);
+  assert.equal(readFields(orderedStruct([['Value', null]]), ['value']), null);
   assert.equal(readFields(orderedStruct([['value', 7]]), ['missing']), null);
   assert.equal(readFields('not a struct', ['value']), null);
   assert.throws(() => readFields(
@@ -363,6 +530,11 @@ test('infers nested access and DIV types across SQL value families', () => {
   assert.equal(expressionFieldType(mapValue, context), 'long');
   assert.equal(expressionType(nested, context), 'bigint');
   assert.equal(expressionFieldType(nested, context), 'long');
+  assert.throws(() => expressionType({
+    type: 'field',
+    value: { type: 'ref', name: 'record' },
+    name: 'missing',
+  }, context), { sqlCode: 'COLUMN_NOT_FOUND' });
   assert.throws(
     () => expressionType(parsedExpression('id[1]'), context),
     /Subscripts require a list or map/,
@@ -379,6 +551,32 @@ test('infers nested access and DIV types across SQL value families', () => {
     }, context),
     /Field access requires a struct/,
   );
+
+  const recordValue = orderedStruct([['amount', 9n]]);
+  const explicitField: Expr = {
+    type: 'field',
+    value: { type: 'ref', name: 'record' },
+    name: 'amount',
+  };
+  assert.equal(
+    compileExpression(explicitField, context)([
+      null, null, recordValue, null,
+    ]),
+    9n,
+  );
+  const nestedColumn: ExprRef = {
+    type: 'ref', name: 'amount', table: { name: 'record' },
+  };
+  const readNestedColumn = compileColumnExpression(nestedColumn, context);
+  assert.equal(readNestedColumn({
+    vectors: [
+      { get: () => null },
+      { get: () => null },
+      { get: () => recordValue },
+      { get: () => null },
+    ],
+    index: 0,
+  }), 9n);
 
   assert.equal(expressionType(parsedExpression('9 DIV 2'), context), 'bigint');
   assert.equal(expressionType(
@@ -401,5 +599,72 @@ test('infers nested access and DIV types across SQL value families', () => {
       parsedExpression('9 DIV CAST(2.5 AS DOUBLE)'), context,
     ),
     /DIV expects integral, decimal, or compatible interval arguments/,
+  );
+});
+
+test('covers cached decimal inference and compiled nullable subscript paths', () => {
+  const columns: ScopeColumn[] = [
+    {
+      name: 'items',
+      type: 'list',
+      icebergFieldType: { type: 'list', element: 'int' },
+    },
+    { name: 'position', type: 'integer' },
+    {
+      name: 'mapping',
+      type: 'map',
+      icebergFieldType: { type: 'map', key: 'string', value: 'long' },
+    },
+  ];
+  const context: ExpressionContext = { columns, parameters: [] };
+  const text = parsedExpression("'not decimal'");
+  assert.equal(decimalExpressionType(text, context), undefined);
+  assert.equal(decimalExpressionType(text, context), undefined);
+
+  const item = compileExpression(parsedExpression('items[1]'), context);
+  assert.equal(item([{
+    kind: 'list', elements: [7, null],
+  }, 1, null]), null);
+  const badIndex = compileExpression(
+    parsedExpression('items[position]'), context,
+  );
+  assert.throws(() => badIndex([
+    { kind: 'list', elements: [7] }, 'bad', null,
+  ]), /Array subscripts require an integer index/);
+
+  const mapValue = compileExpression(
+    parsedExpression("mapping['key']"), context,
+  );
+  assert.equal(mapValue([null, 1, {
+    kind: 'map', entries: [['key', 9n]],
+  }]), 9n);
+  assert.equal(mapValue([null, 1, { kind: 'map', entries: [] }]), null);
+
+  const nestedReference: ExprRef = {
+    type: 'ref', name: 'amount', table: { name: 'record' },
+  };
+  const nestedContext: ExpressionContext = {
+    columns: [{
+      name: 'record',
+      type: 'struct',
+      icebergFieldType: {
+        type: 'struct', fields: [{ name: 'amount', type: 'long' }],
+      },
+    }],
+    parameters: [],
+  };
+  assert.equal(
+    compileColumnExpression(nestedReference, nestedContext)(
+      { vectors: [], index: 0 },
+    ),
+    null,
+  );
+
+  assert.throws(
+    () => compileExpression(parsedExpression('1e999f'), context),
+    {
+    sqlCode: 'NUMERIC_OUT_OF_RANGE',
+    message: /Float literal is out of range/,
+    },
   );
 });

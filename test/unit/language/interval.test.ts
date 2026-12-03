@@ -11,11 +11,14 @@ import {
   timestamp,
 } from '../../../src/index.ts';
 import {
+  commonIntervalType,
   convertInterval,
   intervalField,
   intervalText,
   intervalType,
+  makeCalendarInterval,
   multiUnitInterval,
+  qualifiedInterval,
 } from '../../../src/values/interval.ts';
 import type { SqlIntervalType } from '../../../src/values/interval.ts';
 
@@ -308,6 +311,19 @@ test('applies calendar and duration intervals to ascending and descending tempor
     [date('2024-02-29'), 3n],
     [date('2024-03-31'), 2n],
   ]);
+  const calendarMonths = await sql.query(
+    'SELECT d, count(*) OVER (ORDER BY d RANGE BETWEEN ' +
+      'make_interval(0, 1) PRECEDING AND CURRENT ROW)\n' +
+      "    FROM (VALUES (DATE '2024-01-31'), (DATE " +
+      "'2024-02-28'), (DATE '2024-02-29'), (DATE '2024-03-31')) " +
+      't(d) ORDER BY d',
+  );
+  assert.deepEqual(calendarMonths.rows, [
+    [date('2024-01-31'), 1n],
+    [date('2024-02-28'), 2n],
+    [date('2024-02-29'), 3n],
+    [date('2024-03-31'), 2n],
+  ]);
   const hours = await sql.query(
     'SELECT id, count(*) OVER (ORDER BY t DESC RANGE BETWEEN ' +
       'INTERVAL 2 HOURS PRECEDING AND CURRENT ROW)\n' +
@@ -321,6 +337,43 @@ test('applies calendar and duration intervals to ascending and descending tempor
     [2, 2n],
     [3, 1n],
     [4, 1n],
+  ]);
+
+  const days = await sql.query(
+    'SELECT d, count(*) OVER (ORDER BY d RANGE BETWEEN ' +
+      'make_interval(0, 0, 0, 1) PRECEDING AND CURRENT ROW)\n' +
+      "    FROM (VALUES (DATE '2024-01-01'), (DATE '2024-01-02')) t(d) " +
+      'ORDER BY d',
+  );
+  assert.deepEqual(days.rows, [
+    [date('2024-01-01'), 1n],
+    [date('2024-01-02'), 2n],
+  ]);
+
+  const microseconds = await sql.query(
+    'SELECT t, count(*) OVER (ORDER BY t RANGE BETWEEN ' +
+      'make_interval(0, 0, 0, 0, 0, 0, 0.000001) PRECEDING ' +
+      'AND CURRENT ROW)\n' +
+      "    FROM (VALUES (TIMESTAMP '2024-01-01 00:00:00'), " +
+      "(TIMESTAMP '2024-01-01 00:00:00.000001')) t(t) ORDER BY t",
+  );
+  assert.deepEqual(microseconds.rows, [
+    [timestamp('2024-01-01 00:00:00'), 1n],
+    [timestamp('2024-01-01 00:00:00.000001'), 2n],
+  ]);
+
+  const zeroOffsets = await sql.query(
+    'SELECT t,\n' +
+      '  count(*) OVER (ORDER BY t RANGE BETWEEN make_interval() ' +
+      'PRECEDING AND CURRENT ROW),\n' +
+      '  count(*) OVER (ORDER BY t RANGE BETWEEN INTERVAL 0 SECOND ' +
+      'PRECEDING AND CURRENT ROW)\n' +
+      "FROM (VALUES (TIMESTAMP '2024-01-01 00:00:00'), " +
+      "(TIMESTAMP '2024-01-01 00:00:00')) t(t)",
+  );
+  assert.deepEqual(zeroOffsets.rows, [
+    [timestamp('2024-01-01 00:00:00'), 2n, 2n],
+    [timestamp('2024-01-01 00:00:00'), 2n, 2n],
   ]);
 });
 
@@ -368,5 +421,45 @@ test('reports invalid interval literals, type combinations and overflow', async 
   assert.throws(
     () => intervalField(interval(1n, 'interval year'), 'day'),
     /Cannot extract day/,
+  );
+});
+
+test('formats calendar intervals and covers all supported interval units', () => {
+  assert.throws(() => makeCalendarInterval(2_147_483_648n, 0n, 0n), {
+    sqlCode: 'NUMERIC_OUT_OF_RANGE',
+    message: 'Calendar interval months exceeds its supported range',
+  });
+  const calendar = makeCalendarInterval(12n, 2n, 3n);
+  assert.equal(
+    commonIntervalType('calendar_interval', 'interval day'),
+    'calendar_interval',
+  );
+  assert.equal(
+    commonIntervalType('interval year', 'interval day'), undefined,
+  );
+  assert.equal(
+    formatInterval(calendar),
+    "INTERVAL '12 MONTHS 2 DAYS 3 MICROSECONDS'",
+  );
+  assert.deepEqual(
+    ['year', 'month', 'day', 'hour', 'minute', 'second'].map(
+      (field) => intervalField(calendar, field as
+        'year' | 'month' | 'day' | 'hour' | 'minute' | 'second'),
+    ),
+    [1n, 0n, 2n, 0n, 0n, 3n],
+  );
+  assert.equal(intervalField(interval(24n, 'interval year'), 'year'), 2n);
+  assert.equal(
+    intervalField(interval(172_800_000_000n, 'interval day'), 'day'), 2n,
+  );
+  assert.deepEqual(intervalText('3 milliseconds', 1n),
+    interval(3_000n, 'interval second'));
+  assert.throws(
+    () => qualifiedInterval('invalid', 'interval second'),
+    /Invalid second interval field/,
+  );
+  assert.throws(
+    () => qualifiedInterval("INTERVAL '1' FORTNIGHT", 'interval day'),
+    /Invalid interval qualifier/,
   );
 });

@@ -119,6 +119,87 @@ test('relabels and reuses relations while retaining VALUES type metadata', async
   assert.equal(cached.rowNumber, relation.rowNumber);
   assert.deepEqual(await Array.fromAsync(cached.rows()), [[1, 'one']]);
   assert.deepEqual(await Array.fromAsync(cached.rows()), [[1, 'one']]);
+
+  const longRelation: Relation = {
+    columns: [],
+    plan: { operator: 'Values' },
+    async *rows() {
+      for (let index = 0; index < 1_024; index++) {
+        yield [];
+      }
+    },
+  };
+  assert.equal(
+    (await Array.fromAsync(reuse(longRelation).rows(
+      new AbortController().signal,
+    ))).length,
+    1_024,
+  );
+});
+
+test('plans correlated subqueries over derived and UNNEST sources', async () => {
+  const db = new SqlSession()
+    .register('outer_values', memoryTable(
+      [{ name: 'id', type: 'integer' }],
+      [[1], [3]],
+    ))
+    .register('inner_values', memoryTable(
+      [{ name: 'id', type: 'integer' }],
+      [[1], [3]],
+    ));
+
+  assert.deepEqual((await db.query(
+    'SELECT o.id IN (SELECT d.id FROM ' +
+      '(SELECT i.id FROM inner_values i) d WHERE d.id = o.id) ' +
+      'FROM outer_values o ORDER BY o.id',
+  )).rows, [[true], [true]]);
+  assert.deepEqual((await db.query(
+    'SELECT o.id IN (SELECT u.x FROM UNNEST(ARRAY[1, 2]) AS u(x) ' +
+      'WHERE u.x = o.id) FROM outer_values o ORDER BY o.id',
+  )).rows, [[true], [false]]);
+
+  assert.deepEqual((await db.query(
+    'SELECT (SELECT COUNT(*) FROM inner_values WHERE id < 0) ' +
+      'FROM outer_values LIMIT 1',
+  )).rows, [[0n]]);
+  assert.deepEqual((await db.query(
+    'SELECT (SELECT COUNT(*) FROM inner_values i WHERE i.id = o.id) ' +
+      'FROM VALUES (9) AS o(id)',
+  )).rows, [[0n]]);
+});
+
+test('uses distinct statistics for eligible approximate counts', async () => {
+  const table = memoryTable([
+    { name: 'id', type: 'integer', distinctValues: 4 },
+  ], [[1], [2]]);
+  let scans = 0;
+  const provider: TableProvider = {
+    ...table,
+    scan(request) {
+      scans++;
+      return table.scan(request);
+    },
+  };
+  const db = new SqlSession().register('items', provider);
+
+  assert.deepEqual((await db.query(
+    'SELECT approx_count_distinct(id) FROM items',
+  )).rows, [[4n]]);
+  assert.equal(scans, 0);
+});
+
+test('rejects snapshot selection from a common table expression', async () => {
+  const sql = new SqlSession();
+  await assert.rejects(
+    sql.explain(
+      'WITH source AS (SELECT 1 AS id) ' +
+        'SELECT * FROM source FOR VERSION AS OF 1',
+    ),
+    {
+      sqlCode: 'INVALID_OPERATION',
+      message: 'Snapshot selection requires an Iceberg table: source',
+    },
+  );
 });
 
 test('rejects case-only column collisions at registration', async () => {
@@ -172,6 +253,43 @@ test('pushes exact scan terms and retains unsupported filters locally', async ()
   assert.deepEqual(scans[1]?.where, {
     op: 'eq', column: ['id'], value: 1,
   });
+});
+
+test('pushes every exact join filter and removes the residual WHERE clause', async () => {
+  const pushed: (ScanRequest['where'])[] = [];
+  const pushable = (): TableProvider => {
+    const table = memoryTable([{ name: 'id', type: 'integer' }], [[1], [2]]);
+    return {
+      ...table,
+      supportsPredicatePushdown: true,
+      exactColumnPredicates: true,
+      scan(request) {
+        pushed.push(request.where);
+        return table.scan(request);
+      },
+    };
+  };
+  const db = new SqlSession()
+    .register('left_rows', pushable())
+    .register('right_rows', pushable());
+
+  const result = await db.query(
+    'SELECT l.id, r.id FROM left_rows l JOIN right_rows r ' +
+      'ON l.id = r.id WHERE l.id > 0 AND r.id > 0',
+  );
+  assert.deepEqual(result.rows, [[1, 1], [2, 2]]);
+  assert.equal(pushed.length, 2);
+  assert(pushed.every((predicate) => predicate?.op === 'gt'));
+
+  const reordered = await new SqlSession()
+    .register('left_rows', pushable())
+    .register('right_rows', pushable())
+    .register('third_rows', pushable())
+    .query(
+      'SELECT l.id FROM left_rows l CROSS JOIN right_rows r ' +
+        'CROSS JOIN third_rows t WHERE l.id > 0',
+    );
+  assert.equal(reordered.rows.length, 8);
 });
 
 test('captures one registered table provider view per statement', async () => {
@@ -237,7 +355,7 @@ test('keeps Iceberg UUID string predicates local', async () => {
   assert.deepEqual(pushed, [undefined, undefined]);
 });
 
-test('rejects UUID DELETE predicates that Iceberg cannot evaluate exactly', () => {
+test('evaluates UUID DELETE predicates locally when Iceberg cannot push them', () => {
   const uuid = 'f79c3e09-677c-4bbd-a479-3f349cb785e7';
   const table = memoryTable(
     [{ name: 'id', type: 'string', icebergType: 'uuid' }],
@@ -249,13 +367,13 @@ test('rejects UUID DELETE predicates that Iceberg cannot evaluate exactly', () =
   if (statement.type !== 'delete') {
     throw new Error('Expected DELETE statement');
   }
-  assert.throws(
-    () => mutationRequest(statement, table, []),
-    {
-      sqlCode: 'UNSUPPORTED_FEATURE',
-      message: /requires a WHERE predicate that Iceberg can evaluate exactly/,
-    },
-  );
+  const request = mutationRequest(statement, table, []);
+  assert.equal(request.type, 'delete');
+  if (request.type === 'delete') {
+    assert.equal(request.where.op, 'runtime');
+    assert.equal(request.where.evaluate([uuid.toUpperCase()]), true);
+    assert.equal(request.where.evaluate([uuid]), false);
+  }
 });
 
 test('reads Iceberg UUID, binary, fixed, time, and variant through a catalog', async () => {
@@ -413,6 +531,14 @@ test('reports stable codes from parsing, planning and streaming', async () => {
   assert.equal(getSqlErrorCode({ cause: { sqlCode: 'TABLE_NOT_FOUND' } }),
     undefined);
   assert.equal(getSqlErrorCode({ sqlCode: 'ENOTFOUND' }), undefined);
+  assert.equal(getSqlErrorCode(null), undefined);
+  assert.equal(getSqlErrorCode('not an error'), undefined);
+  const hostileError = new Proxy({}, {
+    getOwnPropertyDescriptor() {
+      throw new Error('unreadable error');
+    },
+  });
+  assert.equal(getSqlErrorCode(hostileError), undefined);
 });
 
 test('query caps collection, closes the scan, and leaves streaming available', async () => {

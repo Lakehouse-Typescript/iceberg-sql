@@ -466,6 +466,24 @@ test('accounts for group memory and rejects groups beyond the memory budget', as
   assert(budget.peakBytes > 0);
   memory.release();
 
+  const pairMemory = memoryReservation();
+  const pairColumns: readonly ScopeColumn[] = [
+    { name: 'first', type: 'integer', distinctValues: 4 },
+    { name: 'second', type: 'integer', distinctValues: 2 },
+  ];
+  const collectPairs = groupColumnBatches(
+    [0, 1], pairColumns, () => ({}), () => {},
+  );
+  const pairs = await collectPairs(
+    batches(batch([[1, 1], [10, 20]])),
+    pairMemory.signal,
+    Infinity,
+    pairMemory.memory,
+  );
+  assert.equal(pairs?.length, 2);
+  assert(pairMemory.budget.peakBytes > 0);
+  pairMemory.memory.release();
+
   const limited = memoryReservation(0);
   const limitedCollect = groupColumnBatches(
     [0],
@@ -478,6 +496,15 @@ test('accounts for group memory and rejects groups beyond the memory budget', as
     }),
     (group) => addCount(group),
   );
+  const groupLimit = memoryReservation();
+  const limitedSignal = await limitedCollect(
+    batches(batch([[1, 2], ['a', 'b'], [10, 20]])),
+    groupLimit.signal,
+    1,
+  );
+  assert.equal(limitedSignal, undefined);
+  groupLimit.memory.release();
+
   await assert.rejects(
     limitedCollect(
       batches(batch([[1], ['a'], [10]])),

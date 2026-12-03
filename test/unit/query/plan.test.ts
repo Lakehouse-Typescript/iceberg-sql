@@ -8,6 +8,8 @@ import type {
   TableProvider,
 } from '../../../src/table-source/source.ts';
 import type { Relation, RowBatch } from '../../../src/query-plan/plan.ts';
+import { resolveLimits } from '../../../src/runtime/limits.ts';
+import { executionSignal } from '../../../src/runtime/working-memory.ts';
 import { analyzePlan } from '../../../src/runtime/profile.ts';
 import type { SqlRow } from '../../../src/values/values.ts';
 import {
@@ -42,6 +44,15 @@ test('filters and visits synchronous and asynchronous row batches', async () => 
     assert.fail('Expected an asynchronous filtered batch');
   }
   assert.deepEqual(await Array.fromAsync(filtered), [1, 3]);
+
+  const signaled = filterBatch((async function* () {
+    yield 4;
+    yield 5;
+  })(), (value) => value === 5, new AbortController().signal);
+  if (!isAsyncIterable(signaled)) {
+    assert.fail('Expected an asynchronous filtered batch');
+  }
+  assert.deepEqual(await Array.fromAsync(signaled), [5]);
 
   const visited: SqlRow[] = [];
   await forEachRow(
@@ -269,6 +280,14 @@ test('runs and profiles a column partition scan', async () => {
   assert.deepEqual(await scan.runColumnPartitions?.(
     new URL('file:///worker.ts'), { partition: 'all' },
   ), []);
+  assert.equal(partitionsCalled, 1);
+  const limitedSignal = executionSignal(
+    undefined,
+    resolveLimits({ maxWorkingMemoryBytes: 1024 }),
+  );
+  assert.deepEqual(await scan.runColumnPartitions?.(
+    new URL('file:///worker.ts'), { partition: 'all' }, limitedSignal,
+  ), undefined);
   assert.equal(partitionsCalled, 1);
 
   const output: Relation = {

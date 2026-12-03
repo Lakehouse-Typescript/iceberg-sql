@@ -63,6 +63,13 @@ function session(): SqlSession {
     );
 }
 
+test('normalizes negative zero in grouped projections', async () => {
+  const { rows } = await session().query(
+    'SELECT -0e0 AS z, COUNT(*) FROM b GROUP BY -0e0',
+  );
+  assert.deepEqual(rows, [[0, 3n]]);
+});
+
 test('validates in-memory table schemas and column vectors', () => {
   const columns: readonly Column[] = [{ name: 'id', type: 'integer' }];
   for (const create of [
@@ -274,6 +281,30 @@ test('keeps a left dimension join ahead of a fanout join', async () => {
     )),
     undefined,
   );
+
+  const namespacedInputs: Relation[] = [
+    inputRelation([
+      { name: 'id', type: 'integer', qualifier: 'a', namespace: 'ns' },
+      {
+        name: 'dimension_id', type: 'integer', qualifier: 'a', namespace: 'ns',
+      },
+    ]),
+    inputRelation([{
+      name: 'order_id', type: 'integer', qualifier: 'b', namespace: 'ns',
+    }]),
+    inputRelation([
+      { name: 'id', type: 'integer', qualifier: 'c', namespace: 'ns' },
+      {
+        name: 'dimension_id', type: 'integer', qualifier: 'c', namespace: 'ns',
+      },
+    ]),
+  ];
+  assert.ok(declined(
+    'SELECT ns.a.id FROM ns.a INNER JOIN ns.b ON ' +
+      'dimension_id = order_id LEFT JOIN ns.c ON ' +
+      'ns.a.dimension_id = ns.c.id',
+    namespacedInputs,
+  ));
 });
 
 test('uses small subqueries as hash join build inputs without column stats', async () => {
@@ -1809,6 +1840,30 @@ test('grouped expressions validate outer columns and bind HAVING subquery operan
   ]);
 });
 
+test('binds correlated HAVING equality on a grouped key', async () => {
+  const db = session();
+  const { rows } = await db.query(`
+    SELECT o.k,
+      (SELECT COUNT(*) FROM r GROUP BY r.k HAVING r.k = o.k)
+    FROM (VALUES (1), (3)) o(k) ORDER BY o.k
+  `);
+  assert.deepEqual(rows, [[1, 2n], [3, 1n]]);
+});
+
+test('HAVING keeps aggregate inputs separate from output aliases', async () => {
+  const db = session();
+  assert.deepEqual(
+    (await db.query(
+      'SELECT SUM(x) AS x FROM r HAVING SUM(x) > 0',
+    )).rows,
+    [[17n]],
+  );
+  assert.deepEqual(
+    (await db.query('SELECT SUM(x) AS x FROM r HAVING x > 0')).rows,
+    [[17n]],
+  );
+});
+
 test('GROUP BY prefers input names and DISTINCT requires selected sort expressions', async () => {
   const db = session();
   assert.deepEqual(
@@ -2022,11 +2077,13 @@ test('constant conditional branches skip scalar subquery execution', async () =>
       'IF(FALSE, (SELECT 1), (SELECT 2)), ' +
       'IF(TRUE, (SELECT 3), (SELECT 4)), ' +
       'COALESCE(5, (SELECT 6)), COALESCE(NULL, (SELECT 7)), ' +
+      'COALESCE((SELECT NULL), NULL), ' +
       'CASE WHEN FALSE THEN (SELECT 8) ELSE (SELECT 9) END, ' +
-      'CASE 1 WHEN 1 THEN (SELECT 10) ELSE (SELECT 11) END',
+      'CASE 1 WHEN 1 THEN (SELECT 10) ELSE (SELECT 11) END, ' +
+      "CASE 1 WHEN '1' THEN (SELECT 12) ELSE (SELECT 13) END",
   );
   assert.deepEqual(prepared.rows, [[
-    false, true, true, true, 2, 3, 5, 7, 9, 10,
+    false, true, true, true, 2, 3, 5, 7, null, 9, 10, 12,
   ]]);
   assert.deepEqual(
     (await db.query('SELECT 1 WHERE FALSE AND EXISTS (SELECT 1)')).rows,

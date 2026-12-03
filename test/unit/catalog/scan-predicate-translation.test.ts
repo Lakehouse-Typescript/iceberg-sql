@@ -264,6 +264,137 @@ test('translates boolean references and declines unsupported predicates', () => 
   );
 });
 
+test('covers predicate translation for null, CHECK, logic, and error paths', () => {
+  const allRows = {
+    op: 'or',
+    predicates: [
+      { op: 'is-null', column: ['id'] },
+      { op: 'not-null', column: ['id'] },
+    ],
+  };
+  assert.deepEqual(
+    translatePredicate(expression('active IS TRUE'), columns, []),
+    { predicate: { op: 'eq', column: ['active'], value: true }, exact: true },
+  );
+  assert.deepEqual(
+    translatePredicate(expression('active IS FALSE'), columns, []),
+    { predicate: { op: 'eq', column: ['active'], value: false }, exact: true },
+  );
+  assert.deepEqual(
+    translatePredicate(expression('active IS NOT FALSE'), columns, []),
+    {
+      predicate: { op: 'or', predicates: [
+        { op: 'eq', column: ['active'], value: true },
+        { op: 'is-null', column: ['active'] },
+      ] },
+      exact: true,
+    },
+  );
+  assert.deepEqual(
+    translatePredicate(expression('label IS NOT NULL'), columns, [])?.predicate,
+    { op: 'not-null', column: ['label'] },
+  );
+  assert.deepEqual(
+    translatePredicate(expression('NOT (active IS TRUE)'), columns, []),
+    {
+      predicate: { op: 'or', predicates: [
+        { op: 'eq', column: ['active'], value: false },
+        { op: 'is-null', column: ['active'] },
+      ] },
+      exact: true,
+    },
+  );
+  assert.deepEqual(
+    translatePredicate(expression('id = 1 OR active'), columns, [])?.predicate,
+    { op: 'or', predicates: [
+      { op: 'eq', column: ['id'], value: 1n },
+      { op: 'eq', column: ['active'], value: true },
+    ] },
+  );
+  assert.deepEqual(
+    translatePredicate(expression('id IN (1, NULL)'), columns, [], 'check'),
+    { predicate: allRows, exact: true },
+  );
+  assert.deepEqual(
+    translatePredicate(
+      expression('id IN (1)'), columns, [], 'check',
+    )?.predicate,
+    { op: 'or', predicates: [
+      { op: 'in', column: ['id'], values: [1n] },
+      { op: 'is-null', column: ['id'] },
+    ] },
+  );
+  assert.deepEqual(
+    translatePredicate(expression('id NOT IN (NULL)'), columns, [], 'check'),
+    { predicate: allRows, exact: true },
+  );
+  assert.deepEqual(
+    translatePredicate(expression('id IS NOT DISTINCT FROM NULL'), columns, [])
+      ?.predicate,
+    { op: 'is-null', column: ['id'] },
+  );
+  assert.deepEqual(
+    translatePredicate(expression('id = NULL'), columns, [])?.predicate,
+    { op: 'and', predicates: [
+      { op: 'is-null', column: ['id'] },
+      { op: 'not-null', column: ['id'] },
+    ] },
+  );
+  assert.deepEqual(
+    translatePredicate(expression('id != 1'), columns, [])?.predicate,
+    { op: 'and', predicates: [
+      { op: 'not-null', column: ['id'] },
+      { op: 'neq', column: ['id'], value: 1n },
+    ] },
+  );
+  assert.equal(
+    translatePredicate(expression('length(label) > 2 AND id > 1'), columns, [])
+      ?.exact,
+    false,
+  );
+  assert.deepEqual(
+    translatePredicate(expression('active'), columns, [], 'check')?.predicate,
+    { op: 'or', predicates: [
+      { op: 'eq', column: ['active'], value: true },
+      { op: 'is-null', column: ['active'] },
+    ] },
+  );
+  assert.equal(translatePredicate(expression('id'), columns, []), undefined);
+  assert.equal(
+    translatePredicate(expression('1 IS NULL'), columns, []),
+    undefined,
+  );
+  assert.equal(
+    translatePredicate(expression('id + 1'), columns, []),
+    undefined,
+  );
+  assert.equal(translatePredicate(expression('TRUE'), [], []), undefined);
+  assert.equal(translatePredicate({
+    type: 'binary',
+    op: '=',
+    left: { type: 'ref', name: 'id' },
+    right: { type: 'double', value: '1' },
+  }, columns, []), undefined);
+  assert.equal(translatePredicate({
+    type: 'binary',
+    op: '=',
+    left: { type: 'ref', name: 'amount' },
+    right: { type: 'double', value: '1' },
+  }, [{ name: 'amount', type: 'decimal' }], []), undefined);
+  assert.equal(
+    translatePredicate(
+      expression("id = CAST('999999999999999999999999999999' AS BIGINT)"),
+      columns,
+      [],
+    ),
+    undefined,
+  );
+  assert.throws(
+    () => translatePredicate(expression('id = $1'), columns, []),
+    /Missing SQL parameter \$1/,
+  );
+});
+
 test('builds safe full-table predicates and explains every predicate form', () => {
   assert.deepEqual(allRowsPredicate(columns), {
     op: 'or',
@@ -287,4 +418,31 @@ test('builds safe full-table predicates and explains every predicate form', () =
     ],
   }), '("a""b"."c" = "say ""hi""" AND "id" IN (1, 2) AND ' +
     '"missing" IS NULL AND "present" IS NOT NULL)');
+});
+
+test('keeps SQL double comparisons out of Iceberg predicate pushdown', () => {
+  const doubleColumns: readonly ScopeColumn[] = [{
+    name: 'value', type: 'double',
+  }];
+  for (const predicate of ['value = 0', 'value < 0', 'value > 1e308']) {
+    assert.equal(
+      translatePredicate(expression(predicate), doubleColumns, []),
+      undefined,
+      predicate,
+    );
+  }
+});
+
+test('pushes IN subquery values without turning membership into exclusion', () => {
+  const predicate = expression('id IN (SELECT id FROM matched)');
+  assert.equal(predicate.type, 'binary');
+  const values = new Map([[predicate, [2n, 4n] as const]]);
+
+  assert.deepEqual(
+    translatePredicate(predicate, columns, [], 'where', values),
+    {
+      predicate: { op: 'in', column: ['id'], values: [2n, 4n] },
+      exact: true,
+    },
+  );
 });

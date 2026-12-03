@@ -4,7 +4,9 @@ import {
   arithmetic, arithmeticCoercion, arithmeticType,
 } from '../../../src/values/values-arithmetic.ts';
 import { date } from '../../../src/values/values.ts';
-import { interval, microsPerDay } from '../../../src/values/interval.ts';
+import {
+  interval, makeCalendarInterval, microsPerDay,
+} from '../../../src/values/interval.ts';
 import { timestamp } from '../../../src/values/timestamp.ts';
 
 test('infers numeric, interval, and temporal arithmetic types', () => {
@@ -12,6 +14,7 @@ test('infers numeric, interval, and temporal arithmetic types', () => {
   assert.equal(arithmeticCoercion('integer', 'string'), 'bigint');
   assert.equal(arithmeticType('/', 'integer', 'integer'), 'double');
   assert.equal(arithmeticType('+', 'date', 'integer'), 'date');
+  assert.equal(arithmeticType('-', 'date', 'integer'), 'date');
   assert.equal(arithmeticType('-', 'date', 'date'), 'interval day');
   assert.equal(
     arithmeticType('-', 'timestamp', 'timestamp'), 'interval day to second',
@@ -89,4 +92,52 @@ test('scales intervals and handles invalid temporal combinations', () => {
     sqlCode: 'INVALID_ARGUMENT',
     message: 'Cannot apply + to timestamp and string',
   });
+});
+
+test('covers calendar intervals and explicitly typed arithmetic', () => {
+  const calendar = makeCalendarInterval(2n, 3n, 4n);
+  assert.equal(
+    arithmeticType('*', 'calendar_interval', 'integer'),
+    'calendar_interval',
+  );
+  assert.equal(
+    arithmeticType('+', 'interval day', 'calendar_interval'),
+    'calendar_interval',
+  );
+  assert.equal(arithmeticCoercion('string', 'integer'), 'bigint');
+  assert.equal(arithmeticType('+', 'boolean', 'map'), 'unknown');
+  assert.deepEqual(
+    arithmetic('*', calendar, 2),
+    makeCalendarInterval(4n, 6n, 8n),
+  );
+  assert.deepEqual(
+    arithmetic('*', 2, calendar),
+    makeCalendarInterval(4n, 6n, 8n),
+  );
+  assert.deepEqual(
+    arithmetic('/', calendar, 2),
+    makeCalendarInterval(1n, 2n, 2n),
+  );
+  assert.deepEqual(
+    arithmetic('+', calendar, interval(microsPerDay, 'interval day')),
+    makeCalendarInterval(2n, 3n, microsPerDay + 4n),
+  );
+  assert.deepEqual(
+    arithmetic('-', calendar, interval(microsPerDay, 'interval day')),
+    makeCalendarInterval(2n, 3n, 4n - microsPerDay),
+  );
+  assert.deepEqual(
+    arithmetic('+', date(0), makeCalendarInterval(0n, 0n, 1n)),
+    date(0),
+  );
+  assert.deepEqual(
+    arithmetic('+', date(0), makeCalendarInterval(0n, 0n, -1n)),
+    date(-1),
+  );
+  assert.deepEqual(
+    arithmetic('+', timestamp(0n), makeCalendarInterval(0n, 0n, -1n)),
+    timestamp(-1_000n),
+  );
+  assert.equal(arithmetic('+', 2, 3, 'integer'), 5);
+  assert.equal(arithmetic('+', 2, 3), 5);
 });

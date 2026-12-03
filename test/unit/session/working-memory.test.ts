@@ -1,7 +1,14 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { memoryTable, SqlLimitError, SqlSession } from '../../../src/index.ts';
+import {
+  binary,
+  file,
+  memoryTable,
+  SqlLimitError,
+  SqlSession,
+} from '../../../src/index.ts';
 import type { Column, ScanRequest, SqlValue } from '../../../src/index.ts';
+import { valueBytes } from '../../../src/runtime/working-memory.ts';
 
 const columns: readonly Column[] = [{ name: 'n', type: 'integer' }];
 const numbers = memoryTable(columns, [[4], [1], [3], [2]], 1);
@@ -19,6 +26,28 @@ function rejectsMemory(result: Promise<unknown>, operator: string) {
     return true;
   });
 }
+
+test('counts inline content and remote metadata in FILE values', () => {
+  const inline = file({
+    uri: null,
+    offset: null,
+    size: null,
+    content_type: null,
+    checksum: null,
+    inline: binary(Uint8Array.of(1, 2, 3)),
+  });
+  const remote = file({
+    uri: 's3://warehouse/data.parquet',
+    offset: 4n,
+    size: 12n,
+    content_type: 'application/octet-stream',
+    checksum: 'sha256:abc',
+    inline: null,
+  });
+
+  assert(valueBytes(inline) > 0);
+  assert(valueBytes(remote) > valueBytes(inline));
+});
 
 test('working memory limits sorts, joins, and windows in streaming reads', async () => {
   const db = new SqlSession({ limits: { maxWorkingMemoryBytes } });

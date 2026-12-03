@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { ScopeColumn } from '../../../src/expression/expression.ts';
 import { parseSql } from '../../../src/parser/parse.ts';
+import { resolveLimits } from '../../../src/runtime/limits.ts';
+import { executionSignal } from '../../../src/runtime/working-memory.ts';
 import type {
   SelectFromStatement,
   SelectStatement,
@@ -10,6 +12,9 @@ import { bindCorrelated } from '../../../src/query/subquery/subquery-bind.ts';
 import type {
   CorrelatedExecution,
 } from '../../../src/query/subquery/subquery-bind-types.ts';
+import {
+  comparisonFor,
+} from '../../../src/query/subquery/subquery-bind-candidates.ts';
 import { prepareSubqueries } from '../../../src/query/subquery/subquery.ts';
 import type { SubqueryPlanner } from '../../../src/query/subquery/subquery.ts';
 import {
@@ -17,7 +22,7 @@ import {
 } from '../../../src/query/subquery/subquery-independent.ts';
 import type { Subquery } from '../../../src/query/subquery/subquery-types.ts';
 import type { Relation, RowBatch } from '../../../src/query-plan/plan.ts';
-import type { SqlRow } from '../../../src/values/values.ts';
+import type { SqlRow, SqlValue } from '../../../src/values/values.ts';
 
 const outerColumns: readonly ScopeColumn[] = [
   { name: 'id', qualifier: 'o', type: 'integer' },
@@ -95,6 +100,21 @@ function bindingExecution(
   };
 }
 
+test('compares quantified candidates with each supported comparison operator', () => {
+  const cases = [
+    ['=', 2, 2, true],
+    ['!=', 2, 3, true],
+    ['<', 2, 3, true],
+    ['<=', 2, 2, true],
+    ['>', 3, 2, true],
+    ['>=', 2, 2, true],
+  ] as const;
+  for (const [operator, left, right, expected] of cases) {
+    assert.equal(comparisonFor(undefined, operator)(left, right), expected);
+  }
+  assert.equal(comparisonFor(undefined, '<')(null, 2), null);
+});
+
 function planner(): SubqueryPlanner {
   return {
     schema: () => innerColumns,
@@ -125,13 +145,16 @@ function prepare(
   );
 }
 
-async function consumeBatches(source: Relation): Promise<SqlRow[]> {
+async function consumeBatches(
+  source: Relation,
+  signal?: AbortSignal,
+): Promise<SqlRow[]> {
   const read = source.batches;
   if (!read) {
     throw new Error('Expected source batches');
   }
   const output: SqlRow[] = [];
-  for await (const batch of read.call(source)) {
+  for await (const batch of read.call(source, signal)) {
     for await (const row of batch) {
       output.push(row);
     }
@@ -139,9 +162,12 @@ async function consumeBatches(source: Relation): Promise<SqlRow[]> {
   return output;
 }
 
-async function consumeRows(source: Relation): Promise<SqlRow[]> {
+async function consumeRows(
+  source: Relation,
+  signal?: AbortSignal,
+): Promise<SqlRow[]> {
   const output: SqlRow[] = [];
-  for await (const row of source.rows()) {
+  for await (const row of source.rows(signal)) {
     output.push(row);
   }
   return output;
@@ -154,14 +180,63 @@ test('returns the original source when the statement has no subqueries', () => {
   assert.equal(result.subqueries.size, 0);
 });
 
+test('rejects correlated HAVING predicates outside grouping equality', () => {
+  const parsed = statement(
+    'SELECT o.id IN (SELECT i.id FROM inner_table i GROUP BY i.id ' +
+      'HAVING i.id > o.id) FROM outer_table o',
+  );
+  assert.throws(
+    () => prepareSubqueries(
+      parsed,
+      relation(outerColumns),
+      [],
+      planner,
+      () => false,
+    ),
+    {
+      sqlCode: 'UNSUPPORTED_FEATURE',
+      message: /Correlated HAVING must compare a grouping expression/,
+    },
+  );
+});
+
+test('sync evaluation rejects an unprepared async correlated subquery', async () => {
+  const prepared = prepare(
+    'SELECT o.id IN (SELECT i.id FROM inner_table i WHERE i.id = o.id) ' +
+      'FROM outer_table o',
+    relation(outerColumns),
+  );
+  const subquery = Array.from(prepared.subqueries.values())[0];
+  assert(subquery);
+  const context = {
+    columns: outerColumns,
+    parameters: [],
+    subqueries: prepared.subqueries,
+  };
+  await subquery.bind?.();
+  assert.throws(
+    () => subquery.compile(context)([1]),
+    {
+      sqlCode: 'INTERNAL_ERROR',
+      message: 'Async subquery evaluation was not prepared',
+    },
+  );
+});
+
 test('binds uncorrelated scalar, existence, and membership subqueries', async () => {
-  function input(kind: Subquery['kind'], sql = 'SELECT 1'): Subquery {
+  function input(
+    kind: Subquery['kind'],
+    sql = 'SELECT 1',
+    comparison?: Subquery['comparison'],
+  ): Subquery {
     const query = statement(sql);
     const expression = query.columns[0]?.expr;
     if (!expression) {
       throw new Error('Expected a selected subquery expression');
     }
-    return { expression, statement: query, kind, skipped: false };
+    return {
+      expression, statement: query, kind, comparison, skipped: false,
+    };
   }
   function planned(
     output: readonly SqlRow[],
@@ -259,9 +334,66 @@ test('binds uncorrelated scalar, existence, and membership subqueries', async ()
   );
   await tooMany.bind();
   assert.equal(tooMany.integerKeys?.(), undefined);
+
+  const memoryBoundMembership = uncorrelated(
+    input('IN'),
+    () => planned([[1], [2]]),
+    'integer',
+  );
+  await memoryBoundMembership.bind(executionSignal(
+    new AbortController().signal,
+    resolveLimits({ maxWorkingMemoryBytes: 1_000_000 }),
+  ));
+
+  async function quantified(
+    kind: 'ANY' | 'ALL',
+    comparison: NonNullable<Subquery['comparison']>,
+    values: readonly SqlRow[],
+    probe: SqlValue,
+    type: 'integer' | 'bigint' = 'integer',
+    operandType: 'integer' | 'bigint' | 'string' = 'integer',
+  ): Promise<SqlValue> {
+    const resolver = uncorrelated(
+      input(kind, 'SELECT 1', comparison),
+      () => planned(values, type),
+      operandType,
+    );
+    const evaluate = await resolver.bind();
+    return evaluate([], () => probe);
+  }
+
+  assert.equal(await quantified('ANY', '<', [[2], [4]], 3), true);
+  assert.equal(await quantified('ANY', '<=', [[4]], 4), true);
+  assert.equal(await quantified('ANY', '>', [[2]], 3), true);
+  assert.equal(await quantified('ANY', '>=', [[2]], 2), true);
+  assert.equal(await quantified('ANY', '=', [[2]], 2), true);
+  assert.equal(await quantified('ANY', '!=', [[2]], 3), true);
+  assert.equal(await quantified('ALL', '<', [[4], [5]], 3), true);
+  assert.equal(await quantified('ALL', '<', [[2], [5]], 3), false);
+  assert.equal(await quantified('ANY', '<', [[null]], 3), null);
+  assert.equal(await quantified('ALL', '<', [[null]], 3), null);
+  assert.equal(await quantified('ANY', '<', [], 3), false);
+  assert.equal(await quantified('ALL', '<', [], 3), true);
+  assert.equal(await quantified('ANY', '<', [[2]], null), null);
+  assert.equal(
+    await quantified('ANY', '>', [[2n]], '3', 'bigint', 'string'),
+    true,
+  );
+  const unsupported = uncorrelated(
+    input('ANY', 'SELECT 1', 'AND' as unknown as NonNullable<
+      Subquery['comparison']
+    >),
+    () => planned([[2]]),
+    'integer',
+  );
+  const unsupportedComparison = await unsupported.bind();
+  assert.throws(() => unsupportedComparison([], () => 3), {
+    sqlCode: 'INVALID_ARGUMENT',
+    message: 'Unsupported quantified comparison: AND',
+  });
 });
 
-test('rewrites EXISTS projections while preserving grouping and offset semantics', () => {
+test('rewrites EXISTS projections while preserving grouping and offset semantics', async () => {
   function query(sql: string): SelectStatement {
     const parsed = parseSql(sql);
     if (parsed.type === 'select' || parsed.type === 'with' ||
@@ -314,6 +446,33 @@ test('rewrites EXISTS projections while preserving grouping and offset semantics
     'SELECT id FROM t GROUP BY id',
   )).length, 2);
   assert.equal(plannedQueries(query('VALUES (1)')).length, 1);
+  assert.equal(plannedQueries(query(
+    'WITH q AS (SELECT 1) SELECT id FROM t GROUP BY 1',
+  )).length, 1);
+
+  const nestedWith = plannedQueries(query(
+    'WITH q AS (SELECT 1 ORDER BY 1) SELECT * FROM q ORDER BY 1',
+  ));
+  assert.equal(nestedWith.length, 2);
+  assert.equal(nestedWith[1]?.type, 'with');
+  if (nestedWith[1]?.type === 'with') {
+    assert.equal(nestedWith[1].in.type, 'select');
+    if (nestedWith[1].in.type === 'select') {
+      assert.equal(nestedWith[1].in.orderBy, undefined);
+    }
+  }
+
+  const noColumns = uncorrelated(
+    {
+      expression: statement('SELECT 1').columns[0]!.expr,
+      statement: query('SELECT 1'),
+      kind: 'exists',
+      skipped: false,
+    },
+    () => relation([]),
+  );
+  assert.equal(noColumns.type, 'boolean');
+  assert.equal(await (await noColumns.bind())([]), false);
 
   const withQuery = query('WITH q AS (SELECT 1) SELECT 1 ORDER BY 1');
   assert.equal(withQuery.type, 'with');
@@ -381,6 +540,43 @@ test('pushes integer membership keys before reading the source', async () => {
   assert.equal(subquery.compile(context)([3]), false);
 });
 
+test('keeps the smallest runtime filter from multiple membership subqueries', async () => {
+  const parsed = statement(
+    'SELECT o.id FROM outer_table o WHERE ' +
+      'o.id IN (SELECT i.id FROM inner_table i) AND ' +
+      'o.id IN (SELECT j.id FROM inner_table j WHERE j.id = 1)',
+  );
+  let pushed:
+    | readonly {
+      column: number;
+      values: readonly (number | bigint)[];
+    }[]
+    | undefined;
+  const source = relation(outerColumns, {
+    supportsRuntimeFilter: true,
+    batches(_signal, filters) {
+      pushed = filters;
+      return batches([[1], [2]]);
+    },
+  });
+  const prepared = prepareSubqueries(
+    parsed,
+    source,
+    [],
+    () => ({
+      schema: () => innerColumns,
+      plan(query) {
+        const values = query.where ? [[1]] : [[1], [2]];
+        return relation(innerColumns, { rows: () => rows(values) });
+      },
+    }),
+    () => false,
+  );
+
+  assert.deepEqual(await consumeBatches(prepared.source), [[1], [2]]);
+  assert.deepEqual(pushed, [{ column: 0, values: [1] }]);
+});
+
 test('binds before reading a non-aggregating correlated source', async () => {
   const sql = 'SELECT o.id IN (SELECT i.id FROM inner_table i ' +
     'WHERE i.id = o.id) FROM outer_table o';
@@ -416,16 +612,50 @@ test('buffers correlated rows for aggregate consumers without batch support', as
 test('flushes a full correlated outer-row buffer and keeps the final rows', async () => {
   const sql = 'SELECT COUNT(*) FROM outer_table o WHERE o.id IN (' +
     'SELECT i.id FROM inner_table i WHERE i.id = o.id)';
-  const input = Array.from({ length: 131_073 }, (_item, index) => [index]);
-  const source = relation(outerColumns, {
-    batches: () => batches(input),
-    rows: () => rows(input),
-  });
-  const prepared = prepare(sql, source);
-  const result = await consumeBatches(prepared.source);
+  const input = Array.from({ length: 131_074 }, (_item, index) => [index]);
+  const batched = prepare(sql, relation(outerColumns, {
+    batches: () => (async function* () {
+      yield input.slice(0, 131_073);
+      yield input.slice(131_073);
+    })(),
+  }));
+  const signal = executionSignal(
+    new AbortController().signal,
+    resolveLimits({ maxWorkingMemoryBytes: 100_000_000 }),
+  );
+  const result = await consumeBatches(batched.source, signal);
   assert.equal(result.length, input.length);
   assert.deepEqual(result[0], [0]);
-  assert.deepEqual(result.at(-1), [131_072]);
+  assert.deepEqual(result.at(-1), [131_073]);
+
+  const streamed = prepare(sql, relation(outerColumns, {
+    rows: () => rows(input),
+  }));
+  const streamedRows = await consumeRows(streamed.source);
+  assert.equal(streamedRows.length, input.length);
+  assert.deepEqual(streamedRows[0], [0]);
+  assert.deepEqual(streamedRows.at(-1), [131_073]);
+});
+
+test('yields cooperatively while buffering correlated outer rows', async () => {
+  const sql = 'SELECT COUNT(*) FROM outer_table o WHERE o.id IN (' +
+    'SELECT i.id FROM inner_table i WHERE i.id = o.id)';
+  const input = Array.from({ length: 1_025 }, (_item, index) => [index]);
+  const batched = prepare(sql, relation(outerColumns, {
+    batches: () => batches(input),
+  }));
+  assert.deepEqual(
+    await consumeBatches(batched.source, new AbortController().signal),
+    input,
+  );
+
+  const streamed = prepare(sql, relation(outerColumns, {
+    rows: () => rows(input),
+  }));
+  assert.deepEqual(
+    await consumeRows(streamed.source, new AbortController().signal),
+    input,
+  );
 });
 
 test('binds correlated modes across nulls, filters, groups, and restricted scans', async () => {
@@ -452,7 +682,10 @@ test('binds correlated modes across nulls, filters, groups, and restricted scans
   });
   const columnExists = await bindCorrelated(
     columnSource,
-    new AbortController().signal,
+    executionSignal(
+      new AbortController().signal,
+      resolveLimits({ maxWorkingMemoryBytes: 1_000_000 }),
+    ),
   );
   const unsignaledColumnExists = await bindCorrelated(columnSource);
   assert.equal(await columnExists([2]), true);
@@ -465,12 +698,20 @@ test('binds correlated modes across nulls, filters, groups, and restricted scans
     [1, 30],
     [2, null],
     [3, 30],
-  ], { differing: 1, predicate: [() => true] }));
+  ], { differing: 1, predicate: [() => true] }), executionSignal(
+    undefined,
+    resolveLimits({ maxWorkingMemoryBytes: 1_000_000 }),
+  ));
   assert.equal(await differing([1, 99]), true);
   assert.equal(await differing([1, 10]), true);
   assert.equal(await differing([3, 30]), false);
   assert.equal(await differing([2, 10]), false);
   assert.equal(await differing([1, null]), false);
+  const unknownSingleKey = await bindCorrelated(bindingExecution([[1, 20]], {
+    kind: 'scalar',
+    unknownKeys: [true],
+  }));
+  assert.equal(await unknownSingleKey([1]), 20);
 
   const membership = await bindCorrelated(bindingExecution([
     [1, 10],
@@ -491,6 +732,47 @@ test('binds correlated modes across nulls, filters, groups, and restricted scans
   ], { kind: 'NOT IN' }));
   assert.equal(await notMembership([1, 15], operand), null);
   assert.equal(await notMembership([2, 21], operand), true);
+
+  async function quantified(
+    kind: 'ANY' | 'ALL',
+    innerRows: readonly SqlRow[],
+    probe: SqlValue,
+  ): Promise<SqlValue> {
+    const evaluate = await bindCorrelated(bindingExecution(innerRows, {
+      kind,
+      comparisonOperator: '<',
+    }));
+    return evaluate([1, probe], (row) => row[1] ?? null);
+  }
+
+  assert.equal(await quantified('ANY', [[1, 2], [1, 4]], 3), true);
+  assert.equal(await quantified('ANY', [[1, 2]], 3), false);
+  assert.equal(await quantified('ANY', [[1, null]], 3), null);
+  assert.equal(await quantified('ANY', [], 3), false);
+  assert.equal(await quantified('ALL', [[1, 4], [1, 5]], 3), true);
+  assert.equal(await quantified('ALL', [[1, 4], [1, 2]], 3), false);
+  assert.equal(await quantified('ALL', [[1, null]], 3), null);
+  assert.equal(await quantified('ALL', [], 3), true);
+
+  const emptyAggregateAny = await bindCorrelated(bindingExecution([], {
+    kind: 'ANY',
+    comparisonOperator: '<=',
+    hasAggregate: true,
+    emptyGroup: true,
+  }, { emptyAggregate: () => [1, 4] }));
+  assert.equal(
+    await emptyAggregateAny([1, 4], (row) => row[1] ?? null),
+    true,
+  );
+  const emptyAggregateIn = await bindCorrelated(bindingExecution([], {
+    kind: 'IN',
+    hasAggregate: true,
+    emptyGroup: true,
+  }, { emptyAggregate: () => [1, 4] }));
+  assert.equal(
+    await emptyAggregateIn([1, null], (row) => row[1] ?? null),
+    null,
+  );
 
   const manyCandidates = await bindCorrelated(bindingExecution(
     Array.from({ length: 1_024 }, (_value, index) => [1, index]),
@@ -516,6 +798,19 @@ test('binds correlated modes across nulls, filters, groups, and restricted scans
     offset: 1,
   }));
   assert.equal(await filtered([1, 15], () => 99), true);
+  const distinctWithoutProjection = await bindCorrelated(bindingExecution([
+    [1, 10],
+    [1, 10],
+  ], {
+    kind: 'NOT IN',
+    outerWidth: 2,
+    distinct: true,
+    resultWidth: 1,
+  }));
+  assert.equal(
+    await distinctWithoutProjection([1, 11], (row) => row[1] ?? null),
+    true,
+  );
 
   const havingCandidates = await bindCorrelated(bindingExecution([
     [1, 10, true],
@@ -523,6 +818,19 @@ test('binds correlated modes across nulls, filters, groups, and restricted scans
   ], { kind: 'IN', grouped: true, havingSlot: 2 }));
   assert.equal(await havingCandidates([1, 10], operand), true);
   assert.equal(await havingCandidates([1, 20], operand), false);
+  const havingAny = await bindCorrelated(bindingExecution([
+    [1, 10, true],
+    [1, 10, true],
+  ], {
+    kind: 'ANY',
+    comparisonOperator: '<',
+    grouped: false,
+    havingSlot: 2,
+  }), executionSignal(
+    undefined,
+    resolveLimits({ maxWorkingMemoryBytes: 1_000_000 }),
+  ));
+  assert.equal(await havingAny([1, 5], operand), true);
 
   const emptyScalar = await bindCorrelated(bindingExecution([], {
     kind: 'scalar',
@@ -564,16 +872,25 @@ test('binds correlated modes across nulls, filters, groups, and restricted scans
     [1, 8],
     [1, 9],
     [2, null],
+    [null, 42],
   ], {
     kind: 'scalar',
     hasAggregate: true,
-  }, { emptyAggregate: () => [0, 42] }));
+  }, { emptyAggregate: () => [0, 42] }), executionSignal(
+    undefined,
+    resolveLimits({ maxWorkingMemoryBytes: 1_000_000 }),
+  ));
   assert.throws(() => scalar([1]), {
     sqlCode: 'CARDINALITY_VIOLATION',
   });
   assert.equal(await scalar([2]), null);
   assert.equal(await scalar([3]), 42);
   assert.equal(await scalar([null]), 42);
+  const missingScalarValue = await bindCorrelated(bindingExecution([], {
+    kind: 'scalar',
+  }));
+  assert.equal(await missingScalarValue([1]), null);
+  assert.equal(await missingScalarValue([null]), null);
 
   const groupedScalar = await bindCorrelated(bindingExecution([
     [1, 7],
@@ -600,6 +917,12 @@ test('binds correlated modes across nulls, filters, groups, and restricted scans
   ], { kind: 'exists', havingSlot: 2 }));
   assert.equal(await havingExists([1]), true);
   assert.equal(await havingExists([2]), false);
+  assert.equal(await havingExists([null]), false);
+
+  const havingIn = await bindCorrelated(bindingExecution([
+    [1, 10, true],
+  ], { kind: 'IN', havingSlot: 2 }));
+  assert.equal(await havingIn([1, null], operand), null);
 
   const havingNotIn = await bindCorrelated(bindingExecution([
     [1, 10, true],
@@ -622,10 +945,25 @@ test('binds correlated modes across nulls, filters, groups, and restricted scans
       assert.equal(drainsInput, true);
       return relation(innerColumns, { rows: () => rows([[1]]) });
     },
-  }), undefined, [[1], [2]]);
+  }, { estimatedRows: undefined }), undefined, [[1], [2]]);
   assert.equal(planned, 1);
   assert.equal(plannedStatement?.type, 'select');
   assert.equal(await restricted([1]), true);
+
+  let fallbackPlanned = false;
+  const unknownDistinct = await bindCorrelated(bindingExecution([[1]], {
+    restrictedKey: {
+      field: { type: 'ref', name: 'id' },
+      index: 0,
+      distinct: 0,
+    },
+    plan() {
+      fallbackPlanned = true;
+      return relation(innerColumns, { rows: () => rows([[1]]) });
+    },
+  }, { estimatedRows: undefined }), undefined, [[1]]);
+  assert.equal(fallbackPlanned, true);
+  assert.equal(await unknownDistinct([1]), true);
 
   const notRestricted = await bindCorrelated(bindingExecution([[1]], {
     restrictedKey: {

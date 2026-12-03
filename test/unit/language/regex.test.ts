@@ -24,6 +24,13 @@ test('regex functions match, count, extract, and replace captures', async () => 
   ]]);
 });
 
+test('coerces non-string SQL values for regex functions', async () => {
+  const { rows } = await new SqlSession().query(
+    "SELECT REGEXP_LIKE(DATE '2024-01-01', '2024')",
+  );
+  assert.deepEqual(rows, [[true]]);
+});
+
 test('regex supports named captures, Unicode properties, and inline flags',
   async () => {
     const { rows } = await new SqlSession().query(
@@ -149,6 +156,26 @@ test('regex honors strict and soft end anchors', async () => {
   assert.deepEqual(rows, [[false, false, true, 'a', 'aaa']]);
 });
 
+test('regex supports lazy optional quantifiers', () => {
+  const matches = Array.from(
+    compileRegex('a??').matchAll('a'),
+    ([match]) => match,
+  );
+  assert.deepEqual(matches, ['', '']);
+});
+
+test('regex disables Unicode, multiline, and dot-all inline flags', () => {
+  const flags = {
+    ignoreCase: true,
+    unicodeCase: true,
+    multiline: true,
+    dotAll: true,
+  };
+  assert.equal(compileRegex('(?-u:Σ)', flags).test('ς'), false);
+  assert.equal(compileRegex('(?-m:^a)', flags).test('\na'), false);
+  assert.equal(compileRegex('(?-s:.)', flags).test('\n'), false);
+});
+
 test('ILIKE applies Unicode lowercase matching to dynamic patterns', async () => {
   const { rows } = await new SqlSession().query(
     "SELECT 'Éclair' ILIKE 'é%', 'ẞ' ILIKE 'ß', 'ß' ILIKE 'ẞ', " +
@@ -207,11 +234,12 @@ test('regex covers parser forms, replacement boundaries, and malformed patterns'
       "REPLACE('banana', 'a', 'X'), REPLACE('abc', 'z', 'y'), " +
       "REGEXP_REPLACE('aa', '(a)(a)', '$12'), " +
       "REGEXP_REPLACE('a', '(a)', r'\\$'), " +
-      "REGEXP_REPLACE('abc', 'b', 'x', 4), SPLIT('', '', 2), " +
+      "REGEXP_REPLACE('abc', 'b', 'x', 4), " +
+      "REGEXP_REPLACE('b', '(?<word>a)?b', '${word}'), SPLIT('', '', 2), " +
       "SPLIT('abc', '', 2), REGEXP_SUBSTR('abc', 'z')",
   );
   assert.deepEqual(replacements.rows, [[
-    'abc', 'bXnXnX', 'abc', 'a2', '$', 'abc',
+    'abc', 'bXnXnX', 'abc', 'a2', '$', 'abc', '',
     { kind: 'list', elements: [''] },
     { kind: 'list', elements: ['a', 'bc'] },
     null,
@@ -232,6 +260,10 @@ test('regex covers parser forms, replacement boundaries, and malformed patterns'
     '',
     { kind: 'list', elements: [''] },
   ]]);
+  assert.equal(
+    scalarCall('regexp', ['string', 'string'])?.evaluate(['a', 'a']),
+    true,
+  );
 
   const invalidPatterns: readonly (readonly [string, RegExp])[] = [
     ['a(?!b)', /Lookahead is not supported/],

@@ -11,6 +11,7 @@ import {
   partitionFields,
   puffinDistinctValues,
   rebindFields,
+  snapshotIdForSelection,
   snapshotRowEstimate,
 } from '../../../src/iceberg/table-metadata.ts';
 import type {
@@ -164,6 +165,7 @@ test('projects Iceberg partition metadata across specs and nested source IDs', (
         { id: 8, name: 'double_source', type: 'double' },
         { id: 9, name: 'small_decimal', type: 'decimal(8,2)' },
         { id: 10, name: 'large_decimal', type: 'decimal(12,2)' },
+        { id: 11, name: 'uuid_source', type: { type: 'uuid' } },
       ],
     },
     metadata: {
@@ -176,7 +178,7 @@ test('projects Iceberg partition metadata across specs and nested source IDs', (
               name: 'whole', transform: 'year',
             },
             {
-              'field-id': 101, 'source-id': 7,
+              'field-id': 101, 'source-id': 8,
               name: 'real', transform: 'identity',
             },
             {
@@ -186,6 +188,10 @@ test('projects Iceberg partition metadata across specs and nested source IDs', (
             {
               'field-id': 103, 'source-id': 5,
               name: 'fallback', transform: 'unknown',
+            },
+            {
+              'field-id': 106, 'source-id': 11,
+              name: 'opaque', transform: 'identity',
             },
           ],
         },
@@ -197,8 +203,12 @@ test('projects Iceberg partition metadata across specs and nested source IDs', (
               name: 'whole', transform: 'identity',
             },
             {
-              'field-id': 101, 'source-id': 8,
+              'field-id': 101, 'source-id': 7,
               name: 'real', transform: 'identity',
+            },
+            {
+              'field-id': 107, 'source-id': 8,
+              name: 'real_up', transform: 'identity',
             },
             {
               'field-id': 102, 'source-id': 10,
@@ -209,12 +219,29 @@ test('projects Iceberg partition metadata across specs and nested source IDs', (
               name: 'fallback', transform: 'unknown',
             },
             {
+              'source-ids': [],
+              name: 'missing_source', transform: 'identity',
+            },
+            {
               'field-id': 104, 'source-ids': [7],
               name: 'by_source_ids', transform: 'identity',
             },
             {
               'field-id': 105, 'source-id': 999,
               name: 'unresolved', transform: 'identity',
+            },
+          ],
+        },
+        {
+          'spec-id': 2,
+          fields: [
+            {
+              'field-id': 101, 'source-id': 8,
+              name: 'real', transform: 'identity',
+            },
+            {
+              'field-id': 107, 'source-id': 7,
+              name: 'real_up', transform: 'identity',
             },
           ],
         },
@@ -231,6 +258,8 @@ test('projects Iceberg partition metadata across specs and nested source IDs', (
     { id: 102, name: 'amount', type: 'decimal(12,2)', required: false },
     { id: 103, name: 'fallback', type: 'integer', required: false },
     { id: 104, name: 'by_source_ids', type: 'float', required: false },
+    { id: 106, name: 'opaque', type: 'uuid', required: false },
+    { id: 107, name: 'real_up', type: 'double', required: false },
   ]);
   const legacyPartition = icebergScanMetadataFields({
     schema: { fields },
@@ -248,6 +277,35 @@ test('projects Iceberg partition metadata across specs and nested source IDs', (
     { name: 'by_name', type: 'int', required: false },
     { name: 'by_name_1', type: 'int', required: false },
   ]);
+
+  const metadataSchemaPartition = icebergScanMetadataFields({
+    metadata: {
+      schema: {
+        fields: [{ id: 12, name: 'partition_source', type: 'decimal(8,2)' }],
+      },
+      'partition-spec': [{
+        'source-id': 12,
+        name: 'amount',
+        transform: 'identity',
+      }],
+    },
+    async *scanColumns() {},
+  })[2];
+  assert(
+    metadataSchemaPartition &&
+      typeof metadataSchemaPartition.type === 'object',
+  );
+  assert('fields' in metadataSchemaPartition.type);
+  assert.deepEqual(metadataSchemaPartition.type.fields, [
+    { name: 'amount', type: 'decimal(8,2)', required: false },
+  ]);
+
+  const emptyPartition = icebergScanMetadataFields({
+    async *scanColumns() {},
+  })[2];
+  assert(emptyPartition && typeof emptyPartition.type === 'object');
+  assert('fields' in emptyPartition.type);
+  assert.deepEqual(emptyPartition.type.fields, []);
 });
 
 test('resolves snapshot schema, partitions, and row-estimate boundaries', () => {
@@ -399,6 +457,20 @@ test('resolves snapshot schema, partitions, and row-estimate boundaries', () => 
   assert.equal(snapshotRowEstimate(metadata, { ref: 'missing' }), undefined);
   assert.equal(snapshotRowEstimate(metadata, { asOf: 1_500 }), 7);
   assert.equal(snapshotRowEstimate(metadata, { asOf: new Date(1_500) }), 7);
+  assert.equal(snapshotIdForSelection(metadata, { asOf: 1_500 }), 1n);
+  assert.equal(
+    snapshotIdForSelection(metadata, { asOf: new Date(1_500) }),
+    1n,
+  );
+  assert.equal(snapshotIdForSelection(metadata, { ref: 'missing' }), undefined);
+  assert.equal(snapshotIdForSelection(metadata, { ref: 'main' }), 2n);
+  assert.equal(snapshotIdForSelection({
+    'current-snapshot-id': 2n,
+  }, { asOf: 1_500 }), undefined);
+  assert.equal(
+    snapshotIdForSelection({ 'current-snapshot-id': -2 }),
+    undefined,
+  );
   assert.equal(
     snapshotRowEstimate(metadata, { snapshotId: 1n, ref: 'release' }),
     undefined,
@@ -407,11 +479,21 @@ test('resolves snapshot schema, partitions, and row-estimate boundaries', () => 
   assert.equal(snapshotRowEstimate({ 'current-snapshot-id': null }), 0);
   assert.equal(snapshotRowEstimate({ 'current-snapshot-id': 5 }), undefined);
   assert.equal(snapshotRowEstimate({
+    'current-snapshot-id': Number.MAX_SAFE_INTEGER + 1,
+  }), undefined);
+  assert.equal(snapshotRowEstimate({
     'current-snapshot-id': 5,
     snapshots: [{ 'snapshot-id': 5, summary: { 'total-records': '1.5' } }],
   }), undefined);
   assert.deepEqual(
     puffinDistinctValues(metadata, currentFields, { snapshotId: 1n }),
+    new Map([[1, 5]]),
+  );
+  assert.deepEqual(
+    puffinDistinctValues(metadata, [
+      ...currentFields,
+      { name: 'unassigned', type: 'int' },
+    ], { snapshotId: 1n }),
     new Map([[1, 5]]),
   );
   assert.deepEqual(
@@ -502,6 +584,19 @@ test('resolves snapshot schema, partitions, and row-estimate boundaries', () => 
     fieldsAtSnapshot(table, projected, { snapshotId: 0n }, false),
     legacySchema.fields,
   );
+  assert.deepEqual(fieldsAtSnapshot(table, projected, {}, true), projected);
+  assert.deepEqual(
+    fieldsAtSnapshot(table, projected, { snapshotId: 2n }, true),
+    projected,
+  );
+  assert.deepEqual(fieldsAtSnapshot({
+    ...table,
+    metadata: {
+      'current-schema-id': 2,
+      schema: legacySchema,
+      snapshots: [{ 'snapshot-id': 4n, 'schema-id': 0 }],
+    },
+  }, projected, { snapshotId: 4n }, false), legacySchema.fields);
   assert.deepEqual(rebindFields([
     { name: 'kept', type: 'boolean' },
     { id: 99, name: 'gone', type: 'string' },
@@ -674,6 +769,52 @@ test('scans change and append ranges in batches with their metadata columns', as
     columns: ['id', '_file'],
   })), [{ rowCount: 1, columns: { id: [3n], _file: [undefined] } }]);
   assert.deepEqual(ranges[1], { ...range, columns: ['id'], signal: undefined });
+});
+
+test('reads ranges without cached snapshot metadata and emits full batches', async () => {
+  const fields: IcebergField[] = [{ id: 1, name: 'id', type: 'long' }];
+  const rows = Array.from({ length: 1_024 }, (_, id) => ({ id: BigInt(id) }));
+  const source: IcebergScanTable = {
+    async *scanColumns() {},
+    async *scanAppends() {
+      yield* rows;
+    },
+  };
+  const ranged = snapshotRangeTable(source, fields, 'appends', {
+    fromSnapshotExclusive: 1n,
+    toSnapshot: 2n,
+  });
+  const batches = await Array.fromAsync(ranged.table.scanColumns({
+    columns: ['id'],
+  }));
+
+  assert.deepEqual(batches.map(({ rowCount }) => rowCount), [1_024]);
+  assert.equal(batches[0]?.columns.id?.[1_023], 1_023n);
+});
+
+test('accepts reference ranges and stops a cancelled range scan', async () => {
+  const fields: IcebergField[] = [{ id: 1, name: 'id', type: 'long' }];
+  const source: IcebergScanTable = {
+    metadata: { snapshots: [{ 'snapshot-id': 1n }] },
+    async *scanColumns() {},
+    async *scanAppends() {
+      yield { id: 1n };
+    },
+  };
+  const ranged = snapshotRangeTable(source, fields, 'appends', {
+    fromSnapshotExclusive: 'main',
+    toSnapshot: 'main',
+  });
+  const controller = new AbortController();
+  const reason = new Error('stop range scan');
+  controller.abort(reason);
+  await assert.rejects(
+    Array.fromAsync(ranged.table.scanColumns({
+      columns: ['id'],
+      signal: controller.signal,
+    })),
+    (error) => error === reason,
+  );
 });
 
 test('rejects unsupported or invalid snapshot range scans', () => {

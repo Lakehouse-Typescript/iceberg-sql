@@ -7,6 +7,10 @@ import { parseSql } from '../../../src/parser/parse.ts';
 import type { ScopeColumn } from '../../../src/expression/expression.ts';
 import type { SqlRow, SqlType, SqlValue } from '../../../src/values/values.ts';
 import { decimal } from '../../../src/values/values.ts';
+import {
+  interval,
+  makeCalendarInterval,
+} from '../../../src/values/interval.ts';
 
 function expression(sql: string): Expr {
   const statement = parseSql(`SELECT ${sql}`);
@@ -86,6 +90,99 @@ test('caches decimal arithmetic results and handles mixed scales and values', ()
   );
   assert.equal(unique.map((value) => add([value])).length, 65);
   assert.deepEqual(add([unique[0] ?? decimal(0n)]), decimal('1.00'));
+});
+
+test('caches decimal arithmetic with the literal on the left', () => {
+  const subtract = evaluate('1.00 - amount', [
+    { name: 'amount', type: 'decimal' },
+  ]);
+  assert.deepEqual(subtract([decimal('0.25')]), decimal('0.75'));
+  assert.deepEqual(subtract([decimal('0.25')]), decimal('0.75'));
+});
+
+test('preserves membership fallback errors and validates dynamic LIKE escapes', () => {
+  const outOfRange = evaluate(
+    '1 IN (CAST(999999999999999999999999999999 AS INT))',
+  );
+  assert.throws(() => outOfRange([]), { sqlCode: 'NUMERIC_OUT_OF_RANGE' });
+
+  const unexpected = new Error('membership preparation failed');
+  const membership: Extract<Expr, { type: 'binary' }> = {
+    type: 'binary',
+    op: 'IN',
+    left: { type: 'integer', value: '1' },
+    right: {
+      type: 'list',
+      expressions: [{ type: 'integer', value: '2' }],
+    },
+  };
+  const compile = (item: Expr) => (_row: SqlRow): SqlValue => {
+    if (item.type === 'integer' && item.value === '2') {
+      throw unexpected;
+    }
+    return 1;
+  };
+  assert.throws(
+    () => bindBinary(
+      membership,
+      compile,
+      () => 'integer',
+      [],
+      () => undefined,
+      () => false,
+    ),
+    (error) => error === unexpected,
+  );
+
+  const dynamicEscape = evaluate(
+    'value LIKE pattern ESCAPE marker',
+    [
+      { name: 'value', type: 'string' },
+      { name: 'pattern', type: 'string' },
+      { name: 'marker', type: 'unknown' },
+    ],
+  );
+  assert.equal(dynamicEscape(['a_', 'a!_', '!']), true);
+  assert.throws(
+    () => evaluate(
+      'value LIKE pattern ESCAPE marker',
+      [
+        { name: 'value', type: 'string' },
+        { name: 'pattern', type: 'string' },
+        { name: 'marker', type: 'integer' },
+      ],
+    ),
+    {
+      sqlCode: 'INVALID_ARGUMENT',
+      message: 'LIKE ESCAPE expects a string expression',
+    },
+  );
+});
+
+test('rejects incompatible runtime interval values for unresolved DIV', () => {
+  const divide = evaluate('left_value DIV right_value', [
+    { name: 'left_value', type: 'unknown' },
+    { name: 'right_value', type: 'unknown' },
+  ]);
+  const incompatible = {
+    sqlCode: 'INVALID_ARGUMENT',
+    message: 'DIV requires compatible interval arguments',
+  };
+  assert.throws(() => divide([interval(1n, 'interval day'), 1n]), incompatible);
+  assert.throws(
+    () => divide([
+      interval(1n, 'interval year'),
+      interval(1n, 'interval day'),
+    ]),
+    incompatible,
+  );
+  assert.throws(
+    () => divide([
+      makeCalendarInterval(1n, 0n, 0n),
+      interval(1n, 'interval year'),
+    ]),
+    incompatible,
+  );
 });
 
 test('compares date operands without widening them to another type', () => {

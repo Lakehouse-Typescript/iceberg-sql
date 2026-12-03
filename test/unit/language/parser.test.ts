@@ -8,6 +8,7 @@ import {
   memoryTable,
 } from '../../../src/index.ts';
 import { parseSql, parseTableIdentifier } from '../../../src/parser/parse.ts';
+import { qualified } from '../../../src/parser/token-parser.ts';
 
 test('matches LIKE patterns and validates operands and escape characters', async () => {
   const db = new SqlSession();
@@ -38,6 +39,111 @@ test('matches LIKE patterns and validates operands and escape characters', async
   await assert.rejects(
     db.query("SELECT 'a' LIKE 1"),
     { sqlCode: 'INVALID_ARGUMENT', message: /LIKE expects string operands/ },
+  );
+});
+
+test('matches constant LIKE patterns across wildcard segment boundaries', async () => {
+  const { rows } = await new SqlSession().query(
+    "SELECT " +
+      "'abcXYZdef' LIKE 'abc%XYZ%def', " +
+      "'abcXYZdef' LIKE 'abc%missing%def', " +
+      "'abcdef' LIKE 'abc%def%def', " +
+      "'abcXYZdef' LIKE 'x%def', " +
+      "'abcXYZdef' LIKE 'abc%bad', " +
+      "'a' LIKE 'abc%'",
+  );
+  assert.deepEqual(rows, [[true, false, false, false, false, false]]);
+});
+
+test('evaluates constant and row-based LIKE operands and escapes', async () => {
+  const constant = await new SqlSession().query(
+    "SELECT value LIKE 'a%' FROM (VALUES ('abc'), ('bc'), (NULL)) " +
+      'patterns(value)',
+  );
+  assert.deepEqual(constant.rows, [[true], [false], [null]]);
+
+  const dynamic = await new SqlSession().query(
+    'SELECT value LIKE pattern FROM ' +
+      "(VALUES ('a%', 'abc'), ('a_', 'abc'), ('a%', NULL)) " +
+      'patterns(pattern, value)',
+  );
+  assert.deepEqual(dynamic.rows, [[true], [false], [null]]);
+
+  await assert.rejects(
+    new SqlSession().query(
+      "SELECT value LIKE 'a!x' ESCAPE '!' FROM " +
+        "(VALUES ('abc')) patterns(value)",
+    ),
+    { sqlCode: 'INVALID_ARGUMENT', message: /Invalid escape sequence/ },
+  );
+  await assert.rejects(
+    new SqlSession().query(
+      'SELECT value LIKE pattern ESCAPE marker FROM ' +
+        "(VALUES ('a%', 'abc', 'xx')) patterns(pattern, value, marker)",
+    ),
+    { sqlCode: 'INVALID_ARGUMENT', message: /single character/ },
+  );
+  await assert.rejects(
+    new SqlSession().query(
+      "SELECT value LIKE 'a%' FROM (VALUES (1)) patterns(value)",
+    ),
+    { sqlCode: 'INVALID_ARGUMENT', message: /LIKE expects string operands/ },
+  );
+});
+
+test('parses bracket array constructors and POSITION argument forms', async () => {
+  const { rows } = await new SqlSession().query(
+    "SELECT ARRAY[1, 2], ARRAY[], POSITION('b' IN 'abc'), " +
+      "POSITION('b', 'abc')",
+  );
+  assert.deepEqual(rows, [[
+    { kind: 'list', elements: [1, 2] },
+    { kind: 'list', elements: [] },
+    2,
+    2,
+  ]]);
+});
+
+test('parses POSITION lists, window null treatment, and interval errors', () => {
+  const position = parseSql("SELECT POSITION('b', 'abc', 1)");
+  assert.equal(position.type, 'select');
+  if (position.type === 'select') {
+    assert.equal(position.columns[0]?.expr.type, 'call');
+    if (position.columns[0]?.expr.type === 'call') {
+      assert.equal(position.columns[0].expr.args.length, 3);
+    }
+  }
+
+  for (const [treatment, expected] of [
+    ['IGNORE', true],
+    ['RESPECT', false],
+  ] as const) {
+    const parsed = parseSql(
+      `SELECT FIRST_VALUE(1) ${treatment} NULLS OVER (ORDER BY 1)`,
+    );
+    assert.equal(parsed.type, 'select');
+    if (parsed.type === 'select' && parsed.columns[0]?.expr.type === 'call') {
+      assert.equal(parsed.columns[0].expr.ignoreNulls, expected);
+    }
+  }
+
+  for (const sql of [
+    'SELECT INTERVAL 1 DAY TO HOUR',
+    'SELECT INTERVAL 1 DAY TO',
+    'SELECT CAST(1 AS INTERVAL FORTNIGHT)',
+  ]) {
+    assert.throws(() => parseSql(sql), SqlSyntaxError);
+  }
+});
+
+test('reports oversized constant LIKE patterns as invalid arguments', async () => {
+  const pattern = '_'.repeat(4_090);
+  await assert.rejects(
+    new SqlSession().query(`SELECT 'a' LIKE '${pattern}'`),
+    {
+      sqlCode: 'INVALID_ARGUMENT',
+      message: /Regular expression exceeds 4096 characters/,
+    },
   );
 });
 
@@ -146,6 +252,17 @@ test('honors arithmetic and SQL predicate precedence', async () => {
   assert.deepEqual(result.rows, [
     [14, 20, -6, 2, 0, 0, false, false, true, null, null, true],
   ]);
+});
+
+test('parses quantified comparisons and rejects an unknown IS test', () => {
+  for (const expression of [
+    '1 = ALL (SELECT 1)',
+    '1 = ANY (WITH rows AS (VALUES (1)) SELECT column1 FROM rows)',
+    '1 = SOME (VALUES (1))',
+  ]) {
+    assert.equal(parseSql(`SELECT ${expression}`).type, 'select');
+  }
+  assert.throws(() => parseSql('SELECT 1 IS UNKNOWN'), SqlSyntaxError);
 });
 
 test('keeps keyword identifiers and SQL text inside quotes and comments distinct', async () => {
@@ -272,6 +389,99 @@ test('parses grouping forms and wrapped snapshot table sources', () => {
     parseSql('SELECT * FROM TABLE(TABLE_APPENDS(t, 1, 2))').type,
     'select',
   );
+});
+
+test('covers nested grouping, query tails, and table source syntax branches', () => {
+  assert.equal(
+    parseSql('SELECT * FROM ((VALUES (1)) UNION ALL (VALUES (2)))').type,
+    'select',
+  );
+  assert.equal(parseSql('SELECT ((SELECT (SELECT 1)))').type, 'select');
+  assert.throws(() => parseSql('SELECT 1 UNION'), {
+    sqlCode: 'SYNTAX_ERROR',
+  });
+  assert.throws(() => parseSql('SELECT (SELECT 1'), {
+    sqlCode: 'SYNTAX_ERROR',
+  });
+  assert.throws(() => parseSql('SELECT ((SELECT 1'), {
+    sqlCode: 'SYNTAX_ERROR',
+  });
+  assert.throws(() => parseSql('SELECT a FROM t GROUP BY (a'), {
+    sqlCode: 'SYNTAX_ERROR',
+  });
+  assert.throws(
+    () => parseSql(
+      'WITH RECURSIVE t MAX RECURSION LEVEL 1.5 AS (SELECT 1) SELECT 1',
+    ),
+    { sqlCode: 'SYNTAX_ERROR', message: /nonnegative integer recursion level/ },
+  );
+  assert.throws(
+    () => parseSql(
+      'SELECT a FROM t GROUP BY ROLLUP(a) GROUPING SETS ((a))',
+    ),
+    {
+      sqlCode: 'SYNTAX_ERROR',
+      message: /grouping columns before GROUPING SETS/,
+    },
+  );
+  assert.equal(
+    parseSql('SELECT a FROM t GROUP BY (COALESCE(a, 0), b[1])').type,
+    'select',
+  );
+  assert.equal(
+    parseSql('SELECT 1 OFFSET 2 ROW LIMIT 3').type,
+    'select',
+  );
+  assert.equal(parseSql('SELECT 1 FETCH FIRST ROW ONLY').type, 'select');
+  assert.throws(
+    () => parseSql('SELECT 1 LIMIT 1 FETCH FIRST ROW ONLY'),
+    { sqlCode: 'SYNTAX_ERROR', message: /either FETCH or LIMIT/ },
+  );
+
+  assert.equal(parseSql('SELECT * FROM UNNEST(ARRAY[1])').type, 'select');
+  assert.equal(parseSql('SELECT * FROM EXPLODE(ARRAY[1])').type, 'select');
+  assert.throws(
+    () => parseSql('SELECT * FROM TABLE(t)'),
+    {
+      sqlCode: 'SYNTAX_ERROR',
+      message: /Expected TABLE_CHANGES or TABLE_APPENDS/,
+    },
+  );
+  assert.throws(
+    () => parseSql('SELECT * FROM a JOIN b USING'),
+    { sqlCode: 'SYNTAX_ERROR', message: /Expected JOIN column list/ },
+  );
+  assert.equal(
+    parseSql('SELECT * FROM TABLE(TABLE_CHANGES(t, 1, 2, TRUE))').type,
+    'select',
+  );
+
+  const branch = parseSql('SELECT * FROM s.branch_draft');
+  assert.equal(branch.type, 'select');
+  if (branch.type === 'select') {
+    assert.deepEqual(branch.from?.[0]?.snapshot, {
+      kind: 'version',
+      value: { type: 'string', value: 'draft' },
+    });
+  }
+  assert.throws(
+    () => parseSql('SELECT * FROM s.branch_draft FOR VERSION AS OF 1'),
+    {
+      sqlCode: 'SYNTAX_ERROR',
+      message: /either a branch suffix or an explicit snapshot/,
+    },
+  );
+
+  for (const sql of [
+    'SELECT * FROM t VERSION AS OF 1',
+    "SELECT * FROM t TIMESTAMP AS OF '2024-01-01T00:00:00Z'",
+    'SELECT * FROM t FOR SYSTEM_VERSION AS OF 1',
+    'SELECT * FROM t FOR VERSION AS OF 1',
+    "SELECT * FROM t FOR SYSTEM_TIME AS OF TIMESTAMP '2024-01-01T00:00:00Z'",
+    "SELECT * FROM t FOR TIMESTAMP AS OF '2024-01-01T00:00:00Z'",
+  ]) {
+    assert.equal(parseSql(sql).type, 'select', sql);
+  }
 });
 
 test('validates inline VALUES row widths, alias counts, and qualifiers', async () => {
@@ -439,6 +649,12 @@ test('parses catalog DDL, partition transforms, and mutation variants', () => {
     'alter-table', 'show', 'create-namespace', 'create-table',
     'create-table', 'insert', 'delete', 'update', 'update', 'merge',
   ]);
+  const emptyBranch = parseSql('INSERT INTO t.branch_ VALUES (1)');
+  assert.equal(emptyBranch.type, 'insert');
+  if (emptyBranch.type === 'insert') {
+    assert.deepEqual(emptyBranch.target, { name: 'branch_', schema: 't' });
+    assert.equal(emptyBranch.branch, undefined);
+  }
   assert.throws(() => parseTableIdentifier('lake.table trailing'), {
     sqlCode: 'SYNTAX_ERROR',
     message: /end of the table identifier/,
@@ -459,4 +675,102 @@ test('parses catalog DDL, partition transforms, and mutation variants', () => {
   ]) {
     assert.throws(() => parseSql(sql), { sqlCode: 'SYNTAX_ERROR' }, sql);
   }
+});
+
+test('parses character varying and validates TRIM and type modifiers', () => {
+  const table = parseSql('CREATE TABLE t (value CHARACTER VARYING)');
+  assert.equal(table.type, 'create-table');
+  if (table.type !== 'create-table') {
+    throw new Error('Expected a CREATE TABLE statement');
+  }
+  assert.equal(table.columns[0]?.dataType.name, 'varchar');
+
+  assert.throws(() => parseSql("SELECT TRIM(LEADING 'x')"), {
+    sqlCode: 'SYNTAX_ERROR',
+  });
+  assert.throws(() => parseSql('CREATE TABLE t (value DECIMAL(1.5))'), {
+    sqlCode: 'SYNTAX_ERROR',
+  });
+  assert.throws(
+    () => parseSql('CREATE TABLE t (value DECIMAL(9007199254740992))'),
+    { sqlCode: 'SYNTAX_ERROR' },
+  );
+});
+
+test('rejects CREATE OR REPLACE VIEW with the supported syntax message', () => {
+  assert.throws(
+    () => parseSql('CREATE OR REPLACE VIEW sample AS SELECT 1'),
+    /CREATE OR REPLACE VIEW is not supported/,
+  );
+});
+
+test('parses direct semi and anti joins and reports malformed token expectations', () => {
+  assert.equal(
+    parseSql('SELECT * FROM left_table SEMI JOIN right_table ON TRUE').type,
+    'select',
+  );
+  assert.equal(
+    parseSql('SELECT * FROM left_table ANTI JOIN right_table ON TRUE').type,
+    'select',
+  );
+  assert.throws(
+    () => parseSql('CREATE TABLE t USING unknown'),
+    /Expected ICEBERG/,
+  );
+  assert.throws(
+    () => parseSql('CREATE TABLE t LOCATION 1'),
+    /Expected a string literal/,
+  );
+  assert.throws(() => qualified([]), { sqlCode: 'INTERNAL_ERROR' });
+});
+
+test('covers catalog parser alternatives and empty procedure calls', () => {
+  for (const [sql, action] of [
+    ['ALTER TABLE t ALTER COLUMN c SET NOT NULL', 'set-column-nullability'],
+    ['ALTER TABLE t ALTER COLUMN c SET DATA TYPE INT', 'update-column-type'],
+    ['ALTER TABLE t ALTER COLUMN c TYPE INT', 'update-column-type'],
+    ['ALTER TABLE t ALTER COLUMN c DROP NOT NULL', 'set-column-nullability'],
+  ] as const) {
+    const statement = parseSql(sql);
+    assert.equal(statement.type, 'alter-table');
+    if (statement.type === 'alter-table') {
+      assert.equal(statement.action.type, action);
+    }
+  }
+
+  const call = parseSql('CALL refresh_metadata()');
+  assert.equal(call.type, 'call-statement');
+  if (call.type === 'call-statement') {
+    assert.deepEqual(call.args, []);
+  }
+
+  const merge = parseSql(
+    'MERGE INTO t USING s ON t.id = s.id WHEN MATCHED THEN UPDATE SET *',
+  );
+  assert.equal(merge.type, 'merge');
+  if (merge.type === 'merge') {
+    assert.deepEqual(merge.actions[0]?.action, {
+      type: 'update',
+      assignments: '*',
+    });
+  }
+
+  assert.throws(
+    () => parseSql('ALTER TABLE t CREATE REF draft'),
+    /Expected BRANCH or TAG/,
+  );
+  assert.throws(
+    () => parseSql('CREATE OR REPLACE NAMESPACE lake'),
+    /CREATE OR REPLACE only supports TABLE/,
+  );
+  assert.throws(
+    () => parseSql('CREATE TABLE empty'),
+    /Expected a column definition or AS SELECT/,
+  );
+  assert.throws(
+    () => parseSql(
+      'CREATE TABLE t (id INT) PARTITIONED BY (bucket(width, id))',
+    ),
+    /Expected a positive partition transform width/,
+  );
 });

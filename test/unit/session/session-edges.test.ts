@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { memoryTable, SqlSession } from '../../../src/index.ts';
+import { columnVector, memoryTable, SqlSession } from '../../../src/index.ts';
 import type { TableProvider } from '../../../src/index.ts';
 
 const catalog = {
@@ -10,6 +10,34 @@ const catalog = {
     throw new Error('Unexpected table load');
   },
 };
+
+test('validates memory table inputs and column vector access', () => {
+  assert.throws(() => columnVector([1]).get(1), {
+    sqlCode: 'INTERNAL_ERROR',
+    message: 'Missing column value',
+  });
+  assert.throws(() => memoryTable([], [], 1.5), {
+    sqlCode: 'INVALID_ARGUMENT',
+    message: 'Batch size must be a positive integer',
+  });
+  assert.throws(() => memoryTable([], [], 0), {
+    sqlCode: 'INVALID_ARGUMENT',
+    message: 'Batch size must be a positive integer',
+  });
+  assert.throws(() => memoryTable([
+    { name: 'id', type: 'integer' },
+    { name: 'id', type: 'integer' },
+  ], []), {
+    sqlCode: 'INVALID_ARGUMENT',
+    message: 'Table column names must be unique',
+  });
+  assert.throws(() => memoryTable([
+    { name: 'id', type: 'integer' },
+  ], [[1, 2]]), {
+    sqlCode: 'INVALID_ARGUMENT',
+    message: 'Row width differs from the table schema',
+  });
+});
 
 test('rejects empty and duplicate catalog or table registrations', () => {
   const table = memoryTable([{ name: 'id', type: 'integer' }], []);
@@ -73,6 +101,60 @@ test('checks the catalog name for management procedures', async () => {
     {
       sqlCode: 'CATALOG_NOT_FOUND',
       message: 'Unknown Iceberg catalog: ghost',
+    },
+  );
+});
+
+test('routes Iceberg snapshot and range reads through provider methods', async () => {
+  const current = memoryTable([{ name: 'id', type: 'integer' }], [[1]]);
+  const snapshot = memoryTable([{ name: 'id', type: 'integer' }], [[2]]);
+  const provider = {
+    ...current,
+    atSnapshot() {
+      return snapshot;
+    },
+    snapshotRange() {
+      return snapshot;
+    },
+  } satisfies TableProvider;
+  const db = new SqlSession().register('items', provider);
+
+  assert.deepEqual(
+    (await db.query('SELECT * FROM items VERSION AS OF 42')).rows,
+    [[2]],
+  );
+  assert.deepEqual(
+    (await db.query('SELECT * FROM TABLE_CHANGES(items, 1, 2)')).rows,
+    [[2]],
+  );
+});
+
+test('rejects snapshot reads on providers without Iceberg history', async () => {
+  const db = new SqlSession().register(
+    'items', memoryTable([{ name: 'id', type: 'integer' }], [[1]]),
+  );
+
+  await assert.rejects(
+    db.query('SELECT * FROM items VERSION AS OF 42'),
+    {
+      sqlCode: 'INVALID_OPERATION',
+      message: /AS OF requires an Iceberg table/,
+    },
+  );
+  await assert.rejects(
+    db.query('SELECT * FROM TABLE_CHANGES(items, 1, 2)'),
+    {
+      sqlCode: 'UNSUPPORTED_FEATURE',
+      message: /Snapshot ranges are unavailable/,
+    },
+  );
+  await assert.rejects(
+    db.query(
+      'WITH source AS (VALUES (1)) SELECT * FROM source VERSION AS OF 42',
+    ),
+    {
+      sqlCode: 'INVALID_OPERATION',
+      message: /Snapshot selection requires an Iceberg table/,
     },
   );
 });

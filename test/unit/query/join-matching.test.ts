@@ -438,6 +438,17 @@ test('executes projected joins through column and row matching paths', async () 
   )).rows());
   assert.deepEqual(reuseResult, [[1, 'right-one'], [2, null]]);
   assert.deepEqual(reusableInput[0], [1, 'right-one']);
+  const nullableReuse = await Array.fromAsync(executeJoin({
+    ...projectedPlan(
+      'INNER JOIN',
+      false,
+      makeRows([[4, null]], true),
+      makeRows([[4, null]]),
+    ),
+    kept: [1, 3],
+    project: (row) => [row[1] ?? null, row[3] ?? null],
+  }).rows());
+  assert.deepEqual(nullableReuse, [[null, null]]);
 
   const fullResult = await Array.fromAsync(executeJoin(projectedPlan(
     'FULL JOIN',
@@ -450,4 +461,123 @@ test('executes projected joins through column and row matching paths', async () 
     [2, null],
     [null, 'right-three'],
   ]);
+
+  const buildLeftRows = makeRows([
+    [1, 'left-one'],
+    [1, 'left-unmatched'],
+    [1, null],
+    [null, 'null-left'],
+  ]);
+  const probeRightRows = makeRows([
+    [1, 'left-one'],
+    [1, null],
+    [3, 'right-three'],
+  ]);
+  const buildLeftPlan: JoinExecutionPlan = {
+    ...projectedPlan(
+      'LEFT JOIN', false, buildLeftRows, probeRightRows,
+    ),
+    predicates: [(row) => row[0] === row[2] && row[1] === row[3]],
+    predicateSlots: [0, 1, 2, 3],
+    defaultBuildRight: false,
+  };
+  assert.deepEqual(
+    await Array.fromAsync(executeJoin(buildLeftPlan).rows()),
+    [[1, 'left-one'], [1, null], [1, null], [null, null]],
+  );
+  const nullableProjectionPlan: JoinExecutionPlan = {
+    ...buildLeftPlan,
+    kept: [1, 3],
+    project: (row) => [row[1] ?? null, row[3] ?? null],
+  };
+  assert.deepEqual(
+    await Array.fromAsync(executeJoin(nullableProjectionPlan).rows()),
+    [
+      ['left-one', 'left-one'],
+      [null, null],
+      ['left-unmatched', null],
+      ['null-left', null],
+    ],
+  );
+
+  const nullBuildKey: JoinExecutionPlan = {
+    ...joinPlan('INNER JOIN'),
+    left: makeRows([[null, 'null-left'], [1, 'left-one']]),
+    right: makeRows([[1, 'right-one']]),
+    defaultBuildRight: false,
+  };
+  assert.deepEqual(
+    await Array.fromAsync(executeJoin(nullBuildKey).rows()),
+    [[1, 'left-one', 1, 'right-one']],
+  );
+
+  const columnRows = (
+    rows: SqlRow[],
+    supportsRuntimeFilter = false,
+  ): Relation => ({
+    columns: left.columns,
+    plan: { operator: 'Scan' },
+    supportsRuntimeFilter,
+    async *rows() {
+      yield* rows;
+    },
+    async *batches() {
+      yield rows;
+    },
+    async *columnBatches() {
+      yield {
+        rowCount: rows.length,
+        vectors: [0, 1].map((slot) => ({
+          get: (index: number) => rows[index]?.[slot] ?? null,
+        })),
+      };
+    },
+  });
+  const columnJoin: JoinExecutionPlan = {
+    ...joinPlan('INNER JOIN'),
+    left: columnRows([[1, null]]),
+    right: columnRows([[1, null]]),
+    defaultBuildRight: false,
+  };
+  assert.deepEqual(
+    await Array.fromAsync(executeJoin(columnJoin).rows()),
+    [[1, null, 1, null]],
+  );
+
+  const buildRightColumnJoin: JoinExecutionPlan = {
+    ...joinPlan('LEFT JOIN'),
+    left: columnRows([[2, null]], true),
+    right: columnRows([[2, null]]),
+    preserveLeft: true,
+    defaultBuildRight: true,
+  };
+  assert.deepEqual(
+    await Array.fromAsync(executeJoin(buildRightColumnJoin).rows()),
+    [[2, null, 2, null]],
+  );
+
+  const semiJoin: JoinExecutionPlan = {
+    ...joinPlan('SEMI JOIN'),
+    left: makeRows([[1, 'left-one']]),
+    right: makeRows([[1, 'right-one']]),
+    kept: [0, 1],
+    project: (row) => row.slice(0, 2),
+    preserveLeft: true,
+  };
+  assert.deepEqual(
+    await Array.fromAsync(executeJoin(semiJoin).rows()),
+    [[1, 'left-one']],
+  );
+  const antiJoin: JoinExecutionPlan = {
+    ...joinPlan('ANTI JOIN'),
+    left: makeRows([[2, 'left-miss']]),
+    right: makeRows([[1, 'right-one']]),
+    kept: [0, 1],
+    project: (row) => row.slice(0, 2),
+    preserveLeft: true,
+  };
+  assert.deepEqual(
+    await Array.fromAsync(executeJoin(antiJoin).rows()),
+    [[2, 'left-miss']],
+  );
 });

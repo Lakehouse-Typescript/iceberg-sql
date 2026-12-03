@@ -123,12 +123,15 @@ test('pins REST reads to the metadata returned by a write', async () => {
       creationCalls.push([tableId, definition, options]);
       return { metadata: publishedMetadata };
     },
+    createTableAs: writeMethod,
+    createOrReplaceTableAs: writeMethod,
     async loadTable() {
       return loads++ === 0 ? before : latest;
     },
     append: writeMethod,
     replacePartitions: writeMethod,
     deleteWhere: writeMethod,
+    deletePositions: writeMethod,
     updateWhere: writeMethod,
     mergeInto: writeMethod,
     updateSchema: writeMethod,
@@ -147,6 +150,7 @@ test('pins REST reads to the metadata returned by a write', async () => {
     compact: writeMethod,
     rewriteManifests: writeMethod,
     expireSnapshots: writeMethod,
+    removeOrphanFiles: writeMethod,
     async *scanAppends(_id, options) {
       rangeSettings.push(options);
       yield { path: 'append.parquet' };
@@ -172,6 +176,11 @@ test('pins REST reads to the metadata returned by a write', async () => {
     { schema: { type: 'struct', 'schema-id': 0, fields: [] } },
     { signal },
   );
+  const definition = {
+    schema: { type: 'struct' as const, 'schema-id': 0, fields: [] },
+  };
+  await rest.createTableAs?.(id, definition, emptyRows(), { signal });
+  await rest.createOrReplaceTableAs?.(id, definition, emptyRows(), { signal });
   assert.deepEqual(creationCalls, [
     [['default', 'analytics'], undefined, { signal }],
     [id, { schema: { type: 'struct', 'schema-id': 0, fields: [] } }, {
@@ -180,6 +189,7 @@ test('pins REST reads to the metadata returned by a write', async () => {
   ]);
   const loaded = await rest.loadTable(id);
   assert(hasAppend(loaded));
+  await loaded.updatePartitionSpec?.([], { signal });
   const published = await loaded.append(emptyRows());
 
   assert.equal(published.schema.fields[0]?.name, 'published');
@@ -187,6 +197,7 @@ test('pins REST reads to the metadata returned by a write', async () => {
   for (const method of [
     'replacePartitions',
     'deleteWhere',
+    'deletePositions',
     'updateWhere',
     'mergeInto',
     'updateSchema',
@@ -201,6 +212,7 @@ test('pins REST reads to the metadata returned by a write', async () => {
     'compact',
     'rewriteManifests',
     'expireSnapshots',
+    'removeOrphanFiles',
   ]) {
     assert.equal(hasMethod(published, method), true);
   }
@@ -240,7 +252,10 @@ test('pins REST reads to the metadata returned by a write', async () => {
   );
   await published.updatePartitionSpec?.([], { signal });
   assert.deepEqual(rangeSettings, [range, range]);
-  assert.deepEqual(partitionUpdates, [{ signal, expectedSpecId: 3 }]);
+  assert.deepEqual(partitionUpdates, [
+    { signal, expectedSpecId: 0 },
+    { signal, expectedSpecId: 3 },
+  ]);
 });
 
 test('uses the published schema while pinning a post-schema-write snapshot', async () => {
@@ -399,7 +414,14 @@ test('preserves exact predicates and local partition scans through REST wrapping
 test('keeps published empty-table reads empty after a later write', async () => {
   const scanSnapshots: (number | bigint | undefined)[] = [];
   const countSnapshots: (number | bigint | undefined)[] = [];
-  const before = table('before', 9n, scanSnapshots, countSnapshots);
+  const partitionCalls: IcebergScanOptions[] = [];
+  const before: CatalogTable = {
+    ...table('before', 9n, scanSnapshots, countSnapshots),
+    async runLocalColumnPartitions<T>(settings: IcebergScanOptions) {
+      partitionCalls.push(settings);
+      return [] satisfies readonly T[];
+    },
+  };
   const latest = table('latest', 11n, scanSnapshots, countSnapshots);
   const publishedSchema = {
     'schema-id': 1,
@@ -433,6 +455,15 @@ test('keeps published empty-table reads empty after a later write', async () => 
     [],
   );
   assert.equal(await published.countRows?.(), 0n);
+  assert.deepEqual(
+    await published.runLocalColumnPartitions?.(
+      { columns: ['empty'] },
+      new URL('file:///partition-program.js'),
+      'input',
+    ),
+    [],
+  );
+  assert.deepEqual(partitionCalls, []);
   assert.deepEqual(scanSnapshots, []);
   assert.deepEqual(countSnapshots, []);
 });
@@ -464,6 +495,7 @@ test('pins snapshot-scoped REST metadata reads to the published snapshot', async
   };
   const loaded = await icebergRestCatalog(catalog).loadTable(id);
   assert(hasAppend(loaded));
+  await Array.fromAsync(loaded.scanMetadata?.('files') ?? []);
   const published = await loaded.append(emptyRows());
 
   await Array.fromAsync(published.scanMetadata?.('files', {}) ?? []);
@@ -473,6 +505,7 @@ test('pins snapshot-scoped REST metadata reads to the published snapshot', async
   await Array.fromAsync(published.scanMetadata?.('snapshots', {}) ?? []);
   await Array.fromAsync(published.scanMetadata?.('all_files', {}) ?? []);
   assert.deepEqual(scans, [
+    { name: 'files', snapshotId: undefined },
     { name: 'files', snapshotId: 10n },
     { name: 'files', snapshotId: 7n },
     { name: 'snapshots', snapshotId: undefined },
@@ -557,4 +590,26 @@ test('loads one matching state when write metadata cannot pin both schema and sn
     assert.equal(loads, 2);
     assert.deepEqual(scanSnapshots, [undefined]);
   }
+});
+
+test('passes options through non-generator REST namespace listings', async () => {
+  const calls: unknown[][] = [];
+  const catalog: IcebergRestCatalog = {
+    listNamespaces(parent, pageSize, options) {
+      calls.push([parent, pageSize, options]);
+      return [['default']];
+    },
+    listTables: () => [],
+    async loadTable() {
+      throw new Error('Unexpected table load');
+    },
+  };
+  const signal = new AbortController().signal;
+  const rest = icebergRestCatalog(catalog);
+
+  assert.deepEqual(
+    await Array.fromAsync(await rest.listNamespaces([], { signal })),
+    [['default']],
+  );
+  assert.deepEqual(calls, [[[], { signal }, undefined]]);
 });

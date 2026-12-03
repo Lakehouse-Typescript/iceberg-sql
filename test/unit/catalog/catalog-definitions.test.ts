@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type { CreateTableStatement } from '../../../src/parser/ast.ts';
+import type {
+  ColumnDefinition, CreateTableStatement, DataType,
+} from '../../../src/parser/ast.ts';
 import type { Column } from '../../../src/table-source/source.ts';
 import {
   icebergType,
@@ -17,6 +19,9 @@ test('maps SQL primitive aliases and preserves nested Iceberg field IDs', () => 
   assert.equal(icebergTypedPrimitive({ name: 'integer' }, next), 'int');
   assert.equal(icebergTypedPrimitive({ name: 'bigint' }, next), 'long');
   assert.equal(icebergTypedPrimitive({ name: 'real' }, next), 'float');
+  assert.equal(
+    icebergTypedPrimitive({ name: 'double precision' }, next), 'double',
+  );
   assert.equal(icebergTypedPrimitive({ name: 'text' }, next), 'string');
   assert.equal(icebergTypedPrimitive({ name: 'file' }, next), 'file');
   assert.equal(nextId, 6);
@@ -72,13 +77,17 @@ test('maps SQL primitive aliases and preserves nested Iceberg field IDs', () => 
 test('validates fixed, decimal, timestamp, and unsupported SQL types', () => {
   const convert = (name: string, modifiers?: number[]) =>
     icebergTypedPrimitive({ name, ...(modifiers && { modifiers }) }, () => 1);
+  assert.equal(convert('boolean'), 'boolean');
   assert.equal(convert('fixed', [4]), 'fixed[4]');
+  assert.throws(() => convert('fixed'), /FIXED requires/);
   assert.equal(convert('decimal', [8, 2]), 'decimal(8,2)');
+  assert.equal(convert('decimal'), 'decimal(38,0)');
   assert.equal(convert('timestamp', [9]), 'timestamp_ns');
   assert.equal(convert('timestamptz', [6]), 'timestamptz');
   assert.equal(convert('varchar', [12]), 'string');
   assert.throws(() => convert('fixed', [0]), /FIXED requires/);
   assert.throws(() => convert('decimal', [3, 4]), /DECIMAL precision/);
+  assert.throws(() => convert('decimal', [8, 2, 1]), /DECIMAL precision/);
   assert.throws(() => convert('timestamp', [3]), /Iceberg timestamps use/);
   assert.throws(() => convert('int', [4]), /Unsupported modifiers/);
   assert.throws(() => convert('uuid', [1]), /Unsupported modifiers/);
@@ -133,6 +142,7 @@ test('builds CTAS schemas and rejects mismatched or unsupported definitions', ()
       type: 'struct',
       fields: [{ name: 'label', type: 'string', required: true }],
     } },
+    { name: 'identifier', type: 'uuid', icebergFieldType: { type: 'uuid' } },
   ]);
   assert.deepEqual(definition.schema.fields, [
     { id: 1, name: 'col1', type: 'int', required: false },
@@ -145,6 +155,7 @@ test('builds CTAS schemas and rejects mismatched or unsupported definitions', ()
       },
       required: false,
     },
+    { id: 4, name: 'identifier', type: 'uuid', required: false },
   ]);
   assert.deepEqual(definition.partitionSpec?.fields, [{
     'source-id': 1,
@@ -177,6 +188,29 @@ test('builds CTAS schemas and rejects mismatched or unsupported definitions', ()
       { name: 'id', dataType: { name: 'int' }, required: false },
     ],
   }), /Duplicate CREATE TABLE column/);
+  assert.throws(() => tableDefinition({
+    ...statement,
+    properties: { 'format-version': '3' },
+    constraints: [{
+      name: 'items_key', type: 'unique', columns: ['id'], enforced: true,
+    }],
+  }), /Table constraints require Iceberg format version 4/);
+  assert.throws(() => tableDefinition({
+    ...statement,
+    properties: { 'format-version': '2' },
+    columns: [{
+      name: 'id',
+      dataType: { name: 'int' },
+      required: false,
+      defaultExpression: { type: 'integer', value: '1' },
+    }],
+  }), /Column defaults require Iceberg format version 3 or later/);
+  assert.equal(tableDefinition({
+    type: 'create-table',
+    target: { name: 'default_format' },
+    ifNotExists: false,
+    columns: [],
+  }).schema.fields.length, 0);
 });
 
 test('reassigns nested CTAS field IDs and parses native Iceberg types', () => {
@@ -274,6 +308,7 @@ test('applies CTAS defaults and primary-key requiredness', () => {
         name: 'id',
         dataType: { name: 'int' },
         required: false,
+        comment: 'event identifier',
         defaultExpression: { type: 'integer', value: '7' },
       },
       {
@@ -296,6 +331,7 @@ test('applies CTAS defaults and primary-key requiredness', () => {
   });
 
   assert.equal(definition.schema.fields[0]?.required, true);
+  assert.equal(definition.schema.fields[0]?.doc, 'event identifier');
   assert.equal(definition.schema.fields[0]?.['initial-default'], 7);
   assert.deepEqual(definition.schema.fields[0]?.['write-default'], 7);
   assert.equal(definition.schema.fields[1]?.['initial-default'], undefined);
@@ -308,4 +344,36 @@ test('applies CTAS defaults and primary-key requiredness', () => {
     arguments: [],
   });
   assert.equal(definition.constraints?.length, 1);
+});
+
+test('builds defaults nested in struct, list, and map definitions', () => {
+  const defaultField: ColumnDefinition = {
+    name: 'value',
+    dataType: { name: 'int' },
+    required: false,
+    defaultExpression: { type: 'integer', value: '1' },
+  };
+  const types: readonly DataType[] = [
+    { name: 'struct', fields: [defaultField] },
+    { name: 'array', element: { name: 'struct', fields: [defaultField] } },
+    {
+      name: 'map',
+      entries: [
+        { name: 'string' },
+        { name: 'struct', fields: [defaultField] },
+      ],
+    },
+  ];
+  const definition = tableDefinition({
+    type: 'create-table',
+    target: { name: 'nested_defaults' },
+    ifNotExists: false,
+    properties: { 'format-version': '4' },
+    columns: types.map((dataType, index) => ({
+      name: `nested_${index}`,
+      dataType,
+      required: false,
+    })),
+  });
+  assert.equal(definition.schema.fields.length, 3);
 });

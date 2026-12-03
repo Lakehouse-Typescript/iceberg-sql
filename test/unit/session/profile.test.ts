@@ -5,7 +5,13 @@ import { SqlSession } from '../../../src/index.ts';
 import type { IcebergScanTable, QueryResult } from '../../../src/index.ts';
 import { flattenBatches } from '../../../src/query-plan/plan.ts';
 import type { Relation, RowBatch } from '../../../src/query-plan/plan.ts';
-import { analyzePlan, profiled } from '../../../src/runtime/profile.ts';
+import {
+  analyzePlan,
+  measureRows,
+  profileRepeatedPlan,
+  profiled,
+  scanTelemetry,
+} from '../../../src/runtime/profile.ts';
 import type { ScopeColumn } from '../../../src/expression/expression.ts';
 import type { SqlRow } from '../../../src/values/values.ts';
 
@@ -189,6 +195,95 @@ test('preserves the cancellation reason when a scan finishes without a row', asy
     db.explainAnalyze('SELECT id FROM lake.default.events', {
       signal: abort.signal,
     }),
+    (error) => error === reason,
+  );
+});
+
+test('profiles repeated plan templates and leaves unused children at zero', async () => {
+  const template = {
+    operator: 'Repeated',
+    inputs: [{ operator: 'TemplateChild' }],
+  };
+  const repeated = {
+    operator: 'Repeated',
+    inputs: [{ operator: 'DifferentChild' }],
+  };
+  const mismatch = { operator: 'Mismatch' };
+  const relation: Relation = {
+    columns: [],
+    plan: { operator: 'Root', inputs: [template, { operator: 'Unused' }] },
+    async *rows(signal) {
+      assert(signal);
+      profileRepeatedPlan(template, template, signal);
+      profileRepeatedPlan(repeated, template, signal);
+      profileRepeatedPlan(mismatch, template, signal);
+      yield* measureRows(
+        repeated,
+        (async function* () { yield [1]; })(),
+        signal,
+      );
+    },
+  };
+
+  const profile = await analyzePlan(relation);
+  assert.equal(profile.inputs?.[0]?.outputRows, 1n);
+  assert.equal(profile.inputs?.[0]?.loops, 1n);
+  assert.equal(profile.inputs?.[1]?.outputRows, 0n);
+  assert.equal(profile.inputs?.[1]?.loops, 0n);
+});
+
+test('reports unknown partition pruning without inventing a file count', async () => {
+  const relation: Relation = {
+    columns: [],
+    plan: { operator: 'Scan' },
+    async *rows(signal) {
+      scanTelemetry(relation.plan, signal)?.metricsReporter({
+        skippedDataFiles: 2,
+        unknownPrunedDataFiles: true,
+      });
+      yield [1];
+    },
+  };
+
+  const profile = await analyzePlan(relation);
+  assert.equal(profile.filesRead, 0n);
+  assert.equal(profile.filesPruned, undefined);
+});
+
+test('closes an interrupted async batch when its iterator has no return method', async () => {
+  const abort = new AbortController();
+  const reason = new Error('Stop an async batch without return');
+  const batch: AsyncIterable<SqlRow> = {
+    [Symbol.asyncIterator]() {
+      let yielded = false;
+      return {
+        async next() {
+          if (yielded) {
+            return { done: true, value: undefined };
+          }
+          yielded = true;
+          abort.abort(reason);
+          return { done: false, value: [1] };
+        },
+      };
+    },
+  };
+  let view: Relation;
+  const source: Relation = {
+    columns: [],
+    plan: { operator: 'NoReturnBatch' },
+    batches: async function* () { yield batch; },
+    async *rows(signal) {
+      const batches = view.batches;
+      if (batches) {
+        yield* flattenBatches(batches.call(view, signal), signal);
+      }
+    },
+  };
+  view = profiled(source);
+
+  await assert.rejects(
+    analyzePlan(view, abort.signal),
     (error) => error === reason,
   );
 });

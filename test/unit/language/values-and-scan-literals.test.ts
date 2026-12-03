@@ -121,13 +121,19 @@ test('extracts scan literals from constants, parameters, casts, and intervals', 
   assert.equal(literal(expression('NULL'), parameters), null);
   assert.deepEqual(literal(expression('$1'), parameters), decimal('12.50'));
   assert.equal(literal(expression('-7'), parameters), -7);
+  assert.equal(literal(expression('+7'), parameters), 7);
+  assert.equal(literal(expression('-(7)'), parameters), -7);
+  assert.equal(literal(expression('+(7)'), parameters), 7);
   assert.equal(literal(expression("'value'"), parameters), 'value');
   assert.equal(literalKind("INTERVAL '2' DAY"), 'interval');
   assert.equal(literalKind("CAST('2024-01-02' AS DATE)"), 'date');
   assert.equal(literal(expression('CAST(7 AS INT)'), parameters), 7);
   assert.equal(literal(expression('CAST(7 AS STRING)'), parameters), undefined);
   assert.equal(literal(expression('NOT TRUE'), parameters), undefined);
+  assert.equal(literal(expression('+TRUE'), parameters), undefined);
   assert.equal(literal(expression('1 + 2'), parameters), undefined);
+  assert.equal(literal(expression('-TRUE'), parameters), undefined);
+  assert.equal(literal(expression('1 * 2'), parameters), undefined);
   assert.equal(
     literalKind("INTERVAL '2' DAY - INTERVAL '1' DAY"), 'interval',
   );
@@ -141,6 +147,7 @@ function column(
 }
 
 test('binds only exact string, boolean, date, integer, and decimal literals', () => {
+  assert.equal(comparable(column('double'), 1.5, 'eq'), undefined);
   assert.equal(comparable(column('string'), 'plain', 'eq'), 'plain');
   assert.equal(comparable(column('string', 'uuid'), 'plain', 'eq'), undefined);
   const uuid = 'f79c3e09-677c-4bbd-a479-3f349cb785e7';
@@ -170,6 +177,7 @@ test('binds only exact string, boolean, date, integer, and decimal literals', ()
 
   assert.equal(comparable(column('integer'), decimal('4.00'), 'eq'), 4);
   assert.equal(comparable(column('integer'), decimal('4.01'), 'eq'), undefined);
+  assert.equal(comparable(column('integer'), '4', 'eq'), undefined);
   assert.equal(comparable(column('integer'), 2147483647, 'eq'), 2147483647);
   assert.equal(comparable(column('integer'), 2147483648, 'eq'), undefined);
   assert.equal(
@@ -189,6 +197,14 @@ test('binds only exact string, boolean, date, integer, and decimal literals', ()
     comparable(column('decimal', 'decimal(8,2)'), decimal('1.2'), 'eq'),
     '1.20',
   );
+  assert.equal(
+    comparable(column('decimal', 'decimal(8,2)'), 3n, 'eq'),
+    '3.00',
+  );
+  assert.equal(
+    comparable(column('decimal', 'decimal(8,2)'), 4, 'eq'),
+    '4.00',
+  );
   assert.equal(comparable(column('decimal'), decimal('1.2'), 'eq'), undefined);
   assert.equal(
     comparable(column('decimal', 'decimal(2,1)'), decimal('123.4'), 'eq'),
@@ -205,6 +221,14 @@ test('binds timestamps only when timezone and storage precision match', () => {
   const zoned = timestamp('2024-05-06T07:08:09.123456789Z');
   assert.equal(
     comparable(column('timestamp', 'timestamp'), local, 'eq'),
+    local.epochNanoseconds / 1000n,
+  );
+  assert.equal(
+    comparable(
+      column('timestamp', 'timestamp'),
+      '2024-05-06T07:08:09.123456',
+      'eq',
+    ),
     local.epochNanoseconds / 1000n,
   );
   assert.equal(

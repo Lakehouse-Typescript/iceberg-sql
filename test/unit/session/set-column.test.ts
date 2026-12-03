@@ -12,8 +12,16 @@ test('merges decimal, timestamp, float, and nested set column types', () => {
     { name: 'other', type: 'unknown' },
   ).icebergType, 'decimal(8,2)');
   assert.equal(setColumn(
+    { name: 'value', type: 'unknown' },
+    { name: 'other', type: 'decimal', icebergType: 'decimal(8, 2)' },
+  ).icebergType, 'decimal(8,2)');
+  assert.equal(setColumn(
     { name: 'time', type: 'timestamp', icebergType: 'timestamp_ns' },
     { name: 'time', type: 'timestamp', icebergType: 'timestamp' },
+  ).icebergType, 'timestamp_ns');
+  assert.equal(setColumn(
+    { name: 'time', type: 'timestamp', icebergType: 'timestamp' },
+    { name: 'time', type: 'timestamp', icebergType: 'timestamp_ns' },
   ).icebergType, 'timestamp_ns');
   assert.equal(setColumn(
     { name: 'amount', type: 'double', icebergType: 'float' },
@@ -32,6 +40,42 @@ test('merges decimal, timestamp, float, and nested set column types', () => {
   assert.deepEqual(merged.icebergFieldType, {
     type: 'list', element: 'long', 'element-required': false,
   });
+  const requiredMap: IcebergNestedType = {
+    type: 'map', key: 'string', value: 'int', 'value-required': true,
+  };
+  assert.deepEqual(setColumn(
+    { name: 'values', type: 'map', icebergFieldType: requiredMap },
+    { name: 'values', type: 'map', icebergFieldType: requiredMap },
+  ).icebergFieldType, requiredMap);
+  const requiredStruct: IcebergNestedType = {
+    type: 'struct',
+    fields: [{ name: 'id', type: 'int', required: true }],
+  };
+  assert.deepEqual(setColumn(
+    { name: 'record', type: 'struct', icebergFieldType: requiredStruct },
+    { name: 'record', type: 'struct', icebergFieldType: requiredStruct },
+  ).icebergFieldType, requiredStruct);
+  const same = setColumn(
+    { name: 'values', type: 'list', icebergFieldType: list },
+    { name: 'values', type: 'list', icebergFieldType: list },
+  );
+  assert.deepEqual(same.icebergFieldType, list);
+
+  const floating = setColumn(
+    {
+      name: 'values', type: 'list', icebergFieldType: {
+        type: 'list', element: 'float', 'element-required': true,
+      },
+    },
+    {
+      name: 'values', type: 'list', icebergFieldType: {
+        type: 'list', element: 'double', 'element-required': true,
+      },
+    },
+  );
+  assert.deepEqual(floating.icebergFieldType, {
+    type: 'list', element: 'double', 'element-required': true,
+  });
 
   assert.throws(() => setColumn(
     {
@@ -44,6 +88,12 @@ test('merges decimal, timestamp, float, and nested set column types', () => {
   assert.throws(() => setColumn(
     { name: 'value', type: 'list', icebergFieldType: list },
     { name: 'value', type: 'map', icebergFieldType: {
+      type: 'map', key: 'string', value: 'string',
+    } },
+  ), { sqlCode: 'INVALID_ARGUMENT' });
+  assert.throws(() => setColumn(
+    { name: 'value', type: 'list', icebergFieldType: list },
+    { name: 'value', type: 'list', icebergFieldType: {
       type: 'map', key: 'string', value: 'string',
     } },
   ), { sqlCode: 'INVALID_ARGUMENT' });
@@ -143,4 +193,32 @@ test('promotes fixed decimal and integer fields', () => {
   assert.equal(setPromoter(decimalColumn)(null), null);
   assert.equal(setPromoter({ name: 'id', type: 'integer' })(2n), 2n);
   assert.equal(setPromoter({ name: 'id', type: 'integer' })(null), null);
+});
+
+test('promotes nested decimals, missing struct fields, and negative zero keys', () => {
+  const promoteRecord = setPromoter({
+    name: 'record',
+    type: 'struct',
+    icebergFieldType: {
+      type: 'struct',
+      fields: [{ name: 'amount', type: 'decimal(8,2)' }],
+    },
+  });
+  assert.deepEqual(promoteRecord({
+    kind: 'struct', fields: { amount: decimal('1.2') },
+  }), { kind: 'struct', fields: { amount: decimal('1.20') } });
+  assert.deepEqual(promoteRecord({ kind: 'struct', fields: {} }), {
+    kind: 'struct', fields: { amount: null },
+  });
+
+  const promoteMap = setPromoter({
+    name: 'numbers',
+    type: 'map',
+    icebergFieldType: { type: 'map', key: 'double', value: 'string' },
+  });
+  const promoted = promoteMap({
+    kind: 'map', entries: [[-0, 'negative zero']],
+  });
+  assert(promoted && typeof promoted === 'object' && promoted.kind === 'map');
+  assert(Object.is(promoted.entries[0]?.[0], -0));
 });

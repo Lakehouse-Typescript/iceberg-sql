@@ -15,6 +15,8 @@ import {
   icebergSourceOptions,
   partitionColumnSource,
 } from '../../../src/iceberg/scan/table-source.ts';
+import { metadataScanTable } from
+  '../../../src/iceberg/scan/metadata-table-source.ts';
 import { loadPartitionProgram } from '../../helpers/fixture-values.ts';
 import { decimal } from '../../../src/values/values.ts';
 import { timestamp } from '../../../src/values/timestamp.ts';
@@ -39,6 +41,51 @@ test('normalizes source options and resolves schema fields', () => {
     sqlCode: 'INVALID_ARGUMENT',
     message: 'Provide fields for an Iceberg table without a schema',
   });
+});
+
+test('scans the Iceberg properties metadata table by requested columns', async () => {
+  const table: IcebergScanTable = {
+    metadata: {
+      properties: { owner: 'analytics', warehouse: 's3://lake' },
+    },
+    async *scanColumns() {},
+  };
+  const properties = metadataScanTable(table, 'properties');
+  assert(properties);
+  assert.deepEqual(properties.schema?.fields, [
+    { name: 'key', type: 'string' },
+    { name: 'value', type: 'string' },
+  ]);
+  const batches = [];
+  for await (const batch of properties.scanColumns({
+    columns: ['value', 'key'],
+  })) {
+    batches.push(batch);
+  }
+  assert.deepEqual(batches, [{
+    rowCount: 2,
+    columns: {
+      value: ['analytics', 's3://lake'],
+      key: ['owner', 'warehouse'],
+    },
+  }]);
+
+  const empty = metadataScanTable({ async *scanColumns() {} }, 'properties');
+  assert(empty);
+  const emptyBatches = [];
+  for await (const batch of empty.scanColumns({ columns: ['key', 'value'] })) {
+    emptyBatches.push(batch);
+  }
+  assert.deepEqual(emptyBatches, []);
+
+  const controller = new AbortController();
+  controller.abort();
+  await assert.rejects(
+    Array.fromAsync(properties.scanColumns({
+      columns: ['key'], signal: controller.signal,
+    })),
+    { name: 'AbortError' },
+  );
 });
 
 test('builds a provider from collected Iceberg partition columns', async () => {
@@ -292,6 +339,22 @@ test('estimates nested predicate selectivity before collecting partitions', asyn
       { op: 'is-null', column: ['id'] },
     ],
   });
+  const unknownDistinct = icebergSource({
+    schema: { fields: [{ id: 2, name: 'id', type: 'int' }] },
+    async *scanColumns() {
+      yield { rowCount: 0, columns: { id: [] } };
+    },
+    async runLocalColumnPartitions<T>(): Promise<readonly T[] | undefined> {
+      return [];
+    },
+  }, { estimatedRows: 100 });
+  const unknownId = unknownDistinct.columns.find(({ name }) => name === 'id');
+  assert(unknownId);
+  await Array.fromAsync(unknownDistinct.scan({
+    columns: [unknownId],
+    where: { op: 'in', column: ['id'], values: [1, 2] },
+    collectPartitions: true,
+  }));
   assert.equal(localRuns, 5);
   assert.equal(scanRuns, 2);
 
@@ -312,5 +375,39 @@ test('estimates nested predicate selectivity before collecting partitions', asyn
     where: { op: 'eq', column: ['id'], value: 1 },
     collectPartitions: true,
   }));
-  assert.equal(localRuns, 6);
+  await Array.fromAsync(empty.scan({
+    columns: [emptyId],
+    where: { op: 'in', column: ['id'], values: [1, 2] },
+    collectPartitions: true,
+  }));
+  assert.equal(localRuns, 7);
+});
+
+test('uses Puffin distinct counts and omits unsupported metadata scans', () => {
+  const source = icebergSource({
+    schema: { fields: [{ id: 1, name: 'id', type: 'int' }] },
+    metadata: {
+      'current-snapshot-id': 4n,
+      snapshots: [{ 'snapshot-id': 4n, 'sequence-number': 1n }],
+      statistics: [{
+        'snapshot-id': 4n,
+        'blob-metadata': [{
+          type: 'apache-datasketches-theta-v1',
+          fields: [1],
+          'snapshot-id': 4n,
+          'sequence-number': 1n,
+          properties: { ndv: '6' },
+        }],
+      }],
+      properties: { owner: 'analytics' },
+    },
+    async *scanColumns() {},
+  });
+
+  assert.equal(
+    source.columns.find(({ name }) => name === 'id')?.distinctValues,
+    6,
+  );
+  assert.equal(source.metadataTable?.('snapshots'), undefined);
+  assert(source.metadataTable?.('properties'));
 });

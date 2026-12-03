@@ -119,3 +119,69 @@ test('leaves unrelated values unchanged and preserves explicit input field order
   assert(reordered !== null && isStruct(reordered));
   assert.deepEqual(structFieldOrder(reordered), ['first', 'second']);
 });
+
+test('binds simple and missing nested fields without changing other values', () => {
+  const simple = bindStructOrder({
+    type: 'struct',
+    fields: [{ name: 'value', type: 'int' }],
+  });
+  assert(simple);
+  const simpleValue = simple(orderedStruct([['value', 2]]));
+  assert(simpleValue !== null && isStruct(simpleValue));
+  assert.deepEqual(structFieldOrder(simpleValue), ['value']);
+
+  const nested = bindStructOrder({
+    type: 'struct',
+    fields: [{
+      name: 'child',
+      type: { type: 'struct', fields: [{ name: 'value', type: 'int' }] },
+    }],
+  });
+  assert(nested);
+  const missing = nested(orderedStruct([['other', 3]]));
+  assert(missing !== null && isStruct(missing));
+  assert.deepEqual(missing.fields, { other: 3 });
+  assert.deepEqual(structFieldOrder(missing), ['child']);
+
+  const mapValue = bindStructOrder({
+    type: 'map',
+    key: 'string',
+    value: { type: 'struct', fields: [{ name: 'value', type: 'int' }] },
+  });
+  assert(mapValue);
+  assert.equal(mapValue('unchanged'), 'unchanged');
+
+  const listValue = bindStructOrder({
+    type: 'list',
+    element: {
+      type: 'struct', fields: [{ name: 'value', type: 'int' }],
+    },
+  });
+  assert(listValue);
+  assert.equal(listValue('unchanged'), 'unchanged');
+
+  const nestedMap = bindStructOrder({
+    type: 'map',
+    key: { type: 'struct', fields: [{ name: 'key', type: 'string' }] },
+    value: { type: 'struct', fields: [{ name: 'value', type: 'int' }] },
+  });
+  assert(nestedMap);
+  const rebound = nestedMap({
+    kind: 'map',
+    entries: [[
+      orderedStruct([['key', 'name']]),
+      orderedStruct([['value', 3]]),
+    ]],
+  });
+  assert(rebound !== null && isMap(rebound));
+  const entry = rebound.entries[0];
+  assert(entry !== undefined && isStruct(entry[0]) && isStruct(entry[1]));
+  assert.deepEqual(structFieldOrder(entry[0]), ['key']);
+  assert.deepEqual(structFieldOrder(entry[1]), ['value']);
+});
+
+test('declines incomplete Iceberg nested type descriptors', () => {
+  assert.equal(bindStructOrder({ type: 'struct' }), undefined);
+  assert.equal(bindStructOrder({ type: 'list' }), undefined);
+  assert.equal(bindStructOrder({ type: 'map' }), undefined);
+});

@@ -105,3 +105,35 @@ test('rejects unresolved, future, and non-spanning join conditions', () => {
     joinConditionsSpanInputs(localOnly, inputColumns, columns), false,
   );
 });
+
+test('contains SQL ambiguity and rethrows unexpected column access failures', () => {
+  const ambiguous = [
+    table(),
+    table({
+      type: 'INNER JOIN',
+      on: eq({ type: 'ref', name: 'id' }, ref('b')),
+    }),
+  ];
+  assert.equal(
+    joinConditionsSpanInputs(
+      ambiguous,
+      [[column(0)], [column(2)]],
+      columns,
+    ),
+    false,
+  );
+
+  const broken = Object.defineProperty(
+    { ...column(0) },
+    'name',
+    { get: () => { throw new Error('column access failed'); } },
+  );
+  assert.throws(
+    () => joinConditionsSpanInputs(
+      ambiguous,
+      [[column(0)], [column(2)]],
+      [broken],
+    ),
+    /column access failed/,
+  );
+});

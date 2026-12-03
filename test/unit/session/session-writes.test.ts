@@ -2,7 +2,12 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { resolveLimits } from '../../../src/runtime/limits.ts';
 import { SessionPlanner } from '../../../src/session/session-plan.ts';
-import { memoryTable, SqlSession } from '../../../src/index.ts';
+import {
+  date,
+  decimal,
+  memoryTable,
+  SqlSession,
+} from '../../../src/index.ts';
 import type { AppendRequest, TableProvider } from '../../../src/index.ts';
 import type { MutationRequest } from '../../../src/session/mutation.ts';
 import { insertRows } from '../../../src/session/session-writes.ts';
@@ -77,6 +82,21 @@ test('overwrites partitions through the replacement writer', async () => {
   assert.deepEqual(rows, [[2, 'second']]);
 });
 
+test('passes an INSERT branch to the append writer', async () => {
+  let branch: string | undefined;
+  const table: TableProvider = {
+    ...writableTable(async (request) => {
+      branch = request.branch;
+      return { rowsWritten: 1n };
+    }),
+    supportsBranchWrites: true,
+  };
+  const db = new SqlSession().register('items', table);
+
+  await db.execute("INSERT INTO items.branch_draft VALUES (1, 'draft')");
+  assert.equal(branch, 'draft');
+});
+
 test('validates write targets, required columns, and source width', async () => {
   const requiredSource = memoryTable([
     { name: 'id', type: 'integer', nullable: false },
@@ -87,12 +107,21 @@ test('validates write targets, required columns, and source width', async () => 
     async append() {
       return { rowsWritten: 0n };
     },
+    async replacePartitions() {
+      return { rowsWritten: 0n };
+    },
   };
   const db = new SqlSession()
     .register('required_items', requiredTable)
     .register('readonly_items', memoryTable([
       { name: 'id', type: 'integer' },
-    ], []));
+    ], []))
+    .register('branch_items', {
+      ...memoryTable([{ name: 'id', type: 'integer' }], []),
+      async mutate() {
+        return {};
+      },
+    });
 
   await assert.rejects(db.execute('INSERT INTO absent VALUES (1)'), {
     sqlCode: 'TABLE_NOT_FOUND',
@@ -108,6 +137,13 @@ test('validates write targets, required columns, and source width', async () => 
     sqlCode: 'UNSUPPORTED_FEATURE',
     message: 'Partition overwrite is unavailable for table: readonly_items',
   });
+  await assert.rejects(
+    db.execute('DELETE FROM branch_items.branch_draft WHERE id = 1'),
+    {
+      sqlCode: 'UNSUPPORTED_FEATURE',
+      message: 'Branch writes are unavailable for table: branch_items',
+    },
+  );
   await assert.rejects(db.execute(
     'INSERT INTO required_items (id) SELECT 1',
   ), {
@@ -131,6 +167,19 @@ test('validates write targets, required columns, and source width', async () => 
   ), {
     sqlCode: 'INVALID_ARGUMENT',
     message: 'INSERT source and target have different column counts',
+  });
+  await assert.rejects(db.execute(
+    'INSERT OVERWRITE TABLE required_items PARTITION (id, ID) ' +
+      "SELECT 1, 'label'",
+  ), {
+    sqlCode: 'INVALID_ARGUMENT',
+    message: 'PARTITION columns must be unique: id',
+  });
+  await assert.rejects(db.execute(
+    'INSERT OVERWRITE TABLE required_items PARTITION (missing) SELECT 1',
+  ), {
+    sqlCode: 'COLUMN_NOT_FOUND',
+    message: 'Unknown PARTITION column: missing',
   });
   await assert.rejects(db.execute(
     'INSERT INTO readonly_items.branch_draft VALUES (1)',
@@ -220,7 +269,262 @@ test('executes row mutations and prepares MERGE sources for the table', async ()
     rowsAffected: 1n,
     metadataLocation: 'warehouse/v1.json',
   });
-  assert.deepEqual(requests.map(({ type }) => type), ['update', 'merge']);
-  assert.deepEqual(requests.map(({ branch }) => branch), ['draft', 'draft']);
+  assert.deepEqual(await db.execute(
+    'DELETE FROM items.branch_draft AS t WHERE t.id = 1',
+  ), {
+    kind: 'write',
+    rowsAffected: 1n,
+    metadataLocation: 'warehouse/v1.json',
+  });
+  assert.deepEqual(await db.execute(
+    'DELETE FROM items.branch_draft WHERE id = 1',
+  ), {
+    kind: 'write',
+    rowsAffected: 1n,
+    metadataLocation: 'warehouse/v1.json',
+  });
+  assert.deepEqual(requests.map(({ type }) => type), [
+    'update', 'merge', 'delete', 'delete',
+  ]);
+  assert.deepEqual(requests.map(({ branch }) => branch), [
+    'draft', 'draft', 'draft', 'draft',
+  ]);
   assert.deepEqual(mergeRows, [[[1, 'merged']]]);
+});
+
+test('writes static partition values and scoped overwrite filters', async () => {
+  let request: AppendRequest | undefined;
+  let writtenRows: readonly SqlRow[] = [];
+  const base = memoryTable([
+    { name: 'id', type: 'integer', nullable: false },
+    { name: 'day', type: 'date', nullable: false },
+    {
+      name: 'amount', type: 'decimal', icebergType: 'decimal(8, 2)',
+    },
+    { name: 'hidden', type: 'string', hidden: true },
+  ], []);
+  const table: TableProvider = {
+    ...base,
+    async replacePartitions(next) {
+      request = next;
+      writtenRows = await Array.fromAsync(next.rows);
+      return {
+        rowsWritten: BigInt(writtenRows.length),
+        metadataLocation: 'warehouse/static-partition.json',
+      };
+    },
+  };
+  const db = new SqlSession().register('items', table);
+
+  assert.deepEqual(await db.execute(
+    "INSERT OVERWRITE TABLE items PARTITION (day = DATE '2024-01-01', " +
+      'amount = 1.2) SELECT 1',
+  ), {
+    kind: 'write',
+    rowsWritten: 1n,
+    metadataLocation: 'warehouse/static-partition.json',
+  });
+  assert.ok(request);
+  assert.deepEqual(request.columns.map(({ name }) => name), [
+    'id', 'day', 'amount',
+  ]);
+  assert.deepEqual(request.staticPartitionColumns, ['day', 'amount']);
+  assert.equal(request.overwriteByRowFilter?.op, 'and');
+  assert.deepEqual(writtenRows, [[
+    1, date('2024-01-01'), decimal('1.20'),
+  ]]);
+});
+
+test('validates static partition values and nullable partition columns', async () => {
+  const base = memoryTable([
+    { name: 'id', type: 'integer', nullable: false },
+    { name: 'day', type: 'date' },
+  ], []);
+  let filter: AppendRequest['overwriteByRowFilter'];
+  let writtenRows: readonly SqlRow[] = [];
+  const table: TableProvider = {
+    ...base,
+    async replacePartitions(request) {
+      filter = request.overwriteByRowFilter;
+      writtenRows = await Array.fromAsync(request.rows);
+      return { rowsWritten: BigInt(writtenRows.length) };
+    },
+  };
+  const db = new SqlSession().register('items', table);
+
+  assert.deepEqual(await db.execute(
+    'INSERT OVERWRITE TABLE items PARTITION (day = NULL) SELECT 1',
+  ), {
+    kind: 'write',
+    rowsWritten: 1n,
+    metadataLocation: undefined,
+  });
+  assert.deepEqual(filter, { op: 'is-null', column: ['day'] });
+  assert.deepEqual(writtenRows, [[1, null]]);
+
+  for (const [sql, expected] of [
+    [
+      "INSERT OVERWRITE TABLE items PARTITION (missing = 1) SELECT 1",
+      { sqlCode: 'COLUMN_NOT_FOUND' },
+    ],
+    [
+      'INSERT OVERWRITE TABLE items PARTITION ' +
+        "(day = DATE '2024-01-01', DAY = DATE '2024-01-02') SELECT 1",
+      { sqlCode: 'INVALID_ARGUMENT', message: /must be unique/ },
+    ],
+    [
+      'INSERT OVERWRITE TABLE items PARTITION (day = id) SELECT 1',
+      {
+        sqlCode: 'INVALID_ARGUMENT',
+        message: /must not reference query columns/,
+      },
+    ],
+    [
+      'INSERT OVERWRITE TABLE items PARTITION ' +
+        "(day = (SELECT DATE '2024-01-01')) SELECT 1",
+      {
+        sqlCode: 'INVALID_ARGUMENT',
+        message: /must not reference query columns/,
+      },
+    ],
+    [
+      "INSERT OVERWRITE TABLE items (id, day) PARTITION " +
+        "(day = DATE '2024-01-01') SELECT 1, DATE '2024-01-01'",
+      {
+        sqlCode: 'INVALID_ARGUMENT',
+        message: /cannot also have static PARTITION/,
+      },
+    ],
+    [
+      'INSERT OVERWRITE TABLE items (id) PARTITION (day) SELECT 1',
+      {
+        sqlCode: 'INVALID_ARGUMENT',
+        message: /omits dynamic PARTITION column: day/,
+      },
+    ],
+  ] as const) {
+    await assert.rejects(db.execute(sql), expected);
+  }
+
+  const required = new SqlSession().register('items', {
+    ...base,
+    columns: [
+      { name: 'id', type: 'integer', nullable: false },
+      { name: 'day', type: 'date', nullable: false },
+    ],
+    async replacePartitions() {
+      return { rowsWritten: 0n };
+    },
+  });
+  await assert.rejects(
+    required.execute(
+      'INSERT OVERWRITE TABLE items PARTITION (day = NULL) SELECT 1',
+    ),
+    {
+      sqlCode: 'INVALID_ARGUMENT',
+      message: /Static PARTITION column cannot be NULL/,
+    },
+  );
+
+  const ambiguous: TableProvider = {
+    ...base,
+    columns: [
+      { name: 'id', type: 'integer' },
+      { name: 'day', type: 'date' },
+      { name: 'DAY', type: 'date' },
+    ],
+    async replacePartitions() {
+      return { rowsWritten: 0n };
+    },
+  };
+  const ambiguousStatement = parseSql(
+    "INSERT OVERWRITE TABLE items PARTITION (day = DATE '2024-01-01') " +
+      'SELECT 1',
+  );
+  assert.equal(ambiguousStatement.type, 'insert');
+  if (ambiguousStatement.type !== 'insert') {
+    throw new Error('Expected an INSERT statement');
+  }
+  await assert.rejects(
+    insertRows(
+      ambiguousStatement,
+      ambiguous,
+      new SessionPlanner(new Map(), resolveLimits({})),
+      [],
+    ),
+    { sqlCode: 'AMBIGUOUS_COLUMN' },
+  );
+  const dynamicAmbiguous = parseSql(
+    'INSERT OVERWRITE TABLE items PARTITION (day) SELECT 1',
+  );
+  assert.equal(dynamicAmbiguous.type, 'insert');
+  if (dynamicAmbiguous.type !== 'insert') {
+    throw new Error('Expected an INSERT statement');
+  }
+  await assert.rejects(
+    insertRows(
+      dynamicAmbiguous,
+      ambiguous,
+      new SessionPlanner(new Map(), resolveLimits({})),
+      [],
+    ),
+    { sqlCode: 'AMBIGUOUS_COLUMN', message: /Ambiguous PARTITION column/ },
+  );
+  await assert.rejects(
+    insertRows(
+      { ...ambiguousStatement, overwrite: undefined },
+      base,
+      new SessionPlanner(new Map(), resolveLimits({})),
+      [],
+    ),
+    {
+      sqlCode: 'INVALID_ARGUMENT',
+      message: /Static PARTITION values require INSERT OVERWRITE/,
+    },
+  );
+
+  const complex = new SqlSession().register('items', {
+    ...memoryTable([
+      { name: 'id', type: 'integer' },
+      {
+        name: 'tags',
+        type: 'list',
+        icebergFieldType: { type: 'list', element: 'int' },
+      },
+    ], []),
+    async replacePartitions() {
+      return { rowsWritten: 0n };
+    },
+  });
+  await assert.rejects(
+    complex.execute(
+      'INSERT OVERWRITE TABLE items PARTITION (tags = ARRAY[1]) SELECT 1',
+    ),
+    {
+      sqlCode: 'INVALID_ARGUMENT',
+      message: /cannot be matched safely/,
+    },
+  );
+
+  let decimalRows: readonly SqlRow[] = [];
+  const defaultDecimal = new SqlSession().register('items', {
+    ...memoryTable([
+      { name: 'id', type: 'integer' },
+      { name: 'amount', type: 'decimal' },
+    ], []),
+    async replacePartitions(request) {
+      decimalRows = await Array.fromAsync(request.rows);
+      return { rowsWritten: BigInt(decimalRows.length) };
+    },
+  });
+  await assert.rejects(
+    defaultDecimal.execute(
+      'INSERT OVERWRITE TABLE items PARTITION (amount = 1.25) SELECT 1',
+    ),
+    {
+      sqlCode: 'INVALID_ARGUMENT',
+      message: /Static PARTITION value cannot be matched safely: amount/,
+    },
+  );
+  assert.deepEqual(decimalRows, []);
 });

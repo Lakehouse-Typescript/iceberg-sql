@@ -15,6 +15,16 @@ import {
   aggregateExecutor,
   leftJoinCountSlots,
 } from '../../../src/query/select/select-aggregate.ts';
+import { selectRelation } from '../../../src/query/select/select.ts';
+import {
+  prepareColumnAggregation,
+} from '../../../src/query/aggregate/column-aggregate.ts';
+import type {
+  ColumnGroup, OrderedColumnGroups,
+} from '../../../src/query/aggregate/column-aggregate.ts';
+import {
+  puffinDistinctAggregateRow,
+} from '../../../src/query/select/select-runtime-distinct.ts';
 import {
   prepareSelect,
   selectStages,
@@ -28,6 +38,8 @@ import type {
 import type {
   ColumnBatch, ColumnVector,
 } from '../../../src/table-source/source.ts';
+import { executionSignal } from '../../../src/runtime/working-memory.ts';
+import { resolveLimits } from '../../../src/runtime/limits.ts';
 import type { SqlRow, SqlValue } from '../../../src/values/values.ts';
 import { decimal } from '../../../src/values/values.ts';
 
@@ -115,6 +127,7 @@ function prepare(
   residual: readonly Expr[] = [],
   subqueries: ReadonlyMap<Expr, SubqueryExpression> =
     new Map<Expr, SubqueryExpression>(),
+  wholeWherePushed?: true,
 ) {
   const selected = prepareSelect(
     statement(sql),
@@ -124,13 +137,72 @@ function prepare(
     subqueries,
     100_000,
   );
-  const stages = selectStages(selected, { source, residual });
+  const stages = selectStages(selected, {
+    source, residual, wholeWherePushed,
+  });
   return {
     selected,
     stages,
     execute: aggregateExecutor(selected, stages),
   };
 }
+
+test('provides empty aggregate rows for aggregate grouping modes', () => {
+  const source = relation([
+    { name: 'a', qualifier: 't', type: 'integer' },
+  ], { plan: { operator: 'Values' } });
+  const options = { source, residual: [] };
+  const aggregate = selectRelation(
+    statement('SELECT COUNT(*)'), options, [], new Map(), true, 100_000,
+  );
+  assert.deepEqual(aggregate.emptyAggregate?.(), [0n]);
+
+  const withEmptySet = selectRelation(
+    statement(
+      'SELECT a, COUNT(*) FROM t GROUP BY GROUPING SETS ((a), ())',
+    ),
+    options,
+    [],
+    new Map(),
+    true,
+    100_000,
+  );
+  assert.deepEqual(withEmptySet.emptyAggregate?.([7]), [7, 0n]);
+  assert.deepEqual(withEmptySet.emptyAggregate?.(), [null, 0n]);
+
+  const withoutEmptySet = selectRelation(
+    statement('SELECT a, COUNT(*) FROM t GROUP BY GROUPING SETS ((a))'),
+    options,
+    [],
+    new Map(),
+    true,
+    100_000,
+  );
+  assert.equal(withoutEmptySet.emptyAggregate, undefined);
+});
+
+test('preserves scan metadata on projected columns', () => {
+  const source = relation([{
+    name: 'id',
+    qualifier: 't',
+    type: 'integer',
+    nullable: false,
+    hasWriteDefault: true,
+    distinctValues: 4,
+    icebergType: 'int',
+    icebergFieldType: 'int',
+  }]);
+  const { selected } = prepare('SELECT * FROM t', source);
+  assert.deepEqual(selected.columns, [{
+    name: 'id',
+    type: 'integer',
+    nullable: false,
+    hasWriteDefault: true,
+    distinctValues: 4,
+    icebergType: 'int',
+    icebergFieldType: 'int',
+  }]);
+});
 
 function columnBatch(
   columns: readonly (readonly SqlValue[])[],
@@ -187,6 +259,19 @@ test('selects eligible left-join count slots and deduplicates repeated calls', (
       1,
     ),
     { column: 1, outputs: ['matches'], groupSlots: [] },
+  );
+
+  assert.deepEqual(
+    leftJoinCountSlots(
+      [call('count(*)'), call('count(right_id)')],
+      [],
+      context([
+        { name: 'left_id', type: 'integer' },
+        { name: 'right_id', type: 'integer', nullable: false },
+      ]),
+      1,
+    ),
+    { column: 1, outputs: ['rows', 'matches'], groupSlots: [] },
   );
 });
 
@@ -343,6 +428,7 @@ test('merges counted left-join batches with unmatched rows and composite groups'
           { row: [1, 2, 10], count: 2n },
           { row: [1, 3, 11], count: 1n },
           { row: [1, 2, 12], count: 4n },
+          { row: [1, null, 13], count: 2n },
         ]);
       },
     },
@@ -353,9 +439,35 @@ test('merges counted left-join batches with unmatched rows and composite groups'
     compositeSource,
   );
   assert(composite.execute);
+  const memorySignal = executionSignal(
+    undefined,
+    resolveLimits({ maxWorkingMemoryBytes: 4096 }),
+  );
   assert.deepEqual(
-    await Array.fromAsync(composite.execute(rowStream())),
-    [[1, 2, 10, 6n], [1, 3, 11, 1n]],
+    await Array.fromAsync(composite.execute(rowStream(), memorySignal)),
+    [[1, 2, 10, 6n], [1, 3, 11, 1n], [1, null, 13, 2n]],
+  );
+
+  const nullableLeft = relation([
+    { name: 'left_id', type: 'integer', nullable: true },
+    { name: 'right_id', type: 'integer', joinInputNullable: false },
+  ], {
+    leftJoinCounts: {
+      leftWidth: 1,
+      async count() {
+        return countedBatches([{ row: [null, 10], count: 1n }]);
+      },
+    },
+  });
+  const nullableKey = prepare(
+    'SELECT left_id, COUNT(*), COUNT(right_id) ' +
+      'FROM t GROUP BY left_id',
+    nullableLeft,
+  );
+  assert(nullableKey.execute);
+  assert.deepEqual(
+    await Array.fromAsync(nullableKey.execute(rowStream())),
+    [[null, 10, 1n, 1n]],
   );
 });
 
@@ -373,8 +485,12 @@ test('emits the empty ungrouped left-join count and checks cancellation', async 
     source,
   );
   assert(prepared.execute);
+  const signal = executionSignal(
+    undefined,
+    resolveLimits({ maxWorkingMemoryBytes: 1024 }),
+  );
   assert.deepEqual(
-    await Array.fromAsync(prepared.execute(rowStream())),
+    await Array.fromAsync(prepared.execute(rowStream(), signal)),
     [[null, null, 0n, 0n]],
   );
 
@@ -383,6 +499,26 @@ test('emits the empty ungrouped left-join count and checks cancellation', async 
   await assert.rejects(
     Array.fromAsync(prepared.execute(rowStream(), controller.signal)),
     /stop counted merge/,
+  );
+
+  const countedSource = relation(joinColumns.slice(0, 2), {
+    leftJoinCounts: {
+      leftWidth: 1,
+      async count() {
+        return countedBatches([{ row: [1, 10], count: 1n }]);
+      },
+    },
+  });
+  const counted = prepare(
+    'SELECT left_id, COUNT(*), COUNT(right_id) FROM t GROUP BY left_id',
+    countedSource,
+  );
+  assert(counted.execute);
+  const duringBatch = new AbortController();
+  duringBatch.abort(new Error('stop counted row'));
+  await assert.rejects(
+    Array.fromAsync(counted.execute(rowStream(), duringBatch.signal)),
+    /stop counted row/,
   );
 });
 
@@ -400,10 +536,14 @@ test('falls back to row aggregation when a left-join count is unavailable', asyn
     source,
   );
   assert(prepared.execute);
+  const signal = executionSignal(
+    undefined,
+    resolveLimits({ maxWorkingMemoryBytes: 4096 }),
+  );
   assert.deepEqual(
     await Array.fromAsync(prepared.execute(rowStream([
       [1, 10], [1, null], [2, 20],
-    ]))),
+    ]), signal)),
     [[1, 10, 2n, 1n], [2, 20, 1n, 1n]],
   );
 });
@@ -453,6 +593,20 @@ test('executes factorized group counts and weighted distinct counts', async () =
   );
   assert.deepEqual(groupSlots, [0]);
   assert.equal(distinctSlot, 1);
+
+  const filteredWeightedPlan = prepare(
+    'SELECT left_id, COUNT(*), COUNT(DISTINCT right_id) ' +
+      'FROM t WHERE left_id > 0 GROUP BY left_id',
+    weighted,
+    [],
+    new Map(),
+    true,
+  );
+  assert(filteredWeightedPlan.execute);
+  assert.deepEqual(
+    await Array.fromAsync(filteredWeightedPlan.execute(rowStream())),
+    [[1, 10, 5n, 2n]],
+  );
 });
 
 test('rejects factorized grouping with unsupported selection features', () => {
@@ -570,11 +724,56 @@ test('uses grouped-count partitions and falls back when workers decline them', a
     fallback,
   );
   assert(fallbackPlan.execute);
+  const memorySignal = executionSignal(
+    undefined,
+    resolveLimits({ maxWorkingMemoryBytes: 4096 }),
+  );
   assert.deepEqual(
-    await Array.fromAsync(fallbackPlan.execute(rowStream())),
+    await Array.fromAsync(fallbackPlan.execute(rowStream(), memorySignal)),
     [[1, 2n], [2, 1n]],
   );
   assert.equal(jobs.length, 1);
+});
+
+test('declines column aggregation for unsupported aggregate expressions', () => {
+  const columns: readonly ScopeColumn[] = [
+    { name: 'id', type: 'integer' },
+    { name: 'amount', type: 'decimal', icebergType: 'decimal(8,2)' },
+  ];
+  const keys = [expression('id')];
+  const expressionContext = context(columns);
+  const filtered = call('SUM(amount) FILTER (WHERE id > 0)');
+  const integral = call('COUNT(id)');
+  const computedDecimal = call(
+    'SUM(CASE WHEN id > 0 THEN amount ELSE 0 END)',
+  );
+
+  for (const aggregate of [filtered, integral, computedDecimal]) {
+    assert.equal(
+      prepareColumnAggregation(keys, [aggregate], expressionContext),
+      undefined,
+    );
+  }
+  assert.equal(
+    prepareColumnAggregation(keys, [rawCall('sum', [])], expressionContext),
+    undefined,
+  );
+  assert.equal(
+    prepareColumnAggregation(
+      keys,
+      [rawCall('sum', [expression('amount'), expression('amount')])],
+      expressionContext,
+    ),
+    undefined,
+  );
+  assert.equal(
+    prepareColumnAggregation(
+      keys,
+      [rawCall('sum', [expression('amount')], { ignoreNulls: true })],
+      expressionContext,
+    ),
+    undefined,
+  );
 });
 
 test('merges parallel and ordered aggregate partitions', async () => {
@@ -617,22 +816,77 @@ test('merges parallel and ordered aggregate partitions', async () => {
     async runColumnPartitions<T>(
       _program: URL,
       input: unknown,
+      _signal?: AbortSignal,
+      profileSteps?: readonly { operator: string }[],
     ): Promise<readonly T[] | undefined> {
       orderedJob = input;
-      return [];
+      assert.deepEqual(profileSteps?.map(({ operator }) => operator), [
+        'Filter',
+      ]);
+      const first: ColumnGroup = {
+        example: [1, decimal('1.00')],
+        totals: [100n],
+        small: new Float64Array(1),
+        counts: [0n],
+        rows: 1,
+      };
+      const part: OrderedColumnGroups = { first, passed: [] };
+      return [part] as unknown as T[];
     },
   });
   const orderedPlan = prepare(
-    'SELECT id, SUM(amount) FROM t GROUP BY id HAVING id > 0',
+    'SELECT id, SUM(amount) FROM t WHERE id > 0 ' +
+      'GROUP BY id HAVING id > 0',
     ordered,
+    [],
+    new Map(),
+    true,
   );
   assert(orderedPlan.execute);
   assert.deepEqual(
-    await Array.fromAsync(orderedPlan.execute(rowStream())),
-    [],
+    await Array.fromAsync(orderedPlan.execute(
+      rowStream(),
+      executionSignal(
+        undefined,
+        resolveLimits({ maxWorkingMemoryBytes: 4096 }),
+      ),
+    )),
+    [[1, decimal('1.00'), decimal('1.00')]],
   );
   assert(
     orderedJob && typeof orderedJob === 'object' && 'having' in orderedJob,
+  );
+});
+
+test('propagates partition worker errors from aggregate execution', async () => {
+  const columns: readonly ScopeColumn[] = [
+    { name: 'id', type: 'integer', distinctValues: 4 },
+    { name: 'amount', type: 'decimal', icebergType: 'decimal(8,2)' },
+  ];
+  const source = relation(columns, {
+    exposesDecimalCoefficients: true,
+    async *columnBatches() {
+      yield columnBatch(
+        [[1], [decimal('1.00')]],
+        new Map([[1, [100n]]]),
+      );
+    },
+    async runColumnPartitions<T>(): Promise<readonly T[] | undefined> {
+      throw new Error('partition worker failed');
+    },
+  });
+  const prepared = prepare(
+    'SELECT id, SUM(amount) FROM t GROUP BY id',
+    source,
+  );
+  assert(prepared.execute);
+  const signal = executionSignal(
+    undefined,
+    resolveLimits({ maxWorkingMemoryBytes: 4096 }),
+  );
+  await assert.rejects(
+    Array.fromAsync(prepared.execute(rowStream(), signal)),
+    /partition worker failed/,
   );
 });
 
@@ -662,8 +916,12 @@ test('filters decimal column batches before aggregation when using a residual', 
     [residual],
   );
   assert(prepared.execute);
+  const signal = executionSignal(
+    undefined,
+    resolveLimits({ maxWorkingMemoryBytes: 4096 }),
+  );
   assert.deepEqual(
-    await Array.fromAsync(prepared.execute(rowStream())),
+    await Array.fromAsync(prepared.execute(rowStream(), signal)),
     [[1, decimal('2.00'), decimal('2.00')]],
   );
   assert.equal(partitionCalls, 0);
@@ -764,4 +1022,102 @@ test('filters row batches before the general aggregate fallback', async () => {
     await Array.fromAsync(prepared.execute(rowStream())),
     [[null, 2n]],
   );
+});
+
+test('uses distinct statistics only for eligible aggregate selections', () => {
+  const source = relation([
+    { name: 'id', type: 'integer', distinctValues: 4 },
+  ]);
+  const eligible = prepare(
+    'SELECT approx_count_distinct(id) FROM t',
+    source,
+  ).selected;
+  assert.deepEqual(puffinDistinctAggregateRow(eligible), [null, 4n]);
+
+  const withoutStatistics = relation([
+    { name: 'id', type: 'integer' },
+  ]);
+  const withUnusedSubquery = new Map<Expr, SubqueryExpression>([[
+    expression('1'),
+    {
+      type: 'integer',
+      outerExpressions: [],
+      compile: () => () => 1,
+      async prepare() { return 1; },
+    },
+  ]]);
+  const cases = [
+    prepare('SELECT id FROM t', source).selected,
+    prepare(
+      'SELECT approx_count_distinct(id) FROM t WHERE id > 0',
+      source,
+    ).selected,
+    prepare(
+      'SELECT approx_count_distinct(id) FROM t GROUP BY id',
+      source,
+    ).selected,
+    prepare(
+      'SELECT approx_count_distinct(id) FROM t ' +
+        'GROUP BY GROUPING SETS (())',
+      source,
+    ).selected,
+    prepare(
+      'SELECT approx_count_distinct(id), ' +
+        'row_number() OVER (ORDER BY 1) FROM t',
+      source,
+    ).selected,
+    prepare(
+      'SELECT approx_count_distinct(id) FROM t HAVING count(*) > 0',
+      source,
+    ).selected,
+    prepare(
+      'SELECT approx_count_distinct(id) FROM t',
+      source,
+      [],
+      withUnusedSubquery,
+    ).selected,
+    prepare('SELECT 1 FROM t GROUP BY ()', source).selected,
+    prepare('SELECT count(*) FROM t', source).selected,
+    prepare(
+      'SELECT approx_count_distinct(id) FILTER (WHERE id > 0) FROM t',
+      source,
+    ).selected,
+    prepare('SELECT approx_count_distinct(id + 1) FROM t', source).selected,
+    prepare(
+      'SELECT approx_count_distinct(id) FROM t',
+      withoutStatistics,
+    ).selected,
+    prepare(
+      'SELECT approx_count_distinct(id) FROM t',
+      relation([{ name: 'id', type: 'integer', distinctValues: Number.NaN }]),
+    ).selected,
+    prepare(
+      'SELECT approx_count_distinct(id) FROM t',
+      relation([{ name: 'id', type: 'integer', distinctValues: -1 }]),
+    ).selected,
+  ];
+  for (const selection of cases) {
+    assert.equal(puffinDistinctAggregateRow(selection), undefined);
+  }
+
+  const nested = prepare(
+    'SELECT approx_count_distinct(payload) FROM t',
+    relation([{
+      name: 'payload',
+      qualifier: 'items',
+      namespace: 'catalog.db',
+      type: 'struct',
+      icebergFieldType: {
+        type: 'struct', fields: [{ id: 1, name: 'amount', type: 'int' }],
+      },
+    }]),
+  ).selected;
+  const nestedCall = nested.calls[0];
+  assert(nestedCall);
+  nestedCall.args[0] = {
+    type: 'ref',
+    name: 'amount',
+    table: { name: 'payload', path: ['catalog', 'db', 'items'] },
+  };
+  assert.equal(puffinDistinctAggregateRow(nested), undefined);
 });

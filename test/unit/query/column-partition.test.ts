@@ -9,6 +9,7 @@ import {
 } from '../../../src/query/aggregate/column-partition.ts';
 import type {
   ColumnAggregateInput,
+  GroupedRowCounts,
 } from '../../../src/query/aggregate/column-aggregate.ts';
 import type { ScopeColumn } from '../../../src/expression/expression.ts';
 import type { IcebergColumnBatch } from '../../../src/table-source/source.ts';
@@ -66,6 +67,18 @@ test('runs grouped aggregate partitions, ordered HAVING, and packed counts', asy
   assert(counted && 'rowCounts' in counted);
   assert.deepEqual(Array.from(counted.rowCounts), [2, 1, 2]);
   assert(transferColumnPartition(counted).length >= 1);
+
+  const dictionaryCounts = {
+    columns: [{
+      values: Float64Array.of(1, 2),
+      indices: Uint32Array.of(0, 0, 1),
+    }],
+    rowCounts: Float64Array.of(2, 1),
+  } satisfies GroupedRowCounts;
+  const transferred = transferColumnPartition(dictionaryCounts);
+  assert.equal(transferred.length, 3);
+  assert(transferred.includes(dictionaryCounts.columns[0]!.values.buffer));
+  assert(transferred.includes(dictionaryCounts.columns[0]!.indices!.buffer));
 
   const ordered = input(
     'SELECT id, COUNT(*) FROM t GROUP BY id HAVING id = 2',

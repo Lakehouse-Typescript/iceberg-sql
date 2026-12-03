@@ -94,17 +94,19 @@ export const writeCorrectness: Workflow[] = [
         `MERGE INTO target t USING (VALUES ${input}) s(id) ON t.id = s.id ` +
         "WHEN MATCHED THEN UPDATE SET label = 'updated'",
       );
-      await assert.rejects(update('(1.0), (1.9)'), /exact SQL equality/);
+      await update('(1.9)');
+      await rows(sql, 'SELECT id, label FROM target', [[1, 'original']]);
+      await rows(sql, 'SELECT COUNT(*) FROM target.snapshots', [[1n]]);
+      await update('(1.0), (1.9)');
+      await rows(sql, 'SELECT id, label FROM target', [[1, 'updated']]);
+      await rows(sql, 'SELECT COUNT(*) FROM target.snapshots', [[2n]]);
       await assert.rejects(sql.execute(
         "MERGE INTO target t USING (SELECT '1' AS id WHERE FALSE) s " +
         'ON t.id = s.id WHEN NOT MATCHED BY SOURCE THEN DELETE',
       ), /cannot compare string with integer exactly/);
-      await rows(sql, 'SELECT id, label FROM target', [[1, 'original']]);
-      await rows(sql, 'SELECT COUNT(*) FROM target.snapshots', [[1n]]);
       await rows(
         sql, "SELECT id FROM target WHERE id IN (1, CAST('bad' AS INT))", [[1]],
       );
-      await update('(1.0)');
       await rows(sql, 'SELECT id, label FROM target', [[1, 'updated']]);
       await rows(sql, 'SELECT COUNT(*) FROM target.snapshots', [[2n]]);
     },
@@ -512,7 +514,7 @@ export const writeCorrectness: Workflow[] = [
         "id IN (CAST('bad' AS INT)) AND id = 2"), /Invalid integer/);
       await assert.rejects(sql.execute(
         "DELETE FROM events WHERE id = CAST('bad' AS INT)",
-      ), /requires a WHERE predicate that Iceberg can evaluate exactly/);
+      ), /Invalid integer: bad/);
       await rows(sql, 'SELECT id FROM events', [[1]]);
     },
   },

@@ -14,6 +14,22 @@ test('set operators resolve precedence and compare promoted values and NULLs', a
     [[2]],
   );
   assert.deepEqual(
+    (await db.query(
+      'SELECT 2 AS n UNION ALL SELECT 1 ORDER BY n + 1',
+    )).rows,
+    [[1], [2]],
+  );
+  assert.deepEqual(
+    (await db.query(
+      'SELECT 1 AS n UNION ALL SELECT 2 ORDER BY 1 LIMIT 0',
+    )).rows,
+    [],
+  );
+  await assert.rejects(
+    db.query('SELECT 1 AS n UNION ALL SELECT 2 ORDER BY 2'),
+    { sqlCode: 'INVALID_ARGUMENT', message: /ORDER BY position/ },
+  );
+  assert.deepEqual(
     (
       await db.query(
         'VALUES (NULL),(1),(1),(2) EXCEPT ALL VALUES (NULL),(1) ' +

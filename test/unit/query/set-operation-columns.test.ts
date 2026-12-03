@@ -71,3 +71,27 @@ test('UNION ALL concatenates and promotes column batches', async () => {
     undefined,
   );
 });
+
+test('hash set operations work without memory and yield while indexing', async () => {
+  const intersect: SetStatement = {
+    ...statement(false),
+    operation: 'intersect',
+  };
+  const withoutMemory = setRelation(
+    intersect,
+    relation('integer', [1, 2]),
+    relation('integer', [2]),
+  );
+  assert.deepEqual(await Array.fromAsync(withoutMemory.rows()), [[2]]);
+
+  const controller = new AbortController();
+  const yielding = setRelation(
+    intersect,
+    relation('integer', [1023]),
+    relation('integer', Array.from({ length: 1024 }, (_, index) => index)),
+  );
+  assert.deepEqual(
+    await Array.fromAsync(yielding.rows(controller.signal)),
+    [[1023]],
+  );
+});

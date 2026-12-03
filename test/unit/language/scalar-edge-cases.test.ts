@@ -16,6 +16,7 @@ import {
   stringifyJsonDocument,
   toJson,
 } from '../../../src/expression/json-support.ts';
+import type { ParsedJsonSchema } from '../../../src/expression/json-support.ts';
 import {
   jsonFunctionFieldType,
   jsonFunctionType,
@@ -35,7 +36,10 @@ import {
   isStruct,
   time,
 } from '../../../src/values/values.ts';
-import { interval } from '../../../src/values/interval.ts';
+import {
+  interval,
+  makeCalendarInterval,
+} from '../../../src/values/interval.ts';
 import { orderedStruct } from '../../../src/values/struct-order.ts';
 import { timestamp } from '../../../src/values/timestamp.ts';
 import {
@@ -212,6 +216,12 @@ test('truncates timestamps across fixed units, calendar units, dates, and aliase
     value,
   ]), { sqlCode: 'INVALID_ARGUMENT' });
   assert.throws(
+    () => call('date_trunc', ['string', 'timestamp']).evaluate([
+      'year', timestamp(10n ** 30n),
+    ]),
+    { sqlCode: 'NUMERIC_OUT_OF_RANGE' },
+  );
+  assert.throws(
     () => call('date_trunc', ['string', 'timestamp']).evaluate([]),
     { sqlCode: 'INVALID_ARGUMENT' },
   );
@@ -224,6 +234,11 @@ test('covers numeric, date, and interval scalar boundaries', () => {
   assert.deepEqual(
     call('round', ['decimal']).evaluate([decimal('1.235')]), decimal('1'),
   );
+  const bround = call('bround', ['decimal', 'integer']);
+  assert.deepEqual(bround.evaluate([decimal('1.25'), 1]), decimal('1.2'));
+  assert.deepEqual(bround.evaluate([decimal('1.35'), 1]), decimal('1.4'));
+  assert.deepEqual(bround.evaluate([decimal('1.235'), 3]), decimal('1.235'));
+  assert.deepEqual(bround.evaluate([decimal('25'), -1]), decimal('20'));
   assert.equal(
     call('round', ['double']).evaluate([Number.POSITIVE_INFINITY]), Infinity,
   );
@@ -348,12 +363,77 @@ test('covers numeric, date, and interval scalar boundaries', () => {
   ]), 2);
 });
 
+test('covers scalar rounding, text, collection, and absolute-value branches', () => {
+  const bround = call('bround', ['decimal', 'integer']);
+  assert.deepEqual(bround.evaluate([decimal('-1.25'), 1]), decimal('-1.2'));
+  assert.deepEqual(bround.evaluate([decimal('-1.35'), 1]), decimal('-1.4'));
+  assert.deepEqual(
+    call('date_trunc', ['string', 'string']).evaluate([
+      'day', '2024-05-15T11:30:00',
+    ]),
+    timestamp('2024-05-15T00:00:00'),
+  );
+  assert.equal(call('lower', ['integer']).evaluate([123]), '123');
+  assert.equal(call('upper', ['string']).evaluate(['mixed']), 'MIXED');
+  const lowerFloat = scalarCall('lower', ['double'], undefined, [true]);
+  assert.ok(lowerFloat);
+  assert.equal(lowerFloat.evaluate([1.23456789]), '1.2345679');
+  const trimWithFloatFlags = scalarCall(
+    'trim', ['string', 'string'], undefined, [true, true],
+  );
+  assert.ok(trimWithFloatFlags);
+  assert.equal(trimWithFloatFlags.evaluate(['xxtextxx', 'x']), 'text');
+  assert.equal(
+    concatCall(['double'], 100, [true]).evaluate([1.23456789]),
+    '1.2345679',
+  );
+
+  const list: SqlValue = { kind: 'list', elements: [1, 2] };
+  const missingCollectionType = new Array<SqlType>(2);
+  missingCollectionType[1] = 'integer';
+  assert.equal(
+    call('array_length', missingCollectionType).evaluate([list, 1]),
+    2,
+  );
+  const missingDimensionType: SqlType[] = ['list'];
+  missingDimensionType.length = 2;
+  assert.equal(
+    call('array_length', missingDimensionType).evaluate([list, 1]),
+    2,
+  );
+
+  assert.deepEqual(call('abs', ['interval day']).evaluate([
+    interval(5n, 'interval day'),
+  ]), interval(5n, 'interval day'));
+  assert.deepEqual(
+    call('abs', ['decimal']).evaluate([decimal('-1.25')]),
+    decimal('1.25'),
+  );
+  assert.deepEqual(
+    call('abs', ['decimal']).evaluate([decimal('1.25')]),
+    decimal('1.25'),
+  );
+  assert.equal(call('abs', ['bigint']).evaluate([5n]), 5n);
+  assert.equal(call('abs', ['double']).evaluate([-1.25]), 1.25);
+  assert.throws(
+    () => call('abs', ['interval day']).evaluate([
+      makeCalendarInterval(1n, 0n, 0n),
+    ]),
+    {
+      sqlCode: 'INVALID_ARGUMENT',
+      message: 'ABS does not support calendar_interval',
+    },
+  );
+});
+
 test('infers decimal shapes through literals, parameters, calls, and cases', () => {
   for (const sql of [
     '1', '1.25', '-1', 'CAST(1 AS DECIMAL(8, 2))',
-    '1 + 2.5', '-(1.25)', 'abs(-1.25)', 'nullif(1.25, 0)',
+    '1 + 2.5', '-(1)', '+(1)', '-(1.25)', 'abs(-1.25)', 'nullif(1.25, 0)',
     'greatest(1, 2.5)', 'least(NULL, 2.5)',
     'coalesce(NULL, 1.25)',
+    'coalesce(-(1), 2.5)', 'coalesce(+(1), 2.5)',
+    'coalesce(1.5, 2)', 'coalesce(1.5, -2)',
     'CASE WHEN true THEN 1 ELSE 2.5 END',
     'pmod(5.5, 2)', 'try_divide(5.5, 2)',
     'round(1.25)', 'round(1.25, 1)',
@@ -362,6 +442,9 @@ test('infers decimal shapes through literals, parameters, calls, and cases', () 
     'ceiling(CAST(1.25 AS DOUBLE), 1)', "floor('x', 1)",
     'sum(1.25)', 'sum(1)', 'avg(1.25)',
     'min(1.25)', 'EXTRACT(SECOND FROM TIMESTAMP \'2024-01-01 00:00:00\')',
+    'lag(1.25) OVER (ORDER BY 1)',
+    'lead(1.25, 1, 2.5) OVER (ORDER BY 1)',
+    'nth_value(1.25, 1) OVER (ORDER BY 1)',
     '+1',
   ]) {
     assert(inferredDecimalType(sql), sql);
@@ -379,6 +462,14 @@ test('infers decimal shapes through literals, parameters, calls, and cases', () 
   assert.equal(inferredDecimalType('round(NULL, 1)'), undefined);
   assert.equal(inferredDecimalType('NULL + 1.25'), undefined);
   assert.equal(inferredDecimalType('1 = 1'), undefined);
+  assert.equal(inferredDecimalType('NOT 1.25'), undefined);
+  assert.equal(inferredDecimalType('pmod(NULL, 1.25)'), undefined);
+  assert.equal(inferredDecimalType('try_divide(1.25, NULL)'), undefined);
+  assert.equal(inferredDecimalType('unknown_function()'), undefined);
+  assert.equal(
+    inferredDecimalType("EXTRACT(SECOND FROM INTERVAL '1' DAY)")?.scale,
+    6,
+  );
   assert.equal(inferredDecimalType('CASE WHEN true THEN \'x\' END'), undefined);
   assert.equal(inferredDecimalType("greatest(1, 'x')"), undefined);
 
@@ -427,9 +518,20 @@ test('covers TRY_CAST recovery and numeric timestamp conversion boundaries', () 
     sqlCode: 'UNSUPPORTED_FEATURE',
   });
   assert.equal(bindTryCast({ name: 'integer' }, 'unknown')('bad'), null);
+  assert.equal(bindTryCast({ name: 'date' }, 'string')('not-a-date'), null);
   assert.equal(
     bindTryCast({ name: 'decimal', modifiers: [2, 0] }, 'integer')(123),
     null,
+  );
+  const unexpected = new Error('unexpected cast failure');
+  const hostileType = new Proxy({}, {
+    get() {
+      throw unexpected;
+    },
+  });
+  assert.throws(
+    () => bindTryCast({ name: 'text' }, 'integer', hostileType)(1),
+    (error: unknown) => error === unexpected,
   );
 
   assert.deepEqual(
@@ -442,6 +544,30 @@ test('covers TRY_CAST recovery and numeric timestamp conversion boundaries', () 
   assert.deepEqual(
     cast({ name: 'timestamp' }, decimal('1.5'), 'decimal'),
     timestamp(1_500_000_000n),
+  );
+  assert.deepEqual(
+    cast({ name: 'timestamp' }, 1.5, 'double'),
+    timestamp(1_500_000_000n),
+  );
+  assert.deepEqual(
+    cast({ name: 'timestamp' }, '1970-01-01T00:00:00.6', 'string'),
+    timestamp(600_000_000n),
+  );
+  assert.deepEqual(
+    cast(
+      { name: 'timestamp', modifiers: [0] },
+      '1969-12-31T23:59:59.4',
+      'string',
+    ),
+    timestamp(-1_000_000_000n),
+  );
+  assert.deepEqual(
+    cast(
+      { name: 'timestamp', modifiers: [0] },
+      '1970-01-01T00:00:00.6',
+      'string',
+    ),
+    timestamp(1_000_000_000n),
   );
   assert.throws(
     () => cast({ name: 'timestamp' }, Infinity, 'double'),
@@ -473,6 +599,10 @@ test('covers TRY_CAST recovery and numeric timestamp conversion boundaries', () 
   );
   assert.equal(cast({ name: 'integer' }, timestamp(-1n), 'timestamp'), -1);
   assert.equal(
+    cast({ name: 'integer' }, timestamp(-1_000_000_000n), 'timestamp'),
+    -1,
+  );
+  assert.equal(
     cast(
       { name: 'integer' }, interval(172_800_000_000n, 'interval day'),
       'interval day',
@@ -480,10 +610,40 @@ test('covers TRY_CAST recovery and numeric timestamp conversion boundaries', () 
     2,
   );
   assert.equal(cast({ name: 'bigint' }, true, 'boolean'), 1n);
+  assert.equal(cast({ name: 'bigint' }, false, 'boolean'), 0n);
+  assert.equal(cast({ name: 'boolean' }, 'true', 'string'), true);
   assert.equal(cast({ name: 'boolean' }, decimal('0'), 'decimal'), false);
   assert.equal(cast({ name: 'boolean' }, 1, 'double'), true);
   assert.equal(cast({ name: 'varchar' }, 1.25, 'double'), '1.25');
+  assert.equal(cast({ name: 'text' }, 1, 'integer'), '1');
   assert.equal(cast({ name: 'float' }, 1.1, 'double'), Math.fround(1.1));
+  assert.equal(cast({ name: 'double' }, '1.5', 'string'), 1.5);
+  assert.deepEqual(cast({ name: 'decimal' }, true, 'boolean'), decimal('1'));
+  assert.deepEqual(
+    cast({ name: 'interval day' }, decimal('1.5'), 'decimal'),
+    interval(129_600_000_000n, 'interval day'),
+  );
+  assert.deepEqual(
+    cast({ name: 'interval day' }, 2, 'integer'),
+    interval(172_800_000_000n, 'interval day'),
+  );
+  const calendar = makeCalendarInterval(1n, 0n, 0n);
+  assert.throws(
+    () => cast({ name: 'interval day' }, calendar, 'interval day'),
+    { sqlCode: 'INVALID_ARGUMENT' },
+  );
+  assert.throws(
+    () => cast({ name: 'interval day' }, 1.5, 'integer'),
+    { sqlCode: 'INVALID_ARGUMENT' },
+  );
+  assert.throws(
+    () => cast({ name: 'integer' }, calendar, 'bigint'),
+    { sqlCode: 'INVALID_ARGUMENT' },
+  );
+  assert.throws(
+    () => cast({ name: 'decimal' }, calendar, 'decimal'),
+    { sqlCode: 'INVALID_ARGUMENT' },
+  );
   assert.deepEqual(
     cast({ name: 'interval day' }, '2', 'string'),
     interval(172_800_000_000n, 'interval day'),
@@ -535,6 +695,21 @@ test('concatenates lists and applies scalar coercion, NULL, and length checks', 
     sqlCode: 'INVALID_ARGUMENT',
   });
   assert.throws(
+    () => scalarCall('startswith', ['string', 'string'])?.evaluate([]),
+    { sqlCode: 'INVALID_ARGUMENT' },
+  );
+  assert.throws(
+    () => scalarCall('concat_ws', ['string', 'list'])?.evaluate([
+      '-', { kind: 'list', elements: [{ kind: 'map', entries: [] }] },
+    ]),
+    { sqlCode: 'INVALID_ARGUMENT' },
+  );
+  assert.equal(
+    scalarCall('startswith', ['double', 'double'], undefined, [true, false])
+      ?.evaluate([1.23456789, 1.23456789]),
+    false,
+  );
+  assert.throws(
     () => scalarCall('concat_ws', ['string', 'string'], 3)?.evaluate([
       '-', 'long',
     ]),
@@ -560,6 +735,7 @@ test('slices, pads, translates, and reverses Unicode strings', () => {
   const leftPad = call('lpad', ['string', 'integer', 'string']);
   assert.equal(leftPad.evaluate(['a', 5, 'xy']), 'xyxya');
   assert.equal(leftPad.evaluate(['😀a', 4, 'xy']), 'xy😀a');
+  assert.equal(leftPad.evaluate(['ab', 2, 'x']), 'ab');
   assert.equal(leftPad.evaluate(['a', 4, 'abcdef']), 'abca');
   assert.equal(leftPad.evaluate(['abcdef', 2, 'x']), 'ab');
   assert.equal(leftPad.evaluate(['a', 3, '']), 'a');
@@ -614,6 +790,8 @@ test('parses exact JSON values and reads typed VARIANT paths', () => {
     unscaled: 1200n, scale: 0,
   });
   assert.equal(jsonDecimalParts(1), undefined);
+  assert.equal(jsonDecimalParts(null), undefined);
+  assert.equal(jsonDecimalParts({}), undefined);
   assert.equal(Object.is(parseJsonDocument('-0'), -0), true);
   assert.throws(() => parseJsonDocument('{'), SyntaxError);
   assert.equal(typeof parseJsonDocument('1'.repeat(41)), 'number');
@@ -785,6 +963,8 @@ test('parses exact JSON values and reads typed VARIANT paths', () => {
   assert.deepEqual(parseJsonPath('$["unicode\\u0061"]'), ['unicodea']);
   assert.deepEqual(parseJsonPath('$["escaped\\q"]'), ['escapedq']);
   assert.deepEqual(variantAtPath(variant, ['odd.key'])?.kind, 'variant');
+  assert.equal(variantAtPath(variant, [0]), undefined);
+  assert.equal(variantAtPath(variant, ['ints', '0']), undefined);
   assert.equal(variantAtPath(variant, ['ints', -1]), undefined);
   assert.equal(getJsonObject(source, parseJsonPath('$["odd.key"]')), 'ok');
   const jsonObject = call('get_json_object', ['string', 'string']);
@@ -1095,6 +1275,11 @@ test('converts JSON schemas to SQL values and nulls invalid fields', () => {
 
   const mapType = parseJsonType('MAP<STRING, BIGINT>');
   assert.equal(parseJsonType('MAP<STRING, BIGINT>'), mapType);
+  const mapWithoutEntries = {
+    ...mapType,
+    dataType: { name: 'map' },
+  } as ParsedJsonSchema;
+  assert.equal(fromJsonValue({}, mapWithoutEntries), null);
   assert.deepEqual(fromJsonValue({ x: 3 }, mapType), {
     kind: 'map', entries: [['x', 3n]],
   });
@@ -1114,6 +1299,8 @@ test('converts JSON schemas to SQL values and nulls invalid fields', () => {
     binary(Uint8Array.of(255)));
   assert.deepEqual(fromJsonValue('12:34:56', parseJsonType('TIME')),
     time(45_296_000_000n));
+  assert.deepEqual(fromJsonValue('12:34:56.123456', parseJsonType('TIME')),
+    time(45_296_123_456n));
   assert.equal(fromJsonValue('12:34', parseJsonType('TIME')), null);
   assert.equal(fromJsonValue('25:00:00', parseJsonType('TIME')), null);
   assert.equal(fromJsonValue(new Date(), schema), null);
@@ -1157,6 +1344,12 @@ test('converts JSON schemas to SQL values and nulls invalid fields', () => {
     sqlCode: 'INVALID_ARGUMENT',
   });
   assert.throws(() => parseJsonType('unknown_type'), {
+    sqlCode: 'INVALID_ARGUMENT',
+  });
+  assert.throws(() => parseJsonType('INT) AS value, CAST(NULL AS INT'), {
+    sqlCode: 'INVALID_ARGUMENT',
+  });
+  assert.throws(() => parseJsonType('INT) + 1 --'), {
     sqlCode: 'INVALID_ARGUMENT',
   });
   assert.throws(() => call('from_json', ['string', 'string']), {

@@ -2,12 +2,15 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { file } from '../../../src/values/values-file.ts';
 import {
+  addMonths,
   castDate,
   dateParts,
   dateYear,
   formatDate,
+  isoWeekOfYear,
 } from '../../../src/values/values-date.ts';
 import { interval } from '../../../src/values/interval.ts';
+import { decimalLiteral } from '../../../src/values/decimal-type.ts';
 import {
   castBooleanText,
   castFloating,
@@ -29,12 +32,14 @@ import {
   binary,
   castInteger,
   compare,
+  comparisonCoercion,
   date,
   decimal,
   decimalAtScale,
   equal,
   exactInteger,
   formatDecimal,
+  power10,
   prepareMembership,
   promoteValue,
   roundDecimal,
@@ -46,8 +51,19 @@ import {
 } from '../../../src/values/values.ts';
 
 test('validates value conversions and Gregorian date boundaries', () => {
+  assert.equal(
+    decimalLiteral('9'.repeat(38)).coefficient,
+    BigInt('9'.repeat(38)),
+  );
+  assert.throws(() => decimalLiteral('9'.repeat(39)), {
+    sqlCode: 'NUMERIC_OUT_OF_RANGE',
+  });
+  assert.throws(() => interval(1n, 'interval invalid' as never), {
+    sqlCode: 'INVALID_ARGUMENT',
+  });
   assert.throws(() => decimal(1n, -1), /Invalid decimal/);
   assert.throws(() => decimal('1e10001'), /Decimal exponent/);
+  assert.deepEqual(decimal('12e3'), decimal(12_000n));
   assert.throws(() => decimalAtScale(decimal('1'), 2, 2), /target precision/);
   assert.deepEqual(decimalAtScale(decimal(0n), 2, 2), decimal(0n, 2));
   const decimalScaleCases: readonly (readonly [number, number])[] = [
@@ -75,6 +91,28 @@ test('validates value conversions and Gregorian date boundaries', () => {
   assert.throws(() => asDecimal(Number.NaN), /decimal-compatible/);
   assert.equal(sqlNumber(decimal('1.25')), 1.25);
   assert.throws(() => sqlNumber('1'), /numeric value/);
+  assert.equal(power10(39), 10n ** 39n);
+
+  assert.deepEqual(
+    promoteValue(date('2024-02-29'), 'timestamp'),
+    timestampText('2024-02-29'),
+  );
+  assert.deepEqual(
+    promoteValue('2024-02-29 12:30:00', 'timestamp'),
+    timestampText('2024-02-29 12:30:00'),
+  );
+  assert.equal(sqlString(3.5, 'double'), '3.5');
+  assert.equal(promoteValue(7n, 'calendar_interval'), 7n);
+  assert.deepEqual(
+    promoteValue(interval(3n, 'interval day'), 'calendar_interval'),
+    {
+      kind: 'interval',
+      type: 'calendar_interval',
+      months: 0n,
+      days: 0n,
+      microseconds: 3n,
+    },
+  );
 
   assert.deepEqual(promoteValue('2024-02-29', 'date'), {
     kind: 'date', day: 19782,
@@ -84,11 +122,25 @@ test('validates value conversions and Gregorian date boundaries', () => {
   assert.deepEqual(asDecimal(1.25), decimal('1.25'));
 
   assert.deepEqual(date('2000-02-29'), castDate('2000-2-29T12:30:00'));
+  assert.equal(comparisonCoercion(['date', 'timestamp']), 'timestamp');
+  assert.equal(
+    comparisonCoercion(['timestamp', 'timestamptz']), 'timestamptz',
+  );
   assert.equal(dateParts(castDate('2024')).year, 2024);
   assert.deepEqual(dateParts(castDate('2024-2')), {
     year: 2024, month: 2, day: 1,
   });
   assert.equal(dateYear(castDate('-0001-12-31')), -1);
+  for (const [value, expected] of [
+    ['2021-01-01', 53],
+    ['2021-01-04', 1],
+    ['2016-01-01', 53],
+    ['2020-01-01', 1],
+    ['2020-12-31', 53],
+    ['2021-12-31', 52],
+  ] as const) {
+    assert.equal(isoWeekOfYear(date(value)), expected, value);
+  }
   assert.equal(formatDate(date('0001-01-02')), '0001-01-02');
   assert.equal(formatDate(castDate('-0001-12-31')), '-000001-12-31');
   assert.equal(formatDate(castDate('+010000')), '+010000-01-01');
@@ -96,11 +148,33 @@ test('validates value conversions and Gregorian date boundaries', () => {
   for (const value of [1.5, Number.MAX_SAFE_INTEGER + 1]) {
     assert.throws(() => date(value), { sqlCode: 'INVALID_ARGUMENT' });
   }
+  assert.throws(
+    () => addMonths(date(Number.MAX_SAFE_INTEGER), 1),
+    { sqlCode: 'INVALID_ARGUMENT', message: /outside the supported range/ },
+  );
   for (const value of [
     '2024-2-01', '2024-00-01', '2024-13-01', '2024-02-00',
     '1900-02-29',
   ]) {
     assert.throws(() => date(value), { sqlCode: 'INVALID_ARGUMENT' });
+  }
+  assert.deepEqual(dateParts(addMonths(date('2024-01-31'), 1)), {
+    year: 2024, month: 2, day: 29,
+  });
+  assert.deepEqual(dateParts(addMonths(date('0000-01-31'), -1)), {
+    year: -1, month: 12, day: 31,
+  });
+  assert.throws(() => addMonths(date(Number.MIN_SAFE_INTEGER), -1), {
+    sqlCode: 'INVALID_ARGUMENT',
+    message: /outside the supported range/,
+  });
+  for (const [value, expected] of [
+    ['2000-07-01', 26],
+    ['1900-07-01', 26],
+    ['2020-07-01', 27],
+    ['2019-12-30', 1],
+  ] as const) {
+    assert.equal(isoWeekOfYear(date(value)), expected, value);
   }
   for (const value of ['not-a-date', '2024-13', '2024-02-30']) {
     assert.throws(() => castDate(value), { sqlCode: 'INVALID_ARGUMENT' });
@@ -147,12 +221,24 @@ test('validates value conversions and Gregorian date boundaries', () => {
     timestamp('2024-05-06T07:08:09-04:00', true),
   );
   assert.deepEqual(
+    timestampText('2024-05-06T07:08:09 Europe/Paris', true),
+    timestamp('2024-05-06T07:08:09+02:00', true),
+  );
+  assert.deepEqual(
+    timestampText('1900-01-01T00:00:00 Europe/Paris', true),
+    timestamp('1900-01-01T00:00:00+00:09:21', true),
+  );
+  assert.deepEqual(
     timestampText('2024-01-06T07:08:09 America/New_York', true),
     timestamp('2024-01-06T07:08:09-05:00', true),
   );
   assert.deepEqual(
     timestampText('2024-03-10T02:30:00 America/New_York', true),
     timestamp('2024-03-10T02:30:00-05:00', true),
+  );
+  assert.deepEqual(
+    timestampText('2024-10-27T02:30:00 Europe/Berlin', true),
+    timestamp('2024-10-27T02:30:00+02:00', true),
   );
   assert.deepEqual(
     timestampText('2024-05-06T07:08:09 UT+01:02:03', true),
@@ -238,6 +324,7 @@ test('formats Spark floating-point values and parses boolean text', () => {
     [-0, '-0.0'],
     [0, '0.0'],
     [1e7, '1.0E7'],
+    [1.25e7, '1.25E7'],
     [1e-4, '1.0E-4'],
     [3, '3.0'],
     [1.25, '1.25'],
@@ -252,7 +339,9 @@ test('formats Spark floating-point values and parses boolean text', () => {
     [-0, '-0.0'],
     [0, '0.0'],
     [1e7, '1.0E7'],
+    [1.25e7, '1.25E7'],
     [1e-4, '1.0E-4'],
+    [Math.fround(1e-45), '1.4E-45'],
     [3, '3.0'],
     [0.1, '0.1'],
   ];

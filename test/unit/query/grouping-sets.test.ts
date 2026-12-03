@@ -143,6 +143,21 @@ test('preserves repeated sets and follows Spark for an empty grouping analytics 
   );
 });
 
+test('yields while processing large grouping-set inputs', async () => {
+  const input = Array.from({ length: 1_024 }, () => [1]);
+  const sql = new SqlSession().register(
+    'many_rows',
+    memoryTable([{ name: 'k', type: 'integer' }], input),
+  );
+  const result = await sql.query(
+    'SELECT k, count(*) FROM many_rows ' +
+      'GROUP BY ROLLUP(k) ORDER BY GROUPING(k)',
+    { signal: new AbortController().signal },
+  );
+
+  assert.deepEqual(result.rows, [[1, 1_024n], [null, 1_024n]]);
+});
+
 test('uses grouped expressions for projection, HAVING, ordering and windows', async () => {
   const sql = new SqlSession();
   const result =
@@ -202,4 +217,23 @@ test('validates grouping indicator scope and argument order', async () => {
     sql.query(`SELECT c ${source} GROUP BY GROUPING SETS ((a),(b))`),
     /must appear in GROUP BY/,
   );
+});
+
+test('bounds grouping-set dimensions and generated set counts', async () => {
+  const sql = new SqlSession();
+  const queryForCube = (count: number) => {
+    const names = Array.from({ length: count }, (_, index) => `c${index}`);
+    const values = names.map(() => '1').join(', ');
+    return `SELECT COUNT(*) FROM (VALUES (${values})) t(${names.join(', ')}) ` +
+      `GROUP BY CUBE(${names.join(', ')})`;
+  };
+
+  await assert.rejects(sql.query(queryForCube(65)), {
+    sqlCode: 'UNSUPPORTED_FEATURE',
+    message: /Grouping sets support at most 64 grouping expressions/,
+  });
+  await assert.rejects(sql.query(queryForCube(13)), {
+    sqlCode: 'UNSUPPORTED_FEATURE',
+    message: /Grouping sets support at most 4096 generated sets/,
+  });
 });

@@ -1,6 +1,42 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import {
+
+const numericOrder = (left: number, right: number) => left - right;
+
+function overrideGlobal(name: string, value: unknown): () => void {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, name);
+  Object.defineProperty(globalThis, name, {
+    configurable: true,
+    writable: true,
+    value,
+  });
+  return () => {
+    if (previous) {
+      Object.defineProperty(globalThis, name, previous);
+    } else {
+      Reflect.deleteProperty(globalThis, name);
+    }
+  };
+}
+
+class TestMessageChannel {
+  readonly port1: { onmessage: (() => void) | null } = { onmessage: null };
+  readonly port2 = {
+    postMessage: () => setTimeout(() => this.port1.onmessage?.(), 0),
+  };
+}
+
+const cooperative = await (async () => {
+  const restoreImmediate = overrideGlobal('setImmediate', undefined);
+  const restoreChannel = overrideGlobal('MessageChannel', TestMessageChannel);
+  try {
+    return await import('../../../src/runtime/cooperative.ts');
+  } finally {
+    restoreChannel();
+    restoreImmediate();
+  }
+})();
+const {
   cooperativeYield,
   cooperativeYieldDue,
   cooperativeYieldInterval,
@@ -8,10 +44,10 @@ import {
   cooperativeYieldsEnabled,
   disableCooperativeYields,
   inheritCooperativeYields,
-} from '../../../src/runtime/cooperative.ts';
-import { sortInterruptibly } from '../../../src/runtime/ordering.ts';
-
-const numericOrder = (left: number, right: number) => left - right;
+} = cooperative;
+const { rankingHeap, sortInterruptibly, sortRows } = await import(
+  '../../../src/runtime/ordering.ts'
+);
 
 test('uses native sorting when a signal cannot yield', async () => {
   const signal = new AbortController().signal;
@@ -70,4 +106,23 @@ test('keeps cooperative sorting for an active signal', async () => {
   setImmediate(() => after.abort(afterReason));
   await assert.rejects(cooperativeYield(after.signal),
     (error) => error === afterReason);
+});
+
+test('keeps zero-capacity top-N heaps and sorts empty', async () => {
+  const heap = rankingHeap([], 0);
+  heap.add([], [], 0);
+  let created = false;
+  heap.addLazy([], 0, () => {
+    created = true;
+    return [];
+  });
+  assert.equal(created, false);
+
+  async function* rows() {
+    yield { row: [1], keys: [1] };
+  }
+  assert.deepEqual(
+    await Array.fromAsync(sortRows(rows(), (row) => row, [], 0)),
+    [],
+  );
 });

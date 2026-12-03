@@ -70,6 +70,82 @@ test('coalesces full join keys and promotes floating and decimal storage', () =>
     { type: 'FULL JOIN', using: [{ name: 'amount' }] },
   );
   assert.equal(decimalFull?.columns[0]?.icebergType, 'decimal(38,5)');
+
+  const nullableFull = namedJoinColumns(
+    [{
+      name: 'score', type: 'double', qualifier: 'l', nullable: false,
+      icebergType: 'float',
+    }],
+    [{
+      name: 'score', type: 'double', qualifier: 'r', nullable: true,
+      icebergType: 'double',
+    }],
+    { type: 'FULL JOIN', using: [{ name: 'score' }] },
+  );
+  assert.equal(nullableFull?.columns[0]?.nullable, true);
+  assert.equal(nullableFull?.columns[0]?.icebergType, 'double');
+  assert.deepEqual(nullableFull?.project([null, 1.5]), [1.5, null, 1.5]);
+
+  const promotedInteger = namedJoinColumns(
+    [{
+      name: 'id', type: 'integer', qualifier: 'l', icebergType: 'int',
+    }],
+    [{
+      name: 'id', type: 'bigint', qualifier: 'r', icebergType: 'long',
+    }],
+    { type: 'FULL JOIN', using: [{ name: 'id' }] },
+  );
+  assert.equal(promotedInteger?.columns[0]?.type, 'bigint');
+  assert.equal(promotedInteger?.columns[0]?.icebergType, 'long');
+
+  const preciseTimestamp = namedJoinColumns(
+    [{
+      name: 't', type: 'timestamp', qualifier: 'l',
+      icebergType: 'timestamp_ns',
+    }],
+    [{
+      name: 't', type: 'timestamp', qualifier: 'r', icebergType: 'timestamp',
+    }],
+    { type: 'FULL JOIN', using: [{ name: 't' }] },
+  );
+  assert.equal(preciseTimestamp?.columns[0]?.icebergType, 'timestamp_ns');
+
+  const requiredFull = namedJoinColumns(
+    [
+      { name: 'score', type: 'double', qualifier: 'l', nullable: false },
+    ],
+    [
+      { name: 'score', type: 'double', qualifier: 'r', nullable: false },
+    ],
+    { type: 'FULL JOIN', using: [{ name: 'score' }] },
+  );
+  assert.equal(requiredFull?.columns[0]?.nullable, false);
+
+  const unspecifiedFull = namedJoinColumns(
+    [{ name: 'score', type: 'double', qualifier: 'l' }],
+    [{ name: 'score', type: 'double', qualifier: 'r' }],
+    { type: 'FULL JOIN', using: [{ name: 'score' }] },
+  );
+  assert.equal(unspecifiedFull?.columns[0]?.nullable, undefined);
+
+  for (const [leftScale, rightScale, expected] of [
+    [undefined, 'decimal(12,5)', 'decimal(38,5)'],
+    ['decimal(12,2)', undefined, 'decimal(38,2)'],
+  ] as const) {
+    const leftColumn: ScopeColumn = {
+      name: 'amount', type: 'decimal', qualifier: 'l',
+      ...(leftScale && { icebergType: leftScale }),
+    };
+    const rightColumn: ScopeColumn = {
+      name: 'amount', type: 'decimal', qualifier: 'r',
+      ...(rightScale && { icebergType: rightScale }),
+    };
+    assert.equal(namedJoinColumns(
+      [leftColumn],
+      [rightColumn],
+      { type: 'FULL JOIN', using: [{ name: 'amount' }] },
+    )?.columns[0]?.icebergType, expected);
+  }
 });
 
 test('discovers natural keys and validates USING columns', () => {
@@ -92,6 +168,11 @@ test('discovers natural keys and validates USING columns', () => {
     [{ name: 'b', type: 'integer' }],
     { type: 'INNER JOIN', natural: true },
   ), undefined);
+  assert.equal(namedJoinColumns(
+    [{ name: 'id', type: 'integer', qualifiedOnly: true }],
+    [{ name: 'id', type: 'integer', qualifiedOnly: true }],
+    { type: 'INNER JOIN', natural: true },
+  ), undefined);
   assert.throws(() => namedJoinColumns(
     left,
     right,
@@ -107,5 +188,21 @@ test('discovers natural keys and validates USING columns', () => {
   ), {
     sqlCode: 'INVALID_ARGUMENT',
     message: 'Values are not comparable: integer, variant',
+  });
+  assert.throws(() => namedJoinColumns(
+    [{ name: 'id', type: 'string' }],
+    [{ name: 'id', type: 'integer' }],
+    { type: 'INNER JOIN', using: [{ name: 'id' }] },
+  ), {
+    sqlCode: 'INVALID_ARGUMENT',
+    message: 'Values are not comparable: string, integer',
+  });
+  assert.throws(() => namedJoinColumns(
+    [{ name: 'id', type: 'integer' }],
+    [{ name: 'id', type: 'string' }],
+    { type: 'INNER JOIN', using: [{ name: 'id' }] },
+  ), {
+    sqlCode: 'INVALID_ARGUMENT',
+    message: 'Values are not comparable: integer, string',
   });
 });

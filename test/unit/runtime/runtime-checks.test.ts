@@ -50,3 +50,23 @@ test('runtime checks resolve when every check passes', async () => {
   ]);
   assert.deepEqual(calls, ['Chromium', 'Workerd']);
 });
+
+test('runtime checks flatten aggregate failures', async () => {
+  await assert.rejects(
+    runRuntimeChecks([{
+      name: 'Browsers',
+      run() {
+        throw new AggregateError([
+          new Error('missing browser'),
+          new AggregateError(['driver failed'], 'browser driver'),
+        ]);
+      },
+    }]),
+    (error: unknown) => {
+      assert.ok(error instanceof Error);
+      assert.match(error.message, /Browsers: missing browser/);
+      assert.match(error.message, /Browsers: driver failed/);
+      return true;
+    },
+  );
+});

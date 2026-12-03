@@ -90,6 +90,10 @@ test('reads exact row coefficients from literals and numeric columns', () => {
   );
   assert(small && wide);
   assert.equal(small.read([12]), 12);
+  assert.throws(() => small.read([Number.MAX_SAFE_INTEGER + 1]), {
+    sqlCode: 'INVALID_ARGUMENT',
+    message: 'Expected an exact integer',
+  });
   assert.equal(wide.read([null, 9007199254740993n]), 9007199254740993n);
   assert.equal(wide.read([null, null]), null);
 });
@@ -119,6 +123,7 @@ test('evaluates row arithmetic at the inferred scale and reports overflow', () =
   assert(widerScale);
   assert.equal(widerScale.scale, 3);
   assert.equal(widerScale.read([decimal('1.2')]), 2434);
+  assert.equal(widerScale.read([null]), null);
 
   const scaledLiteralColumns: readonly ScopeColumn[] = [
     { name: 'amount', type: 'decimal', icebergType: 'decimal(8,3)' },
@@ -137,6 +142,9 @@ test('evaluates row arithmetic at the inferred scale and reports overflow', () =
   );
   assert(overflow);
   assert.throws(() => overflow.read([decimal('999.0')]), {
+    sqlCode: 'NUMERIC_OUT_OF_RANGE',
+  });
+  assert.throws(() => overflow.read([decimal(`${'9'.repeat(38)}.0`)]), {
     sqlCode: 'NUMERIC_OUT_OF_RANGE',
   });
 });
@@ -182,6 +190,12 @@ test('binds column decimal coefficients, compacts small values, and caches reads
   assert(readScaledSum);
   assert.equal(readScaledSum(0), 2434);
   assert.equal(readScaledSum(1), null);
+
+  const scaledLiteral = coefficient(
+    expression('amount + 1.2'), expressionContext,
+  );
+  assert(scaledLiteral);
+  assert.equal(scaledLiteral.bind?.(vectors)?.(0), 240);
 
   const product = coefficient(expression('amount * 1.50'), expressionContext);
   assert(product);
@@ -254,6 +268,10 @@ test('returns no coefficient for unsupported, computed, and nested expressions',
   assert.equal(coefficient(nested, context(nestedColumns)), undefined);
   assert.equal(rowCoefficient(expression('abs(1)'), context([])), undefined);
   assert.equal(coefficient(expression('1 + 2'), context([])), undefined);
+  assert.equal(
+    rowCoefficient(expression('amount / 2'), context(decimalColumns)),
+    undefined,
+  );
   assert.equal(
     compileDecimalColumn(expression('amount'), context(decimalColumns)),
     undefined,

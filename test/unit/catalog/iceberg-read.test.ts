@@ -17,6 +17,10 @@ import {
   run as collectPartitions,
   transfer as partitionBuffers,
 } from '../../../src/iceberg/scan/column-partition-collect.ts';
+import {
+  maxCollectedPartitionBytes,
+  maxCollectedPartitionRows,
+} from '../../../src/iceberg/scan/scan-policy.ts';
 import type {
   IcebergColumnBatch,
   IcebergField,
@@ -35,6 +39,16 @@ test('projects Iceberg scalar columns, including unknown and spatial types', () 
     icebergColumn({ name: 'id', type: 'int', required: true }).type,
     'integer',
   );
+  assert.equal(icebergColumn({ name: 'created', type: 'timestamp' }).type,
+    'timestamp');
+  assert.equal(icebergColumn({ name: 'created_tz', type: 'timestamptz' }).type,
+    'timestamptz');
+  assert.equal(
+    icebergColumn({ name: 'created_tz_ns', type: 'timestamptz_ns' }).type,
+    'timestamptz',
+  );
+  assert.equal(icebergColumn({ name: 'created_date', type: 'date' }).type,
+    'date');
   assert.equal(icebergColumn({ name: 'uuid', type: 'uuid' }).type, 'string');
   assert.equal(
     icebergColumn({ name: 'shape', type: 'geometry(Point,4326)' }).type,
@@ -178,6 +192,21 @@ test('converts Iceberg extended values and preserves source FILE metadata', () =
       attachment.kind === 'file',
   );
   assert.deepEqual(writeIcebergFile(attachment), original);
+  const directAttachment = convertIcebergValue(
+    'attachment', 'file', original, false,
+  );
+  assert(directAttachment && typeof directAttachment === 'object');
+  assert.equal(directAttachment.kind, 'file');
+  const noUriFile = convertIcebergField('attachment', 'file', {
+    uri: null,
+    offset: null,
+    size: null,
+    content_type: null,
+    checksum: null,
+    inline: Uint8Array.of(67),
+  });
+  assert(noUriFile && typeof noUriFile === 'object');
+  assert.equal(noUriFile.kind, 'file');
   assert.deepEqual(writeIcebergFile(file({
     uri: null,
     offset: null,
@@ -192,6 +221,21 @@ test('converts Iceberg extended values and preserves source FILE metadata', () =
     content_type: null,
     checksum: null,
     inline: Uint8Array.of(66),
+  });
+  assert.deepEqual(writeIcebergFile(file({
+    uri: 's3://bucket/inline-null',
+    offset: null,
+    size: null,
+    content_type: null,
+    checksum: null,
+    inline: null,
+  })), {
+    uri: 's3://bucket/inline-null',
+    offset: null,
+    size: null,
+    content_type: null,
+    checksum: null,
+    inline: null,
   });
   const nullableFile = convertIcebergField('attachment', 'file', {
     uri: 's3://bucket/empty',
@@ -304,6 +348,52 @@ test('collects transferable Iceberg partitions and can count rows without packin
   assert.equal(await collectPartitions(unsupported()), undefined);
 });
 
+test('stops partition collection at its row and byte limits', async () => {
+  async function* tooManyRows(): AsyncGenerator<
+    IcebergColumnBatch, void, unknown
+  > {
+    yield { rowCount: maxCollectedPartitionRows + 1, columns: {} };
+  }
+  assert.equal(await collectPartitions(tooManyRows()), undefined);
+
+  async function* tooManyBytes(): AsyncGenerator<
+    IcebergColumnBatch, void, unknown
+  > {
+    yield {
+      rowCount: 1,
+      columns: {
+        value: ['x'.repeat(Math.ceil(maxCollectedPartitionBytes / 2) + 1)],
+      },
+    };
+  }
+  assert.equal(await collectPartitions(tooManyBytes()), undefined);
+});
+
+test('checks packed values again when source vectors can change between reads', async () => {
+  function changingValue(first: unknown, next: unknown): ArrayLike<unknown> {
+    let reads = 0;
+    return {
+      length: 1,
+      get 0() {
+        return reads++ === 0 ? first : next;
+      },
+    };
+  }
+  async function* batches(
+    values: ArrayLike<unknown>,
+  ): AsyncGenerator<IcebergColumnBatch, void, unknown> {
+    yield { rowCount: 1, columns: { value: values } };
+  }
+  await assert.rejects(
+    collectPartitions(batches(changingValue(1, 'changed'))),
+    { sqlCode: 'INTERNAL_ERROR' },
+  );
+  await assert.rejects(
+    collectPartitions(batches(changingValue(1n, 'changed'))),
+    { sqlCode: 'INTERNAL_ERROR' },
+  );
+});
+
 test('scans metadata tables with selection, JSON values, and partition schemas', async () => {
   const selections: unknown[] = [];
   const table: IcebergScanTable = {
@@ -317,12 +407,28 @@ test('scans metadata tables with selection, JSON values, and partition schemas',
       selections.push([name, options]);
       if (name === 'snapshots') {
         yield { snapshot_id: 7n, summary: { operation: 'append' } };
+      } else if (name === 'partitions') {
+        yield {
+          partition: {
+            negative_zero: -0,
+            nan: Number.NaN,
+            positive_infinity: Infinity,
+            negative_infinity: -Infinity,
+          },
+        };
       } else {
         yield {
           file_path: 'data.parquet',
           partition: { id: 3 },
           readable_metrics: new Map<string, unknown>([
-            ['records', 9n], ['bytes', Uint8Array.of(1, 2)],
+            ['records', 9n],
+            ['bytes', Uint8Array.of(1, 2)],
+            ['nested', [1, { valid: true }, undefined]],
+            ['optional', { valid: true, omitted: undefined }],
+            ['negative_zero', -0],
+            ['nan', Number.NaN],
+            ['positive_infinity', Infinity],
+            ['negative_infinity', -Infinity],
           ]),
         };
       }
@@ -360,11 +466,28 @@ test('scans metadata tables with selection, JSON values, and partition schemas',
   assert.deepEqual(fileBatch[0]?.columns.partition?.[0], { id: 3 });
   assert.equal(
     fileBatch[0]?.columns.readable_metrics?.[0],
-    '{"records":"9","bytes":[1,2]}',
+    '{"records":"9","bytes":"0102",' +
+      '"nested":[1,{"valid":true},null],' +
+      '"optional":{"valid":true},' +
+      '"negative_zero":-0.0,"nan":"NaN",' +
+      '"positive_infinity":"Infinity",' +
+      '"negative_infinity":"-Infinity"}',
   );
   assert.deepEqual(selections[1], [
     'files', { snapshotId: 7n, signal: undefined },
   ]);
+
+  const partitionsTable = metadataScanTable(table, 'partitions');
+  assert(partitionsTable);
+  const partitionBatches = await Array.fromAsync(
+    partitionsTable.scanColumns({ columns: ['partition'] }),
+  );
+  assert.equal(
+    partitionBatches[0]?.columns.partition?.[0],
+    '{"negative_zero":-0.0,"nan":"NaN",' +
+      '"positive_infinity":"Infinity",' +
+      '"negative_infinity":"-Infinity"}',
+  );
 
   const many = Array.from(
     { length: 1_025 }, (_, index) => ({ snapshot_id: index }),

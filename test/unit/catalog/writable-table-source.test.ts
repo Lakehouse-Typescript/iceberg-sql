@@ -167,6 +167,10 @@ async function* inputRows(
 test('forwards Iceberg reads, counts, ranges, metadata and table actions', async () => {
   const { table, calls, mutations } = fixture();
   const provider = writableIcebergSource(table, { estimatedRows: 20 });
+  const statementSource = provider.snapshotForStatement?.();
+  assert(statementSource);
+  assert.equal(statementSource.columns.find(({ name }) => name === 'id')?.name,
+    'id');
   const id = provider.columns.find(({ name }) => name === 'id');
   assert(id);
   assert.equal(provider.estimatedRows, 20);
@@ -310,6 +314,128 @@ test('appends and replaces rows while tracking estimates and metadata', async ()
   }), { sqlCode: 'UNSUPPORTED_FEATURE' });
 });
 
+test('keeps row estimates on the main ref when writing to a branch', async () => {
+  const { table, calls } = fixture();
+  const provider = writableIcebergSource(table, { estimatedRows: 10 });
+  const append = provider.append;
+  assert(append);
+  await append({
+    columns: [{ name: 'id', type: 'bigint' }],
+    rows: inputRows([[1n]]),
+    branch: 'feature',
+  });
+  assert.deepEqual(calls[0], [
+    'append', { signal: undefined, branch: 'feature' },
+  ]);
+  assert.equal(provider.estimatedRows, 10);
+
+  const mutate = provider.mutate;
+  assert(mutate);
+  await mutate({
+    type: 'delete',
+    where: { op: 'eq', column: ['id'], value: 42n },
+    branch: 'feature',
+  });
+  assert.deepEqual(calls[1], [
+    'delete', { op: 'eq', column: ['id'], value: 42n },
+    { signal: undefined, branch: 'feature' },
+  ]);
+  assert.equal(provider.estimatedRows, 10);
+});
+
+test('validates partition writes and forwards optional Iceberg capabilities', async () => {
+  const partitionSpec = [{
+    'source-id': 1,
+    name: 'id',
+    transform: 'identity',
+  }];
+  const { table, calls } = fixture({ partitionSpec });
+  const provider = writableIcebergSource(table);
+  const replacePartitions = provider.replacePartitions;
+  assert(replacePartitions);
+  await replacePartitions({
+    columns: [{ name: 'id', type: 'bigint' }],
+    rows: inputRows([[1n]]),
+    partitionSpecColumns: ['id'],
+  });
+  assert.deepEqual(calls[0], ['replace', { signal: undefined }]);
+
+  const filter: ScanPredicate = {
+    op: 'eq', column: ['id'], value: 1n,
+  };
+  await replacePartitions({
+    columns: [{ name: 'id', type: 'bigint' }],
+    rows: inputRows([[1n]]),
+    overwriteByRowFilter: filter,
+    staticPartitionColumns: ['id'],
+  });
+  assert.deepEqual(calls[1], ['replace', {
+    signal: undefined,
+    overwriteByRowFilter: filter,
+  }]);
+
+  const sourceIds = fixture({
+    partitionSpec: [{
+      'source-ids': [1],
+      name: 'id',
+      transform: 'identity',
+    }],
+  });
+  const sourceIdsProvider = writableIcebergSource(sourceIds.table);
+  await sourceIdsProvider.replacePartitions?.({
+    columns: [{ name: 'id', type: 'bigint' }],
+    rows: inputRows([[1n]]),
+    partitionSpecColumns: ['id'],
+  });
+
+  const invalidColumn = fixture({ partitionSpec });
+  const invalidColumnProvider = writableIcebergSource(invalidColumn.table);
+  await assert.rejects(invalidColumnProvider.replacePartitions!({
+    columns: [{ name: 'id', type: 'bigint' }],
+    rows: inputRows([[1n]]),
+    partitionSpecColumns: ['label'],
+  }), { sqlCode: 'INVALID_ARGUMENT', message: /not a partition source/ });
+
+  const noMetadata = fixture();
+  Reflect.deleteProperty(noMetadata.table, 'metadata');
+  const noMetadataProvider = writableIcebergSource(noMetadata.table);
+  await assert.rejects(noMetadataProvider.replacePartitions!({
+    columns: [{ name: 'id', type: 'bigint' }],
+    rows: inputRows([[1n]]),
+    partitionSpecColumns: ['id'],
+  }), { sqlCode: 'INVALID_OPERATION' });
+
+  await assert.rejects(replacePartitions({
+    columns: [{ name: 'id', type: 'bigint' }],
+    rows: inputRows([[1n]]),
+    overwriteByRowFilter: filter,
+  }), { sqlCode: 'INVALID_OPERATION' });
+
+  const noAppend = fixture();
+  Object.defineProperty(noAppend.table, 'append', {
+    configurable: true,
+    get: () => undefined,
+  });
+  const noAppendProvider = writableIcebergSource(noAppend.table);
+  const append = noAppendProvider.append;
+  assert(append);
+  await assert.rejects(append({
+    columns: [{ name: 'id', type: 'bigint' }],
+    rows: inputRows([[1n]]),
+  }), { sqlCode: 'UNSUPPORTED_FEATURE' });
+
+  const stableLocation = fixture();
+  stableLocation.table.createRef = async () =>
+    Object.create(stableLocation.table) as IcebergMutationTable;
+  const stableProvider = writableIcebergSource(stableLocation.table);
+  const result = await stableProvider.manage?.({
+    type: 'create-ref', name: 'existing', ref: 'branch', ifNotExists: true,
+  }, []);
+  assert.deepEqual(result, {
+    status: 'skipped', metadataLocation: 'metadata-v1',
+  });
+});
+
 test('rebinds projected columns after a schema change action', async () => {
   function tableWith(fields: readonly IcebergField[]): IcebergMutationTable {
     const table: IcebergMutationTable = {
@@ -367,6 +493,20 @@ test('validates write rows and rejects a queued write after schema changes', asy
   await assert.rejects(Array.fromAsync(invalid), {
     sqlCode: 'INVALID_ARGUMENT', message: /INSERT field id at row 1/,
   });
+  const nonErrorRow: SqlRow = [];
+  Object.defineProperty(nonErrorRow, '0', {
+    get() { throw 'non-Error write failure'; },
+  });
+  await assert.rejects(
+    Array.fromAsync(icebergWriteRows(inputRows([nonErrorRow]), [field])),
+    { sqlCode: 'INVALID_ARGUMENT', message: /non-Error write failure/ },
+  );
+  assert.deepEqual(await Array.fromAsync(icebergWriteRows(
+    inputRows([[1n]]),
+    [field],
+    new AbortController().signal,
+    [{ name: 'id', type: 'bigint' }],
+  )), [{ id: 1n }]);
 
   const started = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
@@ -398,6 +538,14 @@ test('validates write rows and rejects a queued write after schema changes', asy
   const first = append(request);
   await started.promise;
   const queued = append(request);
+  const queuedController = new AbortController();
+  const queuedReason = new Error('cancel queued write');
+  const cancelledQueued = append({
+    ...request,
+    signal: queuedController.signal,
+  });
+  queuedController.abort(queuedReason);
+  await assert.rejects(cancelledQueued, (error) => error === queuedReason);
   release.resolve();
   await first;
   await assert.rejects(queued, {

@@ -155,7 +155,7 @@ export const sqlFeatures: Workflow[] = [
               '= s.id\n' +
               "          WHEN MATCHED THEN UPDATE SET region = 'north'",
           ),
-          /Duplicate merge source key/,
+          /duplicate source keys match one target row/i,
         );
         await rows(db, 'SELECT id, region FROM orders ORDER BY id', [
           [1n, 'east'],

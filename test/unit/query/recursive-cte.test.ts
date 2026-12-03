@@ -96,6 +96,46 @@ test('recursive scopes respect shadowing and bind local helpers and subqueries f
   );
 });
 
+test('reuses nested recursive bindings and helpers across recursive rounds', async () => {
+  const db = new SqlSession();
+  assert.deepEqual((await db.query(`WITH reused(n) AS (SELECT 3 AS n)
+    SELECT left_row.n + right_row.n
+    FROM reused left_row JOIN reused right_row ON left_row.n = right_row.n`))
+    .rows, [[6]]);
+
+  assert.deepEqual((await db.query(`WITH RECURSIVE outer_walk(n) AS (
+    SELECT 1 UNION ALL
+    (WITH RECURSIVE inner_walk(n) AS (
+      SELECT 1 UNION ALL SELECT n + 1 FROM inner_walk WHERE n < 2
+    ) SELECT n + 1 FROM outer_walk WHERE n < 2)
+  ) SELECT n FROM outer_walk`)).rows, [[1], [2]]);
+
+  assert.deepEqual((await db.query(`WITH RECURSIVE outer_walk(n) AS (
+    SELECT 1 UNION ALL
+    (WITH RECURSIVE inner_walk(n) AS (
+      SELECT outer_walk.n + 1 FROM outer_walk WHERE outer_walk.n < 2
+      UNION ALL SELECT n + 1 FROM inner_walk WHERE n < 2
+    ) SELECT n FROM inner_walk)
+  ) SELECT n FROM outer_walk`)).rows, [[1], [2]]);
+
+  assert.deepEqual((await db.query(`WITH RECURSIVE outer_walk(n) AS (
+    SELECT 1 UNION ALL
+    (WITH RECURSIVE helper(n) AS (SELECT n FROM outer_walk),
+      inner_walk(n) AS (
+        SELECT n + 1 FROM helper WHERE n < 2
+        UNION ALL SELECT n + 1 FROM inner_walk WHERE n < 2
+      ) SELECT n FROM inner_walk)
+  ) SELECT n FROM outer_walk`)).rows, [[1], [2]]);
+
+  assert.deepEqual((await db.query(`WITH RECURSIVE seed(n) AS (
+    SELECT 1
+  ), outer_walk(n) AS (
+    SELECT 1 UNION ALL
+    SELECT outer_walk.n + seed.n FROM outer_walk JOIN seed ON TRUE
+    WHERE outer_walk.n < 2
+  ) SELECT n FROM outer_walk`)).rows, [[1], [2]]);
+});
+
 test('recursive execution streams rows through an outer limit and closes inputs on cancellation', async () => {
   const columns: readonly Column[] = [{ name: 'n', type: 'integer' }];
   let scans = 0;
@@ -222,8 +262,19 @@ test('recursive binding rejects invalid anchors, operand types and reference pos
   const query = (body: string) =>
     db.query(`WITH RECURSIVE t(n) AS (${body}) SELECT * FROM t`);
   await assert.rejects(
-    query('SELECT 1 UNION SELECT n + 1 FROM t'),
-    /requires UNION ALL/,
+    db.query('WITH t AS (SELECT 1), t AS (SELECT 2) SELECT * FROM t'),
+    /Duplicate CTE: t/,
+  );
+  await assert.rejects(
+    db.query(
+      'WITH RECURSIVE t(one) AS (SELECT 1, 2 UNION ALL ' +
+        'SELECT one + 1, 2 FROM t) SELECT * FROM t',
+    ),
+    /requires one alias per output column/,
+  );
+  assert.deepEqual(
+    (await query('SELECT 1 UNION SELECT n FROM t')).rows,
+    [[1]],
   );
   await assert.rejects(
     query('SELECT n FROM t UNION ALL SELECT 1'),
@@ -321,7 +372,7 @@ test('recursive bindings compare nested Iceberg field types', () => {
   const bind = (left: IcebergNestedType, right: IcebergNestedType) =>
     recursiveRelation(
       'nested', relation(left), () => relation(right),
-      resolveLimits(undefined), undefined,
+      resolveLimits(undefined), undefined, true,
     );
   const structure: IcebergNestedType = {
     type: 'struct',
@@ -364,4 +415,41 @@ test('recursive bindings compare nested Iceberg field types', () => {
     () => bind(mapping, { ...mapping, key: 'long' }),
     /requires matching types/,
   );
+});
+
+test('recursive bindings widen timestamp precision and run without memory scope', async () => {
+  const anchorColumns: readonly Column[] = [{
+    name: 'value', type: 'timestamp', icebergType: 'timestamp',
+  }];
+  const stepColumns: readonly Column[] = [{
+    name: 'value', type: 'timestamp', icebergType: 'timestamp_ns',
+  }];
+  const anchor: Relation = {
+    columns: anchorColumns,
+    plan: { operator: 'Values' },
+    async *rows() {
+      yield [1];
+    },
+  };
+  const recursive = recursiveRelation(
+    'timestamps',
+    anchor,
+    (previous) => ({
+      columns: stepColumns,
+      plan: { operator: 'Values' },
+      async *rows(signal) {
+        for await (const [value] of previous.rows(signal)) {
+          if (value === 1) {
+            yield [2];
+          }
+        }
+      },
+    }),
+    resolveLimits(undefined),
+    undefined,
+    true,
+  );
+
+  assert.equal(recursive.columns[0]?.icebergType, 'timestamp_ns');
+  assert.deepEqual(await Array.fromAsync(recursive.rows()), [[1], [2]]);
 });

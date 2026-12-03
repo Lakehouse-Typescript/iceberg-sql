@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { requireValue } from '../../../src/shared/require-value.ts';
 import {
+  expressionChildren,
   expressionKey,
+  selectExpressions,
 } from '../../../src/expression/expression.ts';
 import type {
   ExpressionContext,
@@ -12,8 +14,10 @@ import {
   aliasExpression,
   estimatePageRows,
   expandColumns,
+  groupingAliasExpression,
   queryBound,
   resolveAliasReferences,
+  resolveHavingAliasReferences,
   rowNumberLimit,
   selectedName,
   validateGrouping,
@@ -48,9 +52,7 @@ test('expands wildcards and resolves SELECT aliases in expressions', () => {
     expandColumns(columns('t.*'), scope).map(({ expr }) => expr),
     [{ type: 'ref', name: 'id', table: { name: 't', schema: undefined } }],
   );
-  assert.throws(() => expandColumns(columns('missing.*'), scope), {
-    sqlCode: 'COLUMN_NOT_FOUND',
-  });
+  assert.deepEqual(expandColumns(columns('missing.*'), scope), []);
   assert.deepEqual(expandColumns(null, scope), []);
 
   const items = columns('id AS key, label AS value');
@@ -112,6 +114,10 @@ test('expands wildcards and resolves SELECT aliases in expressions', () => {
     resolveAliasReferences(expression('key + value'), items),
     expression('id + label'),
   );
+  assert.deepEqual(
+    aliasExpression(expression("value LIKE key ESCAPE '!'"), items),
+    expression("label LIKE id ESCAPE '!'"),
+  );
   assert.throws(() => aliasExpression(expression('3'), items), {
     sqlCode: 'INVALID_ARGUMENT',
   });
@@ -141,6 +147,96 @@ test('expands wildcards and resolves SELECT aliases in expressions', () => {
     ...field,
     value: expression('id'),
   });
+});
+
+test('resolves HAVING aliases outside aggregate expressions', () => {
+  const items = columns('id AS key, value AS amount');
+  assert.deepEqual(
+    resolveHavingAliasReferences(expression('key'), items),
+    expression('id'),
+  );
+  assert.deepEqual(
+    resolveHavingAliasReferences(expression('key + SUM(value)'), items),
+    expression('id + SUM(value)'),
+  );
+
+  const aggregateAlias = expression('SUM(key)');
+  assert.equal(
+    resolveHavingAliasReferences(aggregateAlias, items),
+    aggregateAlias,
+  );
+  const unrelated = expression('unlisted > 0');
+  assert.equal(
+    resolveHavingAliasReferences(unrelated, items),
+    unrelated,
+  );
+  const qualified = expression('t.key');
+  assert.equal(
+    resolveHavingAliasReferences(qualified, items),
+    qualified,
+  );
+  assert.throws(() => resolveHavingAliasReferences(
+    expression('key'), columns('id AS key, value AS KEY'),
+  ), { sqlCode: 'AMBIGUOUS_COLUMN' });
+});
+
+test('resolves GROUP BY aliases after input names and positions', () => {
+  const items = columns('id AS key, value AS amount');
+  const scope: readonly ScopeColumn[] = [
+    { name: 'id', type: 'integer' },
+    { name: 'value', type: 'integer' },
+  ];
+
+  assert.deepEqual(groupingAliasExpression(expression('key'), items, scope),
+    expression('id'));
+  assert.deepEqual(groupingAliasExpression(expression('value'), items, scope),
+    expression('value'));
+  assert.deepEqual(
+    groupingAliasExpression(expression('unselected'), items, scope),
+    expression('unselected'),
+  );
+  assert.deepEqual(groupingAliasExpression(expression('1'), items, scope),
+    expression('id'));
+  assert.deepEqual(
+    groupingAliasExpression(expression('key + amount'), items, scope),
+    expression('id + value'),
+  );
+  const list: Expr = {
+    type: 'list',
+    expressions: [
+      { type: 'ref', name: 'key' },
+      { type: 'ref', name: 'amount' },
+    ],
+  };
+  assert.deepEqual(resolveAliasReferences(list, items), {
+    type: 'list', expressions: [expression('id'), expression('value')],
+  });
+});
+
+test('walks fields and canonicalizes date fallback references', () => {
+  const field: Expr = {
+    type: 'field',
+    value: { type: 'ref', name: 'payload' },
+    name: 'amount',
+  };
+  assert.deepEqual(expressionChildren(field), [field.value]);
+  const statement = parseSql('SELECT payload');
+  assert.equal(statement.type, 'select');
+  if (statement.type === 'select') {
+    assert.deepEqual(selectExpressions(statement), [expression('payload')]);
+  }
+
+  const fallback: Expr = {
+    type: 'ref', name: 'missing', dateFallback: '2024-01-01',
+  };
+  assert.equal(
+    expressionKey(fallback, []),
+    '{"date":"2024-01-01"}',
+  );
+  assert.equal(
+    expressionKey(fallback, [{ name: 'missing', type: 'date' }]),
+    '{"column":0,"path":[]}',
+  );
 });
 
 test('validates grouping and infers safe row-number bounds', () => {
