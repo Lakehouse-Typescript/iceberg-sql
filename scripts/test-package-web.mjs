@@ -153,10 +153,23 @@ async function checkWorker(consumer, script, {
   console.log(`Verified packaged SQL in workerd ${workerd.version}.`);
 }
 
-export async function testWebPackage(consumer) {
+export async function testWebPackage(consumer, {
+  browsers = ['chromium', 'firefox', 'webkit'],
+} = {}) {
+  const availableBrowsers = new Map([
+    ['chromium', chromium],
+    ['firefox', firefox],
+    ['webkit', webkit],
+  ]);
+  assert.ok(browsers.length, 'Select at least one browser');
+  const types = browsers.map((name) => {
+    const type = availableBrowsers.get(name);
+    assert.ok(type, 'Unsupported browser: ' + name);
+    return type;
+  });
   const script = await buildConsumer(consumer);
   await runRuntimeChecks([
-    { name: 'Browsers', run: () => checkBrowsers(script) },
+    { name: 'Browsers', run: () => checkBrowsers(script, { types }) },
     { name: 'Workerd', run: () => checkWorker(consumer, script) },
   ]);
 }

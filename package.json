@@ -1,6 +1,6 @@
 {
   "name": "iceberg-sql",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Embedded SQL engine for Iceberg tables and in-memory data",
   "keywords": [
     "apache-iceberg",
@@ -82,5 +82,8 @@
     "playwright-core": "1.65.1",
     "typescript": "5.9.3",
     "workerd": "1.20260730.1"
+  },
+  "dependencies": {
+    "@noble/hashes": "^2.4.0"
   }
 }

@@ -13,12 +13,19 @@ if (!npm) {
 }
 
 const root = fileURLToPath(new URL('../', import.meta.url));
-const { positionals: [candidate, ...extra], values: { web } } = parseArgs({
-  options: { web: { type: 'boolean' } },
+const {
+  positionals: [candidate, ...extra],
+  values: { web, browsers },
+} = parseArgs({
+  options: {
+    web: { type: 'boolean' },
+    browsers: { type: 'string' },
+  },
   allowPositionals: true,
 });
 assert(!extra.length && (candidate === undefined || candidate.endsWith('.tgz')),
   'Usage: npm run test:package or test:runtime -- [iceberg-sql.tgz]');
+assert(!browsers || web, 'Browser selection requires the --web option');
 const consumer = await mkdtemp(join(tmpdir(), 'iceberg-sql-package-'));
 
 async function checkDocumentation(directory, paths) {
@@ -114,7 +121,9 @@ try {
   ], options);
   if (web) {
     const { testWebPackage } = await import('./test-package-web.mjs');
-    await testWebPackage(consumer);
+    await testWebPackage(consumer, {
+      browsers: browsers?.split(',').map((name) => name.trim()),
+    });
   }
 } finally {
   await rm(consumer, { recursive: true, force: true });

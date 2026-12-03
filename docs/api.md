@@ -404,6 +404,10 @@ AS SELECT day, SUM(amount) AS gross FROM lake.reporting.orders GROUP BY day;
 INSERT OVERWRITE TABLE lake.reporting.daily_sales PARTITIONS
 SELECT day, SUM(amount) AS gross
 FROM lake.reporting.orders WHERE day = $1 GROUP BY day;
+
+INSERT OVERWRITE TABLE lake.reporting.daily_sales
+PARTITION (day = $1)
+SELECT SUM(amount) AS gross FROM lake.reporting.orders WHERE day = $1;
 ```
 
 `TABLE_CHANGES` reads changes after the start snapshot through and including
@@ -415,8 +419,10 @@ Use either function in a join or common table expression.
 `CREATE TABLE AS SELECT` creates the table and writes its rows together when
 the catalog supports staged creation. Add a column definition or a cast to
 set a result type. `INSERT OVERWRITE … PARTITIONS` replaces the partitions
-found in the query result and writes them in one snapshot. An empty result
-keeps the current snapshot.
+found in the query result and writes them in one snapshot. Static `PARTITION`
+assignments fill their columns in each output row and constrain replacement to
+those values, including when the query returns no rows. Partition columns
+listed without a value come from the query.
 
 ### Evolve and maintain a table
 
