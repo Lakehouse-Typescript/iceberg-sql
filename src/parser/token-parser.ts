@@ -86,16 +86,24 @@ export abstract class TokenParser {
 
   #depth = 0;
   #currentDate: string | undefined;
+  #currentTimestamp: string | undefined;
 
-  constructor(sql: string, maxSqlTokens?: number) {
+  constructor(
+    sql: string,
+    maxSqlTokens?: number,
+    doubleQuotedIdentifiers = false,
+  ) {
     this.sql = sql;
-    this.#tokens = tokenize(sql, maxSqlTokens);
+    this.#tokens = tokenize(sql, maxSqlTokens, doubleQuotedIdentifiers);
   }
 
   protected currentDate(): string {
-    return this.#currentDate ??= new Date()
-      .toISOString()
+    return this.#currentDate ??= this.currentTimestamp()
       .slice(0, isoDateLength);
+  }
+
+  protected currentTimestamp(): string {
+    return this.#currentTimestamp ??= new Date().toISOString();
   }
 
   protected peek(ahead = 0): Token {

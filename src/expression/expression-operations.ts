@@ -20,8 +20,11 @@ import {
   promoteValue,
   truth,
 } from '../values/values.ts';
-import { timestampDay, timestampParts } from '../values/timestamp.ts';
+import {
+  timestamp, timestampDay, timestampParts,
+} from '../values/timestamp.ts';
 import { scalarCall } from './scalar.ts';
+import { expressionOutputName } from './expression-types.ts';
 import {
   interval,
   intervalField,
@@ -343,6 +346,9 @@ function bindScalarCall<Input>(
       argument.type === 'string' ? argument.value : undefined,
     ),
     name === 'try_divide' ? decimalTypeOf(expression) : undefined,
+    name === 'struct'
+      ? expression.args.map(expressionOutputName)
+      : undefined,
   );
   if (bound) {
     const args = expression.args.map(compile);
@@ -395,6 +401,10 @@ export function bindCall<Input>(
 ): Evaluate<Input> {
   const { decimalTypeOf } = options;
   const name = expression.function.name;
+  if (expression.timestampFallback !== undefined) {
+    const value = timestamp(expression.timestampFallback, true);
+    return () => value;
+  }
   if (expression.over) {
     throw invalidArgument(
       'Window functions are available in SELECT and ORDER BY',

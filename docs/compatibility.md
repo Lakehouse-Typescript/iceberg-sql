@@ -189,8 +189,9 @@ and Iceberg table behavior.
   arrays and maps.
 
   Date functions include `DATE_ADD`, `DATEDIFF`, `DATE_TRUNC`, and
-  `CURRENT_DATE`. `CURRENT_DATE` uses UTC and returns the same date for every
-  row in one statement. For queries that depend on timestamps, use
+  `CURRENT_DATE`. `CURRENT_DATE` and `CURRENT_TIMESTAMP` each support bare and
+  function-call forms, use UTC, and return one stable value per statement. For
+  queries that depend on timestamps, use
   `TIMESTAMP_NTZ` or `TIMESTAMP_LTZ`. The plain `TIMESTAMP` type stores
   wall-clock values. Casting an ISO date string to a timestamp sets the time
   to midnight. Timestamp literals with `Z` or an explicit UTC offset are

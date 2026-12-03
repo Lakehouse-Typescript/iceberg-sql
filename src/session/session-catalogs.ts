@@ -3,33 +3,28 @@ import type {
   CreateNamespaceStatement,
   CreateTableStatement,
   CreateViewStatement,
+  DropTableStatement,
   QName,
   ShowStatement,
   Statement,
 } from '../parser/ast.ts';
 import type { Relation } from '../query-plan/plan.ts';
 import type { Column, TableProvider } from '../table-source/source.ts';
-import { isQuery } from '../query/subquery/subquery.ts';
 import { isMetadataTable } from '../iceberg/scan/metadata-table-source.ts';
 import {
   catalogError,
   tableDefinition,
-} from '../iceberg/catalog/catalog.ts';
-import type {
-  SqlCatalog,
-  SqlTableIdentifier,
 } from '../iceberg/catalog/catalog.ts';
 import { icebergWriteRows } from '../iceberg/write/writable-table-source.ts';
 import {
   nameParts,
   registeredTableKey,
   resolvedTable,
+  tableName,
   tableKey,
-  tableReferences,
 } from './table-references.ts';
 import { identifierKey } from '../parser/identifiers.ts';
 import { profiled } from '../runtime/profile.ts';
-import { requireValue } from '../shared/require-value.ts';
 import { SessionPlanner } from './session-plan.ts';
 import type { ExecuteOptions, DdlResult } from './session.ts';
 import { resolveLimits } from '../runtime/limits.ts';
@@ -39,81 +34,28 @@ import {
   loadCatalogProvider,
 } from './session-catalog-views.ts';
 import type { TableLoads, ViewStack } from './session-catalog-views.ts';
+import {
+  isWriteTarget,
+  rebaseName,
+  resolveRegisteredBranchFallbacks,
+  setBranchQualifier,
+  setBranchQualifiers,
+  setWriteBranch,
+  statementTables,
+} from './session-catalog-branches.ts';
+import {
+  catalogFor,
+  tableIdentifier,
+} from './session-catalog-bindings.ts';
+import type {
+  CatalogBindings,
+} from './session-catalog-bindings.ts';
+export type {
+  CatalogBinding,
+  CatalogBindings,
+} from './session-catalog-bindings.ts';
 
-export interface CatalogBinding {
-  readonly catalog: SqlCatalog;
-  readonly namespace: readonly string[];
-  readonly name: string;
-}
-
-export type CatalogBindings = ReadonlyMap<string, CatalogBinding>;
 export type TableRegistry = ReadonlyMap<string, TableProvider>;
-
-function statementTables(statement: Statement): Map<string, QName> {
-  if (statement.type === 'explain-analyze') {
-    return tableReferences(statement.query);
-  }
-  if (statement.type === 'insert') {
-    return tableReferences(statement.source);
-  }
-  if (statement.type === 'merge') {
-    return tableReferences({
-      type: 'select',
-      columns: [],
-      from: [statement.source],
-    });
-  }
-  if (statement.type === 'delete' && statement.where) {
-    return tableReferences({
-      type: 'select',
-      columns: [],
-      where: statement.where,
-    });
-  }
-  return isQuery(statement) ? tableReferences(statement) : new Map();
-}
-
-function catalogFor(
-  catalogs: CatalogBindings,
-  parts: string[],
-): CatalogBinding {
-  const [candidate] = parts;
-  const explicit =
-    candidate === undefined
-      ? undefined
-      : catalogs.get(identifierKey(candidate));
-  const binding = explicit || catalogs.values().next().value;
-  if (!binding) {
-    throw new SqlError(
-      'INVALID_OPERATION',
-      'Attach an Iceberg catalog before using catalog SQL',
-    );
-  }
-  if (explicit) {
-    parts.shift();
-  }
-  return {
-    catalog: binding.catalog,
-    namespace: parts.length ? parts : binding.namespace,
-    name: binding.name,
-  };
-}
-function tableIdentifier(
-  catalogs: CatalogBindings,
-  parts: string[],
-): {
-  catalog: SqlCatalog;
-  id: SqlTableIdentifier;
-  binding: CatalogBinding;
-} {
-  const name = requireValue(parts.pop(), 'Expected a table identifier');
-  const binding = catalogFor(catalogs, parts);
-  return {
-    catalog: binding.catalog,
-    id: { namespace: binding.namespace, name },
-    binding,
-  };
-}
 export async function resolveTables(
   tables: TableRegistry,
   catalogs: CatalogBindings,
@@ -133,6 +75,32 @@ export async function resolveTables(
   );
 }
 
+function catalogTableLoader(
+  tables: TableRegistry,
+  catalogs: CatalogBindings,
+  signal: AbortSignal | undefined,
+  limits: ResolvedSqlLimits,
+  loading: TableLoads,
+  viewStack: ViewStack,
+  resolveInScope: typeof resolveTablesInScope,
+): (parts: string[]) => Promise<TableProvider> {
+  return (parts) => {
+    const { catalog, id, binding } = tableIdentifier(catalogs, [...parts]);
+    return loadCatalogProvider(
+      tables,
+      catalogs,
+      catalog,
+      binding,
+      id,
+      signal,
+      limits,
+      loading,
+      viewStack,
+      resolveInScope,
+    );
+  };
+}
+
 async function resolveTablesInScope(
   tables: TableRegistry,
   catalogs: CatalogBindings,
@@ -143,8 +111,10 @@ async function resolveTablesInScope(
   viewStack: ViewStack,
 ): Promise<TableRegistry> {
   signal?.throwIfAborted();
+  if (!catalogs.size) {
+    return resolveRegisteredBranchFallbacks(tables, statement);
+  }
   if (
-    !catalogs.size ||
     statement.type === 'show' ||
     statement.type === 'create-table' ||
     statement.type === 'create-view' ||
@@ -160,24 +130,19 @@ async function resolveTablesInScope(
     return tables;
   }
   const scope = new Map(tables);
-  const load = (parts: string[]): Promise<TableProvider> => {
-    const { catalog, id, binding } = tableIdentifier(catalogs, [...parts]);
-    return loadCatalogProvider(
-      tables,
-      catalogs,
-      catalog,
-      binding,
-      id,
-      signal,
-      limits,
-      loading,
-      viewStack,
-      resolveTablesInScope,
-    );
-  };
+  const load = catalogTableLoader(
+    tables,
+    catalogs,
+    signal,
+    limits,
+    loading,
+    viewStack,
+    resolveTablesInScope,
+  );
   await Promise.all(
     [...references].map(async ([key, name]) => {
       if (resolvedTable(tables, name)) {
+        delete name.branchFallback;
         return;
       }
       const metadata =
@@ -193,22 +158,95 @@ async function resolveTablesInScope(
       }
       const parts = nameParts(name);
       try {
-        scope.set(key, await load(parts));
+        const provider = await load(parts);
+        delete name.branchFallback;
+        scope.set(key, provider);
       } catch (error) {
+        if (await resolveBranchFallback(
+          tables, statement, key, name, signal, load, scope, error,
+        )) {
+          return;
+        }
         if (!metadata || !catalogError(error, 'missing', signal)) {
           throw error;
         }
-        const parent = await load(parts.slice(0, -1));
-        const provider = parent.metadataTable?.(metadata);
-        if (!provider) {
-          throw error;
-        }
-        scope.set(key, provider);
+        scope.set(
+          key,
+          await metadataTableFallback(metadata, parts, load, error),
+        );
       }
     }),
   );
   signal?.throwIfAborted();
   return scope;
+}
+
+async function resolveBranchFallback(
+  tables: TableRegistry,
+  statement: Statement,
+  key: string,
+  name: QName,
+  signal: AbortSignal | undefined,
+  load: (parts: string[]) => Promise<TableProvider>,
+  scope: Map<string, TableProvider>,
+  error: unknown,
+): Promise<boolean> {
+  const fallback = name.branchFallback;
+  if (!fallback || !catalogError(error, 'missing', signal)) {
+    return false;
+  }
+  if (fallback.hasSnapshot) {
+    throw new SqlError(
+      'SYNTAX_ERROR',
+      'Use either a branch suffix or an explicit snapshot clause',
+    );
+  }
+  let provider: TableProvider;
+  try {
+    provider = resolvedTable(tables, fallback.target) ??
+      await load(nameParts(fallback.target));
+  } catch (fallbackError) {
+    if (catalogError(fallbackError, 'missing', signal)) {
+      throw error;
+    }
+    throw fallbackError;
+  }
+  if (isWriteTarget(statement, name)) {
+    const branchProvider = provider.atSnapshot?.({ ref: fallback.branch });
+    setBranchQualifiers(statement, key, fallback.target.name);
+    rebaseName(name, fallback.target);
+    setWriteBranch(statement, fallback.branch);
+    if (branchProvider) {
+      scope.set(key, branchProvider);
+    }
+    scope.set(tableKey(name), provider);
+    return true;
+  }
+  const branchProvider = provider.atSnapshot?.({ ref: fallback.branch });
+  if (!branchProvider) {
+    throw new SqlError(
+      'INVALID_OPERATION',
+      `Branch selection requires an Iceberg table: ${tableName(name)}`,
+    );
+  }
+  setBranchQualifier(name, fallback.target.name);
+  setBranchQualifiers(statement, key, fallback.target.name);
+  scope.set(key, branchProvider);
+  return true;
+}
+
+async function metadataTableFallback(
+  metadata: string,
+  parts: string[],
+  load: (parts: string[]) => Promise<TableProvider>,
+  error: unknown,
+): Promise<TableProvider> {
+  const parent = await load(parts.slice(0, -1));
+  const provider = parent.metadataTable?.(metadata);
+  if (!provider) {
+    throw error;
+  }
+  return provider;
 }
 
 export function showCatalog(
@@ -382,4 +420,57 @@ export async function createCatalogObject(
     }
     return { kind: 'ddl', command, status: 'skipped' };
   }
+}
+
+export async function dropCatalogTable(
+  catalogs: CatalogBindings,
+  statement: DropTableStatement,
+  options: ExecuteOptions,
+): Promise<DdlResult> {
+  const { catalog, id } = tableIdentifier(
+    catalogs,
+    nameParts(statement.target),
+  );
+  const drop = catalog.dropTable;
+  if (!drop) {
+    throw new SqlError(
+      'UNSUPPORTED_FEATURE',
+      'The catalog does not support DROP TABLE',
+    );
+  }
+  try {
+    options.signal?.throwIfAborted();
+    const dropped = await drop.call(catalog, id, {
+      purge: statement.purge,
+      signal: options.signal,
+    });
+    options.signal?.throwIfAborted();
+    if (dropped === false) {
+      if (statement.ifExists) {
+        return {
+          kind: 'ddl',
+          command: 'drop-table',
+          status: 'skipped',
+        };
+      }
+      throw new SqlError(
+        'CATALOG_NOT_FOUND',
+        `No such table ${[...id.namespace, id.name].join('.')}`,
+      );
+    }
+  } catch (error) {
+    if (statement.ifExists && catalogError(error, 'missing', options.signal)) {
+      return {
+        kind: 'ddl',
+        command: 'drop-table',
+        status: 'skipped',
+      };
+    }
+    throw error;
+  }
+  return {
+    kind: 'ddl',
+    command: 'drop-table',
+    status: 'applied',
+  };
 }

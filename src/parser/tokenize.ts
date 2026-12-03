@@ -71,8 +71,12 @@ function readQuoted(
   offset: number,
   quote: string,
   prefix: 'escape' | 'raw' | undefined,
+  doubleQuotedIdentifiers: boolean,
 ): Token {
-  const kind = quote === '`' ? 'identifier' : 'string';
+  const kind = quote === '`' ||
+      (quote === '"' && doubleQuotedIdentifiers)
+    ? 'identifier'
+    : 'string';
   let text = '';
   let cursor = offset + (prefix ? 2 : 1);
   while (cursor < sql.length) {
@@ -228,7 +232,11 @@ function readSimple(
   };
 }
 
-export function tokenize(sql: string, maxSqlTokens?: number): Token[] {
+export function tokenize(
+  sql: string,
+  maxSqlTokens?: number,
+  doubleQuotedIdentifiers = false,
+): Token[] {
   const tokens: Token[] = [];
   let cursor = 0;
   while (cursor < sql.length) {
@@ -270,7 +278,9 @@ export function tokenize(sql: string, maxSqlTokens?: number): Token[] {
     }
     if (char === "'" || char === '"' || char === '`' || prefix) {
       const quote = prefix ? sql.charAt(offset + 1) : char;
-      const scanned = readQuoted(sql, offset, quote, prefix);
+      const scanned = readQuoted(
+        sql, offset, quote, prefix, doubleQuotedIdentifiers,
+      );
       tokens.push(scanned);
       cursor = scanned.end;
       continue;

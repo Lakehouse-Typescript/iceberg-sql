@@ -196,11 +196,12 @@ export function partitionField(
       `Unsupported partition transform: ${op}`,
     );
   }
+  const suffix = transform === 'truncate' ? 'trunc' : transform;
   return {
     'source-id': field.id,
     name: name ?? (transform === 'identity'
       ? field.name
-      : `${field.name}_${transform}`),
+      : `${field.name}_${suffix}`),
     transform:
       argument === undefined ? transform : `${transform}[${argument}]`,
   };

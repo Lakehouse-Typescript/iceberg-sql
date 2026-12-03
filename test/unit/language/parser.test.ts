@@ -459,18 +459,22 @@ test('covers nested grouping, query tails, and table source syntax branches', ()
   const branch = parseSql('SELECT * FROM s.branch_draft');
   assert.equal(branch.type, 'select');
   if (branch.type === 'select') {
-    assert.deepEqual(branch.from?.[0]?.snapshot, {
-      kind: 'version',
-      value: { type: 'string', value: 'draft' },
+    assert.deepEqual(branch.from?.[0]?.name.branchFallback, {
+      target: { name: 's' },
+      branch: 'draft',
     });
+    assert.equal(branch.from?.[0]?.snapshot, undefined);
   }
-  assert.throws(
-    () => parseSql('SELECT * FROM s.branch_draft FOR VERSION AS OF 1'),
-    {
-      sqlCode: 'SYNTAX_ERROR',
-      message: /either a branch suffix or an explicit snapshot/,
-    },
+  const branchWithSnapshot = parseSql(
+    'SELECT * FROM s.branch_draft FOR VERSION AS OF 1',
   );
+  assert.equal(branchWithSnapshot.type, 'select');
+  if (branchWithSnapshot.type === 'select') {
+    assert.equal(
+      branchWithSnapshot.from?.[0]?.name.branchFallback?.hasSnapshot,
+      true,
+    );
+  }
 
   for (const sql of [
     'SELECT * FROM t VERSION AS OF 1',
@@ -622,9 +626,13 @@ test('parses catalog DDL, partition transforms, and mutation variants', () => {
     "ALTER TABLE t SET TBLPROPERTIES ('owner' = 'lake')",
     'ALTER TABLE t DROP CONSTRAINT pk',
     'ALTER TABLE t DROP PARTITION FIELD p',
+    'ALTER TABLE t DROP PARTITION FIELD days(ts)',
     'ALTER TABLE t REPLACE PARTITION FIELD p WITH truncate(2, value)',
+    'ALTER TABLE t REPLACE PARTITION FIELD months(ts) WITH days(ts)',
     'ALTER TABLE t VALIDATE CONSTRAINT pk',
     'ALTER TABLE t CREATE BRANCH IF NOT EXISTS draft AS OF VERSION 1',
+    'ALTER TABLE t DROP TAG IF EXISTS release',
+    'ALTER TABLE t DROP BRANCH IF EXISTS draft',
     'SHOW SCHEMAS FROM lake',
     'CREATE DATABASE IF NOT EXISTS lake.archive',
     'CREATE OR REPLACE TABLE t AS SELECT 1 AS id',
@@ -644,6 +652,7 @@ test('parses catalog DDL, partition transforms, and mutation variants', () => {
   ].map((sql) => parseSql(sql));
 
   assert.deepEqual(statements.map(({ type }) => type), [
+    'alter-table', 'alter-table', 'alter-table', 'alter-table',
     'alter-table', 'alter-table', 'alter-table', 'alter-table',
     'alter-table', 'alter-table', 'alter-table', 'alter-table',
     'alter-table', 'show', 'create-namespace', 'create-table',
@@ -674,6 +683,60 @@ test('parses catalog DDL, partition transforms, and mutation variants', () => {
     'SELECT * FROM t FOR SYSTEM_THING AS OF 1',
   ]) {
     assert.throws(() => parseSql(sql), { sqlCode: 'SYNTAX_ERROR' }, sql);
+  }
+});
+
+test('parses Spark partition selectors and idempotent reference drops', () => {
+  const dropPartition = parseSql(
+    'ALTER TABLE t DROP PARTITION FIELD days(ts)',
+  );
+  assert.equal(dropPartition.type, 'alter-table');
+  if (dropPartition.type === 'alter-table') {
+    assert.deepEqual(dropPartition.action, {
+      type: 'drop-partition',
+      name: {
+        transform: 'days',
+        source: 'ts',
+        argument: undefined,
+        name: undefined,
+      },
+    });
+  }
+
+  const replacePartition = parseSql(
+    'ALTER TABLE t REPLACE PARTITION FIELD months(ts) WITH days(ts)',
+  );
+  assert.equal(replacePartition.type, 'alter-table');
+  if (replacePartition.type === 'alter-table') {
+    assert.deepEqual(replacePartition.action, {
+      type: 'replace-partition',
+      name: {
+        transform: 'months',
+        source: 'ts',
+        argument: undefined,
+        name: undefined,
+      },
+      field: {
+        transform: 'days',
+        source: 'ts',
+        argument: undefined,
+        name: undefined,
+      },
+    });
+  }
+
+  for (const [sql, ref] of [
+    ['ALTER TABLE t DROP TAG IF EXISTS release', 'tag'],
+    ['ALTER TABLE t DROP BRANCH IF EXISTS draft', 'branch'],
+  ] as const) {
+    const statement = parseSql(sql);
+    assert.equal(statement.type, 'alter-table');
+    if (statement.type === 'alter-table') {
+      assert.deepEqual(statement.action, {
+        type: 'drop-ref', ref, name: ref === 'tag' ? 'release' : 'draft',
+        ifExists: true,
+      });
+    }
   }
 });
 

@@ -454,6 +454,7 @@ export function scalarCall(
   floatArguments?: readonly boolean[],
   literalArguments?: readonly (string | undefined)[],
   decimalResultType?: DecimalType,
+  argumentNames?: readonly string[],
 ): ScalarCall | undefined {
   const json = jsonScalarCall(name, args, literalArguments);
   if (json) {
@@ -492,7 +493,12 @@ export function scalarCall(
       return dateTruncCall(args, first, second);
     default:
       return sparkScalar(
-        name, args, maxStringLength, floatArguments, decimalResultType,
+        name,
+        args,
+        maxStringLength,
+        floatArguments,
+        decimalResultType,
+        argumentNames,
       );
   }
 }

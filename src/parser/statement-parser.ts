@@ -1,22 +1,23 @@
 import type {
-  CreateNamespaceStatement, CreateTableStatement, CreateViewStatement, Expr,
+  CreateNamespaceStatement, CreateTableStatement, CreateViewStatement,
+  DropTableStatement, Expr,
   InsertStatement, Name, QName, ShowStatement, Statement, AliasedTable,
-  AlterTableStatement, Assignment, CallStatement, MergeAction,
-  MutationStatement,
+  Assignment, CallStatement, MergeAction, MutationStatement,
 } from './ast.ts';
-import { StatementCreateParser } from './statement-create-parser.ts';
+import { StatementAlterParser } from './statement-alter-parser.ts';
 import { qualified } from './token-parser.ts';
 import { writeTarget } from './statement-write-target.ts';
-import { maximumSigned32 } from '../values/constants.ts';
 
-export class StatementParser extends StatementCreateParser {
+export class StatementParser extends StatementAlterParser {
   parse(): Statement {
     this.skipSemicolons();
     let statement: Statement;
     if (this.take('create')) {
       statement = this.#create();
+    } else if (this.take('drop')) {
+      statement = this.#drop();
     } else if (this.take('alter')) {
-      statement = this.#alter();
+      statement = this.alterTable();
     } else if (this.take('call')) {
       statement = this.#procedure();
     } else if (this.take('explain')) {
@@ -48,125 +49,6 @@ export class StatementParser extends StatementCreateParser {
       this.error('Expected the end of the table identifier');
     }
     return name;
-  }
-
-  #alter(): AlterTableStatement {
-    this.expect('table');
-    const target = this.qname();
-    let action: AlterTableStatement['action'];
-    if (this.take('add')) {
-      if (this.take('column')) {
-        action = { type: 'add-column', column: this.columnDefinition() };
-      } else if (this.take('constraint')) {
-        action = {
-          type: 'add-constraint',
-          constraint: this.constraintDefinition(),
-        };
-      } else {
-        this.expect('partition');
-        this.expect('field');
-        action = { type: 'add-partition', field: this.#partition() };
-      }
-    } else if (this.take('alter')) {
-      this.expect('column');
-      const column = this.name().name;
-      if (this.take('set')) {
-        if (this.take('not')) {
-          this.expect('null');
-          action = { type: 'set-column-nullability', column, required: true };
-        } else if (this.take('data')) {
-          this.expect('type');
-          action = {
-            type: 'update-column-type', column, dataType: this.type(),
-          };
-        } else {
-          this.expect('default');
-          action = {
-            type: 'update-column-default',
-            column,
-            value: this.expression(),
-          };
-        }
-      } else if (this.take('type')) {
-        action = { type: 'update-column-type', column, dataType: this.type() };
-      } else {
-        this.expect('drop');
-        if (this.take('not')) {
-          this.expect('null');
-          action = {
-            type: 'set-column-nullability', column, required: false,
-          };
-        } else {
-          this.expect('default');
-          action = { type: 'update-column-default', column, value: null };
-        }
-      }
-    } else if (this.take('rename')) {
-      this.expect('column');
-      const column = this.name().name;
-      this.expect('to');
-      action = { type: 'rename-column', column, name: this.name().name };
-    } else if (this.take('set')) {
-      if (this.take('identifier')) {
-        this.expect('fields');
-        action = {
-          type: 'set-identifier-fields',
-          columns: this.list(() => this.name().name),
-        };
-      } else {
-        this.expect('tblproperties');
-        this.expect('(');
-        const entries = this.list<[string, string]>(() => {
-          const key = this.string();
-          this.expect('=');
-          return [key, this.string()];
-        });
-        this.expect(')');
-        if (new Set(entries.map(([key]) => key)).size !== entries.length) {
-          this.error('Duplicate table property');
-        }
-        const properties = Object.fromEntries(entries);
-        action = { type: 'set-properties', properties };
-      }
-    } else if (this.take('drop')) {
-      if (this.take('column')) {
-        action = { type: 'drop-column', column: this.name().name };
-      } else if (this.take('constraint')) {
-        action = { type: 'drop-constraint', name: this.name().name };
-      } else {
-        this.expect('partition');
-        this.expect('field');
-        action = { type: 'drop-partition', name: this.name().name };
-      }
-    } else if (this.take('replace')) {
-      this.expect('partition');
-      this.expect('field');
-      const name = this.name().name;
-      this.expect('with');
-      action = { type: 'replace-partition', name, field: this.#partition() };
-    } else if (this.take('validate')) {
-      this.expect('constraint');
-      action = { type: 'validate-constraint', name: this.name().name };
-    } else {
-      this.expect('create');
-      const branch = this.take('branch');
-      if (!branch && !this.take('tag')) {
-        this.error('Expected BRANCH or TAG');
-      }
-      const referenceKind = branch ? 'branch' : 'tag';
-      const ifNotExists = this.ifNotExists();
-      const name = this.name().name;
-      let version: Expr | undefined;
-      if (this.take('as')) {
-        this.expect('of');
-        this.expect('version');
-        version = this.expression();
-      }
-      action = {
-        type: 'create-ref', ref: referenceKind, name, ifNotExists, version,
-      };
-    }
-    return { type: 'alter-table', target, action };
   }
 
   #procedure(): CallStatement {
@@ -202,6 +84,18 @@ export class StatementParser extends StatementCreateParser {
     const namespace =
       this.take('in') || this.take('from') ? this.qname() : undefined;
     return { type: 'show', objects, namespace };
+  }
+
+  #drop(): DropTableStatement {
+    this.expect('table');
+    let ifExists = false;
+    if (this.take('if')) {
+      this.expect('exists');
+      ifExists = true;
+    }
+    const target = this.qname();
+    const purge = this.take('purge');
+    return { type: 'drop-table', target, ifExists, purge };
   }
 
   #create():
@@ -271,7 +165,7 @@ export class StatementParser extends StatementCreateParser {
       if (!statement.partitions && this.take('partitioned')) {
         this.expect('by');
         this.expect('(');
-        statement.partitions = this.list(() => this.#partition());
+        statement.partitions = this.list(() => this.partition());
         this.expect(')');
       } else if (statement.location === undefined && this.take('location')) {
         statement.location = this.string();
@@ -301,77 +195,6 @@ export class StatementParser extends StatementCreateParser {
     }
   }
 
-  protected columnDefinition(
-    struct = false,
-  ): CreateTableStatement['columns'][number] {
-    const { name } = this.name();
-    if (struct) {
-      this.expect(':');
-    }
-    const dataType = this.type();
-    let required = false;
-    let comment: string | undefined;
-    let defaultExpression: Expr | undefined;
-    for (;;) {
-      if (this.take('not')) {
-        this.expect('null');
-        required = true;
-      } else if (this.take('comment')) {
-        comment = this.string();
-      } else if (this.take('default')) {
-        if (defaultExpression !== undefined) {
-          this.error('A column can have only one DEFAULT expression');
-        }
-        defaultExpression = this.expression();
-      } else {
-        break;
-      }
-    }
-    return {
-      name,
-      dataType,
-      required,
-      comment,
-      ...(defaultExpression === undefined ? {} : { defaultExpression }),
-    };
-  }
-
-  #partition(): NonNullable<CreateTableStatement['partitions']>[number] {
-    const { name } = this.name();
-    if (!this.take('(')) {
-      return {
-        transform: 'identity',
-        source: name,
-        name: this.take('as') ? this.name().name : undefined,
-      };
-    }
-    let argument: number | undefined;
-    if (name === 'bucket' || name === 'truncate') {
-      const token = this.peek();
-      if (token.kind !== 'number' || !/^\d+$/.test(token.text)) {
-        this.error('Expected a positive partition transform width');
-      }
-      argument = Number(token.text);
-      if (
-        !Number.isSafeInteger(argument) ||
-        argument < 1 ||
-        argument > maximumSigned32
-      ) {
-        this.error('Invalid partition transform width');
-      }
-      this.position++;
-      this.expect(',');
-    }
-    const source = this.name().name;
-    this.expect(')');
-    return {
-      transform: name,
-      source,
-      argument,
-      name: this.take('as') ? this.name().name : undefined,
-    };
-  }
-
   #insert(): InsertStatement {
     const overwrite = this.take('overwrite') ? 'partitions' : undefined;
     if (overwrite) {
@@ -379,7 +202,7 @@ export class StatementParser extends StatementCreateParser {
     } else {
       this.expect('into');
     }
-    const { target, branch } = writeTarget(this.qname());
+    const { target } = writeTarget(this.qname());
     let columns = this.columnNames();
     let staticPartitions: { column: Name; value: Expr }[] | undefined;
     let partitionColumns: Name[] | undefined;
@@ -405,7 +228,6 @@ export class StatementParser extends StatementCreateParser {
     return {
       type: 'insert',
       target,
-      ...(branch !== undefined && { branch }),
       columns,
       source: this.query(),
       overwrite,
@@ -415,12 +237,12 @@ export class StatementParser extends StatementCreateParser {
   }
 
   #target(): AliasedTable {
-    const { target: table, branch } = writeTarget(this.qname());
+    const { target: table } = writeTarget(this.qname());
     const alias =
       this.take('as') || (!this.has('set') && this.canName())
         ? this.name().name
         : undefined;
-    return { ...table, ...(branch !== undefined && { branch }), alias };
+    return { ...table, alias };
   }
 
   #assignments(): Assignment[] {

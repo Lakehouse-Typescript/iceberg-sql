@@ -66,6 +66,7 @@ const integer = new Set<SqlType>([
 function collectionCall(
   name: string,
   args: readonly SqlType[],
+  argumentNames?: readonly string[],
 ): ScalarCall | undefined {
   if (name === 'array') {
     return {
@@ -79,7 +80,10 @@ function collectionCall(
       evaluate: (values) => ({
         kind: 'struct',
         fields: Object.fromEntries(
-          values.map((value, index) => [`col${index + 1}`, value]),
+          values.map((value, index) => [
+            argumentNames?.[index] ?? `col${index + 1}`,
+            value,
+          ]),
         ),
       }),
     };
@@ -273,7 +277,7 @@ function signCall(name: string, args: readonly SqlType[]): ScalarCall {
       return decimal(BigInt(signedBigInt(input.coefficient)));
     }
     if (typeof input === 'bigint') {
-      return signedBigInt(input);
+      return BigInt(signedBigInt(input));
     }
     if (typeof input === 'number') {
       return Number.isNaN(input) ? input : Math.sign(input);
@@ -325,9 +329,7 @@ function sequenceElementType(
 }
 
 function signedBigInt(value: bigint): number {
-  if (value < 0n) {return -1;}
-  if (value > 0n) {return 1;}
-  return 0;
+  return Math.sign(Number(value));
 }
 
 function sequenceStepDirection(step: Exclude<SqlValue, null>): number {
@@ -470,12 +472,13 @@ export function sparkScalar(
   maxStringLength?: number,
   floatArguments?: readonly boolean[],
   decimalResultType?: DecimalType,
+  argumentNames?: readonly string[],
 ): ScalarCall | undefined {
   const hash = sparkHashCall(name, args);
   if (hash) {
     return hash;
   }
-  const collection = collectionCall(name, args);
+  const collection = collectionCall(name, args, argumentNames);
   if (collection) {
     return collection;
   }

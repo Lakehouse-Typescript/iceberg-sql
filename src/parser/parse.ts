@@ -5,9 +5,13 @@ import type { SqlLimits } from '../runtime/limits.ts';
 
 export function parseSql(
   sql: string,
-  { maxSqlLength, maxSqlTokens }: Pick<
-    SqlLimits, 'maxSqlLength' | 'maxSqlTokens'
-  > = {},
+  {
+    maxSqlLength,
+    maxSqlTokens,
+    dialect,
+  }: Pick<SqlLimits, 'maxSqlLength' | 'maxSqlTokens'> & {
+    dialect?: 'trino' | undefined;
+  } = {},
 ): Statement {
   if (maxSqlLength !== undefined && sql.length > maxSqlLength) {
     throw new SqlLimitError(
@@ -16,7 +20,9 @@ export function parseSql(
       'Parser',
     );
   }
-  return new StatementParser(sql, maxSqlTokens).parse();
+  return new StatementParser(
+    sql, maxSqlTokens, dialect === 'trino',
+  ).parse();
 }
 
 export function parseTableIdentifier(sql: string): QName {

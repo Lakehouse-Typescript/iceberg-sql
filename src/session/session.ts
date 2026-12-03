@@ -28,6 +28,7 @@ import {
   resolveTables,
   showCatalog,
   createCatalogObject,
+  dropCatalogTable,
 } from './session-catalogs.ts';
 import { mutateRows, insertRows } from './session-writes.ts';
 import { SessionPlanner } from './session-plan.ts';
@@ -78,6 +79,7 @@ type DdlCommand =
   | 'create-view'
   | 'create-table-as'
   | 'create-or-replace-table-as'
+  | 'drop-table'
   | 'alter-table';
 
 async function* releaseExecutionSignalOnCompletion(
@@ -344,6 +346,13 @@ export class SqlSession {
           statement,
           { ...options, signal },
           this.#limits,
+        );
+      }
+      if (statement.type === 'drop-table') {
+        return await dropCatalogTable(
+          this.#catalogs,
+          statement,
+          { ...options, signal },
         );
       }
       const parameters = options.parameters ?? [];

@@ -2,6 +2,11 @@ import { invalidArgument } from '../shared/errors.ts';
 
 export type VariantPathSegment = string | number;
 
+export const jsonPathArrayWildcard = { kind: 'array-wildcard' } as const;
+export type JsonObjectPathSegment =
+  | VariantPathSegment
+  | typeof jsonPathArrayWildcard;
+
 interface PathCursor {
   index: number;
 }
@@ -44,7 +49,15 @@ function quotedSegment(
 function arraySegment(
   path: string,
   cursor: PathCursor,
-): number {
+  allowWildcard: boolean,
+): number | typeof jsonPathArrayWildcard {
+  if (
+    allowWildcard && path[cursor.index] === '*' &&
+    path[cursor.index + 1] === ']'
+  ) {
+    cursor.index += 2;
+    return jsonPathArrayWildcard;
+  }
   const start = cursor.index;
   while (cursor.index < path.length && /\d/.test(path[cursor.index]!)) {
     cursor.index++;
@@ -61,11 +74,14 @@ function arraySegment(
   return value;
 }
 
-export function parseJsonPath(path: string): readonly VariantPathSegment[] {
+function parsePath(
+  path: string,
+  allowWildcard: boolean,
+): readonly JsonObjectPathSegment[] {
   if (!path.startsWith('$')) {
     throw invalidArgument('JSON path must start with $');
   }
-  const segments: VariantPathSegment[] = [];
+  const segments: JsonObjectPathSegment[] = [];
   const cursor = { index: 1 };
   while (cursor.index < path.length) {
     const current = path[cursor.index];
@@ -95,7 +111,17 @@ export function parseJsonPath(path: string): readonly VariantPathSegment[] {
       segments.push(quotedSegment(path, cursor));
       continue;
     }
-    segments.push(arraySegment(path, cursor));
+    segments.push(arraySegment(path, cursor, allowWildcard));
   }
   return segments;
+}
+
+export function parseJsonPath(path: string): readonly VariantPathSegment[] {
+  return parsePath(path, false) as readonly VariantPathSegment[];
+}
+
+export function parseJsonObjectPath(
+  path: string,
+): readonly JsonObjectPathSegment[] {
+  return parsePath(path, true);
 }

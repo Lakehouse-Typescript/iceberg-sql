@@ -76,6 +76,10 @@ export interface SqlOperationOptions {
   readonly signal?: AbortSignal | undefined;
 }
 
+export interface SqlDropTableOptions extends SqlOperationOptions {
+  readonly purge?: boolean | undefined;
+}
+
 export interface SqlWriteOptions extends SqlOperationOptions {
   readonly branch?: string | undefined;
 }
@@ -97,6 +101,10 @@ export interface SqlCatalog {
     id: SqlTableIdentifier,
     options?: SqlOperationOptions,
   ): Promise<CatalogTable>;
+  dropTable?(
+    id: SqlTableIdentifier,
+    options?: SqlDropTableOptions,
+  ): boolean | Promise<boolean>;
   loadView?(
     id: SqlTableIdentifier,
     options?: SqlOperationOptions,
@@ -148,8 +156,12 @@ export type CreateNamespace = (
 export interface IcebergLocalCatalog
   extends Omit<
     SqlCatalog,
-    'createTable' | 'createTableAs' | 'createNamespace'
+    'createTable' | 'createTableAs' | 'createNamespace' | 'dropTable'
   > {
+  dropTable?(
+    id: SqlTableIdentifier,
+    options?: boolean | SqlDropTableOptions,
+  ): boolean | Promise<boolean>;
   createNamespace?: CreateNamespace;
   createTable(
     id: SqlTableIdentifier,
@@ -195,6 +207,7 @@ function localDefinition({
 export function icebergLocalCatalog(
   catalog: IcebergLocalCatalog,
 ): SqlCatalog {
+  const dropTable = catalog.dropTable?.bind(catalog);
   const createNamespace = catalog.createNamespace?.bind(catalog);
   const createTransaction = catalog.createTransaction?.bind(catalog);
   const createOrReplaceTransaction =
@@ -207,6 +220,19 @@ export function icebergLocalCatalog(
     listTables: (namespace, options) =>
       catalog.listTables(namespace, options),
     loadTable: (id, options) => catalog.loadTable(id, options),
+    ...(dropTable && {
+      async dropTable(id, options) {
+        options?.signal?.throwIfAborted();
+        const dropped = await dropTable(
+          id,
+          options?.purge
+            ? { purge: true, signal: options.signal }
+            : false,
+        );
+        options?.signal?.throwIfAborted();
+        return dropped;
+      },
+    }),
     ...(loadView && {
       async loadView(id: SqlTableIdentifier, options?: SqlOperationOptions) {
         options?.signal?.throwIfAborted();

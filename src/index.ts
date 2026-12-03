@@ -63,6 +63,7 @@ export type {
   SqlCatalogViewMetadata,
   SqlViewDefinition,
   SqlOperationOptions,
+  SqlDropTableOptions,
   SqlReplacePartitionsOptions,
   SqlWriteOptions,
   SqlConstraintEdit,

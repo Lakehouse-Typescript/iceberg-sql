@@ -7,6 +7,7 @@ import {
   compileExpression,
   expressionChildren,
   expressionKey,
+  findColumnAccess,
   isAggregate,
   matchesQualifier,
 } from '../../expression/expression.ts';
@@ -297,6 +298,12 @@ export function validateGrouping(
     return;
   }
   if (expression.type === 'ref') {
+    if (
+      expression.dateFallback &&
+      !findColumnAccess(context.columns, expression)
+    ) {
+      return;
+    }
     throw invalidArgument(
       `Column ${expression.name} must appear in GROUP BY or be aggregated`,
     );

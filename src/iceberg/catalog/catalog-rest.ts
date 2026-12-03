@@ -1,188 +1,25 @@
-import type {
-  AppendDraft, CatalogTable, CreateNamespace, Listing, PublishedTable,
-  SqlCatalog, SqlOperationOptions, SqlReplacePartitionsOptions,
-  SqlWriteOptions, SqlTableDefinition, SqlTableIdentifier,
-} from './catalog.ts';
-import type { IcebergRow } from '../write/writable-table-source.ts';
-import type {
-  NativeMergeOptions,
-  NativePositionDelete,
-  NativeRow,
-  NativeUpdate,
-} from '../write/row-mutations.ts';
 import { isWholeHistoryMetadataTable } from '../scan/metadata-table-source.ts';
-import type { IcebergMetadataTable } from '../scan/metadata-table-source.ts';
-import type { IcebergPredicate } from '../../table-source/scan-predicate.ts';
 import type {
-  IcebergChange,
-  IcebergRangeScanOptions,
+  CatalogTable,
+  PublishedTable,
+  SqlCatalog,
+  SqlOperationOptions,
+  SqlTableIdentifier,
+} from './catalog.ts';
+import type {
   IcebergScanOptions,
-  IcebergSnapshotSelection,
   ScanTelemetry,
 } from '../../table-source/source.ts';
 import { currentSchema } from '../table-metadata.ts';
-import type { UpgradeableIcebergFormatVersion } from '../format-version.ts';
 import type { IcebergPartitionField } from '../table-metadata.ts';
 import { hasSelection, publishedSelection } from './catalog-rest-selection.ts';
-import type {
-  CompactOptions,
-  ExpireOptions,
-  RemoveOrphanFilesOptions,
-  RewriteOptions,
-  SchemaEdit,
-} from '../write/table-command.ts';
-import type { SqlConstraintEdit } from './catalog-v4.ts';
 import { requireValue } from '../../shared/require-value.ts';
 import {
   createOrReplaceTableAs,
   tableAs,
 } from './catalog-rest-create-table.ts';
-
-type MetadataOptions = IcebergSnapshotSelection & SqlOperationOptions;
-
-export interface IcebergRestCatalog
-  extends Omit<
-    SqlCatalog,
-    'listNamespaces' | 'listTables' | 'createNamespace'
-  > {
-  readonly supportsUnmatchedNullMergeKeys?: boolean | undefined;
-  listNamespaces(
-    parent: readonly string[],
-    pageSize?: number,
-    options?: SqlOperationOptions,
-  ): Listing<readonly string[]>;
-  listTables(
-    namespace: readonly string[],
-    options?: SqlOperationOptions,
-  ): Listing<SqlTableIdentifier>;
-  createNamespace?: CreateNamespace;
-  createTransaction?(
-    id: SqlTableIdentifier,
-    definition: SqlTableDefinition,
-    work: (transaction: AppendDraft) => Promise<void>,
-    options?: SqlOperationOptions,
-  ): Promise<PublishedTable>;
-  createOrReplaceTransaction?(
-    id: SqlTableIdentifier,
-    definition: SqlTableDefinition,
-    work: (transaction: AppendDraft) => Promise<void>,
-    options?: SqlOperationOptions,
-  ): Promise<PublishedTable>;
-  scanMetadata?(
-    id: SqlTableIdentifier,
-    name: IcebergMetadataTable,
-    options?: MetadataOptions,
-  ): AsyncIterable<object, unknown, unknown>;
-  scanAppends?(
-    id: SqlTableIdentifier,
-    options: IcebergRangeScanOptions,
-  ): AsyncIterable<Readonly<Record<string, unknown>>, unknown, unknown>;
-  scanChanges?(
-    id: SqlTableIdentifier,
-    options: IcebergRangeScanOptions,
-  ): AsyncIterable<IcebergChange, unknown, unknown>;
-  append?(
-    id: SqlTableIdentifier,
-    rows: AsyncIterable<IcebergRow, unknown, unknown>,
-    options?: SqlWriteOptions,
-  ): Promise<PublishedTable>;
-  replacePartitions?(
-    id: SqlTableIdentifier,
-    rows: AsyncIterable<IcebergRow, unknown, unknown>,
-    options?: SqlReplacePartitionsOptions,
-  ): Promise<PublishedTable>;
-  deleteWhere?(
-    id: SqlTableIdentifier,
-    where: IcebergPredicate,
-    options?: SqlWriteOptions,
-  ): Promise<PublishedTable>;
-  deletePositions?(
-    id: SqlTableIdentifier,
-    positions: Iterable<NativePositionDelete, unknown, unknown>,
-    options?: SqlWriteOptions,
-  ): Promise<PublishedTable>;
-  updateWhere?(
-    id: SqlTableIdentifier,
-    where: IcebergPredicate,
-    update: NativeUpdate,
-    options?: SqlWriteOptions & { columnFiles?: boolean },
-  ): Promise<PublishedTable>;
-  mergeInto?(
-    id: SqlTableIdentifier,
-    rows: AsyncIterable<NativeRow, unknown, unknown>,
-    options: NativeMergeOptions,
-  ): Promise<PublishedTable>;
-  updateSchema?(
-    id: SqlTableIdentifier,
-    edit: SchemaEdit,
-    options?: SqlOperationOptions,
-  ): Promise<PublishedTable>;
-  updateProperties?(
-    id: SqlTableIdentifier,
-    updates: Record<string, string>,
-    removals?: readonly string[],
-    options?: SqlOperationOptions,
-  ): Promise<PublishedTable>;
-  updateConstraints?(
-    id: SqlTableIdentifier,
-    edits: readonly SqlConstraintEdit[],
-    options?: SqlOperationOptions,
-  ): Promise<PublishedTable>;
-  validateConstraints?(
-    id: SqlTableIdentifier,
-    options?: SqlOperationOptions & { names?: readonly string[] },
-  ): Promise<PublishedTable>;
-  upgrade?(
-    id: SqlTableIdentifier,
-    formatVersion: UpgradeableIcebergFormatVersion,
-    options?: SqlOperationOptions,
-  ): Promise<PublishedTable>;
-  updatePartitionSpec?(
-    id: SqlTableIdentifier,
-    fields: readonly IcebergPartitionField[],
-    options?: SqlOperationOptions & { expectedSpecId?: number },
-  ): Promise<PublishedTable>;
-  createRef?(
-    id: SqlTableIdentifier,
-    name: string,
-    snapshot: bigint,
-    type: 'branch' | 'tag',
-    ifNotExists: boolean,
-    options?: SqlOperationOptions,
-  ): Promise<PublishedTable>;
-  fastForwardBranch?(
-    id: SqlTableIdentifier,
-    from: string,
-    to: string,
-    options?: SqlOperationOptions,
-  ): Promise<PublishedTable>;
-  rollback?(
-    id: SqlTableIdentifier,
-    snapshot: bigint,
-    options?: SqlOperationOptions,
-  ): Promise<PublishedTable>;
-  rollbackToTime?(
-    id: SqlTableIdentifier,
-    time: bigint,
-    options?: SqlOperationOptions,
-  ): Promise<PublishedTable>;
-  compact?(
-    id: SqlTableIdentifier,
-    options?: CompactOptions,
-  ): Promise<PublishedTable>;
-  rewriteManifests?(
-    id: SqlTableIdentifier,
-    options?: RewriteOptions,
-  ): Promise<PublishedTable>;
-  expireSnapshots?(
-    id: SqlTableIdentifier,
-    options?: ExpireOptions,
-  ): Promise<PublishedTable>;
-  removeOrphanFiles?(
-    id: SqlTableIdentifier,
-    options?: RemoveOrphanFilesOptions,
-  ): Promise<PublishedTable>;
-}
+import type { IcebergRestCatalog } from './catalog-rest-types.ts';
+export type { IcebergRestCatalog } from './catalog-rest-types.ts';
 
 type OptionsNamespaceRestCatalog = Omit<
   IcebergRestCatalog,
@@ -215,6 +52,7 @@ type WriteMethod =
   | 'upgrade'
   | 'updatePartitionSpec'
   | 'createRef'
+  | 'removeRef'
   | 'fastForwardBranch'
   | 'rollback'
   | 'rollbackToTime'
@@ -388,6 +226,7 @@ function wrapWrites(
   const upgrade = bind(() => catalog.upgrade);
   const partition = bind(() => catalog.updatePartitionSpec);
   const createRef = bind(() => catalog.createRef);
+  const removeRef = bind(() => catalog.removeRef);
   const fastForwardBranch = bind(() => catalog.fastForwardBranch);
   const rollback = bind(() => catalog.rollback);
   const rollbackToTime = bind(() => catalog.rollbackToTime);
@@ -411,6 +250,7 @@ function wrapWrites(
   });
   const referenceWrites = () => ({
     ...(createRef && { createRef }),
+    ...(removeRef && { removeRef }),
     ...(fastForwardBranch && { fastForwardBranch }),
     ...(rollback && { rollback }),
     ...(rollbackToTime && { rollbackToTime }),
@@ -477,6 +317,9 @@ export function icebergRestCatalog(
 ): SqlCatalog {
   const createTableAs = tableAs(catalog);
   const createOrReplaceAs = createOrReplaceTableAs(catalog);
+  const dropTable = catalog.dropTable?.bind(catalog);
+  const loadView = catalog.loadView?.bind(catalog);
+  const createView = catalog.createView?.bind(catalog);
   return {
     listNamespaces: (parent, options) =>
       usesPageSizeNamespaceListing(catalog)
@@ -484,6 +327,14 @@ export function icebergRestCatalog(
         : catalog.listNamespaces(parent, options),
     listTables: (name, options) =>
       catalog.listTables(name, options),
+    ...(dropTable && {
+      async dropTable(id, options) {
+        options?.signal?.throwIfAborted();
+        await dropTable(id, options?.purge ?? false, options);
+        options?.signal?.throwIfAborted();
+        return true;
+      },
+    }),
     ...(catalog.createNamespace && {
       createNamespace(name, options) {
         const create = requireValue(
@@ -504,6 +355,22 @@ export function icebergRestCatalog(
     }),
     ...(createTableAs && { createTableAs }),
     ...(createOrReplaceAs && { createOrReplaceTableAs: createOrReplaceAs }),
+    ...(loadView && {
+      async loadView(id, options) {
+        options?.signal?.throwIfAborted();
+        const view = await loadView(id, options);
+        options?.signal?.throwIfAborted();
+        return view;
+      },
+    }),
+    ...(createView && {
+      async createView(id, definition, options) {
+        options?.signal?.throwIfAborted();
+        const view = await createView(id, definition, options);
+        options?.signal?.throwIfAborted();
+        return view;
+      },
+    }),
     async loadTable(id, options) {
       return wrapTable(catalog, id, await catalog.loadTable(id, options));
     },

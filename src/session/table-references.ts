@@ -54,6 +54,13 @@ export function tableReferences(
   return names;
 }
 
+export function forEachTableReference(
+  statement: SelectStatement,
+  reference: (name: QName) => void,
+): void {
+  visitTableReferences(statement, (source) => reference(source.name));
+}
+
 export function tableReferenceCount(
   statement: SelectStatement,
   name: string,

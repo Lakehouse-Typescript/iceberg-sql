@@ -5,6 +5,13 @@ import { parseSql } from '../parser/parse.ts';
 import type { IcebergField, IcebergFieldType } from '../table-source/source.ts';
 import type { SqlType, SqlValue } from '../values/values.ts';
 import {
+  jsonPathArrayWildcard,
+} from '../values/variant-path.ts';
+import type {
+  JsonObjectPathSegment,
+  VariantPathSegment,
+} from '../values/variant-path.ts';
+import {
   binary,
   decimal,
   formatDecimal,
@@ -27,6 +34,8 @@ import {
   parseJsonDocument,
   jsonDecimalParts,
 } from '../values/variant.ts';
+import { isJsonRecord, stringifyJsonDocument } from './json-document.ts';
+export { stringifyJsonDocument } from './json-document.ts';
 
 export interface ParsedJsonSchema {
   readonly dataType: DataType;
@@ -204,14 +213,6 @@ export function parseJsonType(type: string): ParsedJsonSchema {
   }
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    return false;
-  }
-  const prototype: unknown = Object.getPrototypeOf(value);
-  return prototype === Object.prototype || prototype === null;
-}
-
 function decodeBase64(value: string): Uint8Array {
   const normalized = value.replace(/-/g, '+').replace(/_/g, '/');
   if (!/^[\da-z+/]*={0,2}$/i.test(normalized)) {
@@ -252,7 +253,7 @@ function asSqlValue(value: unknown): SqlValue {
   if (parsedDecimal) {
     return decimal(parsedDecimal.unscaled, parsedDecimal.scale);
   }
-  if (isRecord(value)) {
+  if (isJsonRecord(value)) {
     return orderedStruct(
       Object.entries(value).map(([name, entry]) => [name, asSqlValue(entry)]),
     );
@@ -261,7 +262,7 @@ function asSqlValue(value: unknown): SqlValue {
 }
 
 function jsonStructToSql(value: unknown, dataType: DataType): SqlValue {
-  if (!isRecord(value)) {return null;}
+  if (!isJsonRecord(value)) {return null;}
   const fields = dataType.fields ?? [];
   return orderedStruct(fields.map((field) => [
     field.name,
@@ -280,7 +281,7 @@ function jsonArrayToSql(value: unknown, dataType: DataType): SqlValue {
 }
 
 function jsonMapToSql(value: unknown, dataType: DataType): SqlValue {
-  if (!isRecord(value)) {return null;}
+  if (!isJsonRecord(value)) {return null;}
   const [keyType, valueType] = dataType.entries ?? [];
   if (!keyType || !valueType) {return null;}
   return {
@@ -443,12 +444,12 @@ function jsonChild(value: unknown, segment: string | number): unknown {
   if (typeof segment === 'number') {
     return Array.isArray(value) ? value[segment] : undefined;
   }
-  return isRecord(value) ? value[segment] : undefined;
+  return isJsonRecord(value) ? value[segment] : undefined;
 }
 
 export function getJsonPath(
   value: unknown,
-  path: readonly (string | number)[],
+  path: readonly VariantPathSegment[],
 ): unknown {
   let current = value;
   for (const segment of path) {
@@ -458,13 +459,47 @@ export function getJsonPath(
   return current;
 }
 
+function getJsonPathMatches(
+  value: unknown,
+  path: readonly JsonObjectPathSegment[],
+): unknown[] {
+  let current = [value];
+  for (const segment of path) {
+    const next: unknown[] = [];
+    for (const item of current) {
+      if (segment === jsonPathArrayWildcard) {
+        if (Array.isArray(item)) {
+          next.push(...item);
+        }
+      } else {
+        const child = jsonChild(item, segment);
+        if (child !== undefined) {
+          next.push(child);
+        }
+      }
+    }
+    current = next;
+    if (current.length === 0) {
+      return current;
+    }
+  }
+  return current;
+}
+
 export function getJsonObject(
   value: string,
-  path: readonly (string | number)[],
+  path: readonly JsonObjectPathSegment[],
 ): string | null {
   try {
     const json = parseJsonDocument(value);
-    const result = getJsonPath(json, path);
+    if (path.includes(jsonPathArrayWildcard)) {
+      const matches = getJsonPathMatches(json, path);
+      return matches.length === 0 ? null : stringifyJsonDocument(matches);
+    }
+    const result = getJsonPath(
+      json,
+      path as readonly VariantPathSegment[],
+    );
     if (result === undefined || result === null) {return null;}
     if (typeof result === 'string') {return result;}
     return stringifyJsonDocument(result);
@@ -472,34 +507,3 @@ export function getJsonObject(
     return null;
   }
 }
-
-export function stringifyJsonDocument(value: unknown): string {
-  if (value === null) {return 'null';}
-  if (typeof value === 'string') {return JSON.stringify(value);}
-  if (typeof value === 'boolean') {return value ? 'true' : 'false';}
-  if (typeof value === 'number') {
-    return Number.isFinite(value) ? String(value) : 'null';
-  }
-  if (typeof value === 'bigint') {return value.toString();}
-  if (Array.isArray(value)) {
-    return '[' + value.map(stringifyJsonDocument).join(',') + ']';
-  }
-  const parsedDecimal = jsonDecimalParts(value);
-  if (parsedDecimal) {
-    const digits = parsedDecimal.unscaled.toString();
-    const scale = parsedDecimal.scale;
-    const negative = digits.startsWith('-');
-    const absolute = negative ? digits.slice(1) : digits;
-    const padded = absolute.padStart(scale + 1, '0');
-    const integer = scale ? padded.slice(0, -scale) : padded;
-    const fraction = scale ? '.' + padded.slice(-scale) : '';
-    return (negative ? '-' : '') + integer + fraction;
-  }
-  if (isRecord(value)) {
-    return '{' + Object.entries(value).map(([key, entry]) =>
-      `${JSON.stringify(key)}:${stringifyJsonDocument(entry)}`,
-    ).join(',') + '}';
-  }
-  return 'null';
-}
-

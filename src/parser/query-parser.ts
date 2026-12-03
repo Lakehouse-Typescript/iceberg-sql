@@ -432,17 +432,18 @@ export abstract class QueryParser extends LiteralParser {
     const { target, branch } = source.range
       ? { target: source.name, branch: undefined }
       : writeTarget(source.name);
-    if (branch && explicitSnapshot) {
-      this.error('Use either a branch suffix or an explicit snapshot clause');
+    if (branch && explicitSnapshot && target.branchFallback) {
+      target.branchFallback = {
+        ...target.branchFallback,
+        hasSnapshot: true,
+      };
     }
     const alias = this.sourceAlias()?.name;
     const columnNames = alias === undefined ? undefined : this.columnNames();
     return {
       type: 'table',
       name: { ...target, alias, columnNames },
-      snapshot: explicitSnapshot ?? (branch
-        ? { kind: 'version', value: { type: 'string', value: branch } }
-        : undefined),
+      snapshot: explicitSnapshot,
       range: source.range,
     };
   }

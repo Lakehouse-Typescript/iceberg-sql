@@ -29,6 +29,7 @@ import {
 import type { ExpressionContext, TypeOf } from './expression-context.ts';
 import { parameter } from './expression-context.ts';
 import { integralLiteral } from '../values/decimal-type.ts';
+import { inferenceCache } from './expression-inference-cache.ts';
 import {
   caseType,
   conditionalArguments,
@@ -41,24 +42,11 @@ export {
 
 export { expressionKey } from './expression-tree.ts';
 
-interface ExpressionInferenceCache {
-  readonly types: WeakMap<Expr, SqlType>;
-  readonly fieldTypes: WeakMap<Expr, IcebergFieldType | undefined>;
-}
-
-const expressionInferenceCaches =
-  new WeakMap<ExpressionContext, ExpressionInferenceCache>();
-
-function inferenceCache(context: ExpressionContext) {
-  let cache = expressionInferenceCaches.get(context);
-  if (!cache) {
-    cache = {
-      types: new WeakMap(),
-      fieldTypes: new WeakMap(),
-    };
-    expressionInferenceCaches.set(context, cache);
+export function expressionOutputName(expression: Expr, index: number): string {
+  if (expression.type === 'ref' || expression.type === 'field') {
+    return expression.name;
   }
-  return cache;
+  return `col${index + 1}`;
 }
 
 export function expressionFieldType(
@@ -124,6 +112,9 @@ function nativeCallFieldType(
   expression: ExprCall,
   context: ExpressionContext,
 ): IcebergFieldType | undefined {
+  if (expression.timestampFallback !== undefined) {
+    return 'timestamptz';
+  }
   if (
     expression.function.name === 'array' ||
     expression.function.name === 'sequence'
@@ -157,7 +148,7 @@ function nativeCallFieldType(
       };
       const fieldType = type ?? primitive[expressionType(argument, context)];
       return fieldType
-        ? { name: `col${index + 1}`, type: fieldType }
+        ? { name: expressionOutputName(argument, index), type: fieldType }
         : undefined;
     });
     if (fields.some((field) => field === undefined)) {
@@ -243,6 +234,7 @@ function complexFieldType(
 }
 
 function callType(expression: ExprCall, typeOf: TypeOf): SqlType {
+  if (expression.timestampFallback !== undefined) { return 'timestamptz'; }
   const name = expression.function.name;
   if (name === 'grouping') {
     return 'integer';

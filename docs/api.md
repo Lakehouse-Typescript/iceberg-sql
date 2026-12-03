@@ -284,7 +284,19 @@ await db.query("SHOW TABLES IN lake.reporting");
 await db.execute(`CREATE TABLE lake.reporting.events (
   id BIGINT NOT NULL, event_time TIMESTAMP WITH TIME ZONE, region STRING
 ) USING ICEBERG PARTITIONED BY (region)`);
+await db.execute(
+  "CREATE VIEW lake.reporting.recent_events AS " +
+    "SELECT * FROM lake.reporting.events WHERE event_time >= " +
+    "TIMESTAMP '2026-01-01 00:00:00'",
+);
+await db.query("SELECT id FROM lake.reporting.recent_events");
+await db.execute('DROP TABLE lake.reporting.events');
+await db.execute('DROP TABLE IF EXISTS lake.reporting.archived_events PURGE');
 ```
+
+The REST adapter forwards view reads and creation to the catalog. `DROP TABLE`
+removes the catalog entry and preserves its files; `PURGE` asks the catalog to
+remove them as well. Use `IF EXISTS` to make a missing table a no-op.
 
 For browser setup with a REST catalog, HTTP storage, and short-lived
 credentials, see the "Query a browser table with SQL" guide in

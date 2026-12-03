@@ -15,5 +15,11 @@ export function writeTarget(name: QName): { target: QName; branch?: string } {
   const branch = suffix.slice('branch_'.length);
   if (!branch) {return { target: name };}
   parts.pop();
-  return { target: qualified(parts), branch };
+  return {
+    target: {
+      ...name,
+      branchFallback: { target: qualified(parts), branch },
+    },
+    branch,
+  };
 }

@@ -338,6 +338,23 @@ export abstract class ExpressionParser extends TokenParser {
   }
 
   #keywordExpression(): Expr | undefined {
+    if (
+      this.has('current_timestamp') &&
+      !this.has('.', 1) &&
+      (!this.has('(', 1) || this.has(')', 2))
+    ) {
+      this.position++;
+      const timestampFallback = this.currentTimestamp();
+      if (this.take('(')) {
+        this.expect(')');
+      }
+      return {
+        type: 'call',
+        function: { name: 'current_timestamp' },
+        args: [],
+        timestampFallback,
+      };
+    }
     if (this.has('current_date') && !this.has('.', 1)) {
       this.position++;
       const value = this.currentDate();

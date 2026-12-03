@@ -991,7 +991,9 @@ test('resolves named and positional Iceberg system procedure calls', () => {
     target: { name: 'events' },
     action: {
       type: 'expire',
-      options: { olderThan: undefined, retainLast: 3 },
+      options: {
+        olderThan: undefined, retainLast: 3, cleanupLevel: 'all',
+      },
     },
     catalog: undefined,
   });
@@ -1001,7 +1003,21 @@ test('resolves named and positional Iceberg system procedure calls', () => {
     target: { name: 'events' },
     action: {
       type: 'expire',
-      options: { olderThan: undefined, retainLast: undefined },
+      options: {
+        olderThan: undefined, retainLast: undefined, cleanupLevel: 'all',
+      },
+    },
+    catalog: undefined,
+  });
+  assert.deepEqual(resolveProcedure(call(
+    "CALL system.expire_snapshots(table => 'events', cleanup_level => 'none')",
+  ), []), {
+    target: { name: 'events' },
+    action: {
+      type: 'expire',
+      options: {
+        olderThan: undefined, retainLast: undefined, cleanupLevel: 'none',
+      },
     },
     catalog: undefined,
   });

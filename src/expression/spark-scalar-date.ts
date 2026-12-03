@@ -193,17 +193,11 @@ function lastDayCall(args: readonly SqlType[]): ScalarCall {
 function makeDateCall(args: readonly SqlType[]): ScalarCall {
   arity('make_date', args, 3);
   requireType('make_date', args, integer, 'integer date parts');
-  return strict('date', ([year, month, date]) => {
-    try {
-      return makeDate(
-        Number(castInteger(requireValue(year, 'Missing year'), signed32Bits)),
-        Number(castInteger(requireValue(month, 'Missing month'), signed32Bits)),
-        Number(castInteger(requireValue(date, 'Missing day'), signed32Bits)),
-      );
-    } catch {
-      return null;
-    }
-  });
+  return strict('date', ([year, month, date]) => makeDate(
+    Number(castInteger(requireValue(year, 'Missing year'), signed32Bits)),
+    Number(castInteger(requireValue(month, 'Missing month'), signed32Bits)),
+    Number(castInteger(requireValue(date, 'Missing day'), signed32Bits)),
+  ));
 }
 
 function makeIntervalCall(args: readonly SqlType[]): ScalarCall {

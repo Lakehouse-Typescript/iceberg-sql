@@ -14,6 +14,7 @@ import {
 import { cast } from './expression-cast.ts';
 import { arity, requireType, strict } from './scalar-signature.ts';
 import type { ScalarCall } from './scalar-signature.ts';
+import { parseJsonObjectPath } from '../values/variant-path.ts';
 import {
   fromJsonValue,
   getJsonObject,
@@ -128,7 +129,7 @@ export function jsonScalarCall(
       return strict('string', ([json, path]) => {
         if (typeof json !== 'string' || typeof path !== 'string') {return null;}
         try {
-          return getJsonObject(json, parseJsonPath(path));
+          return getJsonObject(json, parseJsonObjectPath(path));
         } catch {
           return null;
         }

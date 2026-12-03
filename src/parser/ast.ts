@@ -7,6 +7,11 @@ export interface Name {
 export interface QName extends Name {
   schema?: string | undefined;
   path?: readonly string[];
+  branchFallback?: {
+    target: QName;
+    branch: string;
+    hasSnapshot?: boolean | undefined;
+  } | undefined;
 }
 
 export interface DataType extends Name {
@@ -24,6 +29,7 @@ export type Statement =
   | CreateTableStatement
   | CreateViewStatement
   | CreateNamespaceStatement
+  | DropTableStatement
   | AlterTableStatement
   | CallStatement
   | ExplainStatement;
@@ -105,14 +111,24 @@ export interface AlterTableStatement {
     | { type: 'drop-constraint'; name: string }
     | { type: 'validate-constraint'; name: string }
     | { type: 'add-partition'; field: PartitionTransform }
-    | { type: 'drop-partition'; name: string }
-    | { type: 'replace-partition'; name: string; field: PartitionTransform }
+    | { type: 'drop-partition'; name: string | PartitionTransform }
+    | {
+        type: 'replace-partition';
+        name: string | PartitionTransform;
+        field: PartitionTransform;
+      }
     | {
         type: 'create-ref';
         ref: 'branch' | 'tag';
         name: string;
         ifNotExists: boolean;
         version?: Expr | undefined;
+      }
+    | {
+        type: 'drop-ref';
+        ref: 'branch' | 'tag';
+        name: string;
+        ifExists: boolean;
       };
 }
 
@@ -126,6 +142,13 @@ export interface CreateNamespaceStatement {
   type: 'create-namespace';
   target: QName;
   ifNotExists: boolean;
+}
+
+export interface DropTableStatement {
+  type: 'drop-table';
+  target: QName;
+  ifExists: boolean;
+  purge: boolean;
 }
 
 export interface InsertStatement {
@@ -326,6 +349,7 @@ export interface ExprCall {
   type: 'call';
   function: QName;
   args: Expr[];
+  timestampFallback?: string | undefined;
   distinct?: 'distinct' | undefined;
   filter?: Expr | undefined;
   over?: WindowSpecification;

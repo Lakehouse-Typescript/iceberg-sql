@@ -178,7 +178,10 @@ async function viewSource(
         'representation',
     );
   }
-  const parsed = parseSql(representation.sql, limits);
+  const parsed = parseSql(
+    representation.sql,
+    viewLimits(representation.dialect, limits),
+  );
   if (!isQuery(parsed)) {
     throw new SqlError(
       'INVALID_RESPONSE',
@@ -200,10 +203,11 @@ async function viewSource(
     new Map(),
   );
   const columns = schema.fields.map(icebergColumn);
-  if (columns.length !== relation.columns.length) {
+  if (columns.length > relation.columns.length) {
     throw new SqlError(
       'INVALID_RESPONSE',
-      'View schema column count differs from its SQL representation',
+      `View schema has ${columns.length} columns but its SQL representation ` +
+        `produces only ${relation.columns.length}`,
     );
   }
   if (
@@ -247,6 +251,16 @@ async function viewSource(
         yield emit(batch);
       }
     },
+  };
+}
+
+function viewLimits(
+  dialect: string | undefined,
+  limits: ResolvedSqlLimits,
+): ResolvedSqlLimits {
+  return {
+    ...limits,
+    ...(dialect?.toLowerCase() === 'trino' && { dialect: 'trino' }),
   };
 }
 
