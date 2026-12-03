@@ -188,11 +188,22 @@ function prepareEntry(
     }
     return probe;
   };
-  subqueries.set(subquery.expression, {
+  const expression = {
     type: resolver.type,
     fieldType: resolver.fieldType,
     operand,
     outerExpressions: resolver.outerExpressions ?? [],
+    ...(resolver.membershipValues && {
+      membershipValues: resolver.membershipValues,
+    }),
+    async bind(signal, outerRows) {
+      if (subquery.skipped) {
+        return;
+      }
+      evaluate = await measureWork(resolver.plan, signal, () =>
+        resolver.bind(signal, outerRows),
+      );
+    },
     compile(context: ExpressionContext) {
       const probe = operandEvaluator(context);
       return (row) => {
@@ -230,7 +241,8 @@ function prepareEntry(
       rowResults.set(row, { value });
       return value;
     },
-  });
+  } satisfies SubqueryExpression;
+  subqueries.set(subquery.expression, expression);
   const column =
     !subquery.skipped &&
     resolver.integerKeys &&
@@ -242,14 +254,8 @@ function prepareEntry(
   return {
     resolver,
     filterColumn: column && !column.path.length ? column.index : undefined,
-    async bind(signal, outerRows) {
-      if (subquery.skipped) {
-        return;
-      }
-      evaluate = await measureWork(resolver.plan, signal, () =>
-        resolver.bind(signal, outerRows),
-      );
-    },
+    bind: (signal, outerRows) =>
+      expression.bind(signal, outerRows),
   };
 }
 

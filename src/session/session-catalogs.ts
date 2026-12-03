@@ -2,28 +2,24 @@ import { SqlError } from '../shared/errors.ts';
 import type {
   CreateNamespaceStatement,
   CreateTableStatement,
+  CreateViewStatement,
   QName,
   ShowStatement,
   Statement,
 } from '../parser/ast.ts';
 import type { Relation } from '../query-plan/plan.ts';
 import type { Column, TableProvider } from '../table-source/source.ts';
-import { icebergSource } from '../iceberg/scan/table-source.ts';
 import { isQuery } from '../query/subquery/subquery.ts';
 import { isMetadataTable } from '../iceberg/scan/metadata-table-source.ts';
-import { catalogError, tableDefinition } from '../iceberg/catalog/catalog.ts';
+import {
+  catalogError,
+  tableDefinition,
+} from '../iceberg/catalog/catalog.ts';
 import type {
   SqlCatalog,
   SqlTableIdentifier,
-  CatalogTable,
 } from '../iceberg/catalog/catalog.ts';
-import {
-  icebergWriteRows,
-  writableIcebergSource,
-} from '../iceberg/write/writable-table-source.ts';
-import type {
-  IcebergMutationTable,
-} from '../iceberg/write/row-mutations.ts';
+import { icebergWriteRows } from '../iceberg/write/writable-table-source.ts';
 import {
   nameParts,
   registeredTableKey,
@@ -36,11 +32,18 @@ import { profiled } from '../runtime/profile.ts';
 import { requireValue } from '../shared/require-value.ts';
 import { SessionPlanner } from './session-plan.ts';
 import type { ExecuteOptions, DdlResult } from './session.ts';
+import { resolveLimits } from '../runtime/limits.ts';
 import type { ResolvedSqlLimits } from '../runtime/limits.ts';
+import {
+  createCatalogView,
+  loadCatalogProvider,
+} from './session-catalog-views.ts';
+import type { TableLoads, ViewStack } from './session-catalog-views.ts';
 
 export interface CatalogBinding {
   readonly catalog: SqlCatalog;
   readonly namespace: readonly string[];
+  readonly name: string;
 }
 
 export type CatalogBindings = ReadonlyMap<string, CatalogBinding>;
@@ -60,13 +63,14 @@ function statementTables(statement: Statement): Map<string, QName> {
       from: [statement.source],
     });
   }
+  if (statement.type === 'delete' && statement.where) {
+    return tableReferences({
+      type: 'select',
+      columns: [],
+      where: statement.where,
+    });
+  }
   return isQuery(statement) ? tableReferences(statement) : new Map();
-}
-
-function writableCatalogTable(
-  table: CatalogTable,
-): table is CatalogTable & IcebergMutationTable {
-  return 'append' in table && typeof table.append === 'function';
 }
 
 function catalogFor(
@@ -91,27 +95,59 @@ function catalogFor(
   return {
     catalog: binding.catalog,
     namespace: parts.length ? parts : binding.namespace,
+    name: binding.name,
   };
 }
 function tableIdentifier(
   catalogs: CatalogBindings,
   parts: string[],
-): { catalog: SqlCatalog; id: SqlTableIdentifier } {
+): {
+  catalog: SqlCatalog;
+  id: SqlTableIdentifier;
+  binding: CatalogBinding;
+} {
   const name = requireValue(parts.pop(), 'Expected a table identifier');
-  const { catalog, namespace } = catalogFor(catalogs, parts);
-  return { catalog, id: { namespace, name } };
+  const binding = catalogFor(catalogs, parts);
+  return {
+    catalog: binding.catalog,
+    id: { namespace: binding.namespace, name },
+    binding,
+  };
 }
 export async function resolveTables(
   tables: TableRegistry,
   catalogs: CatalogBindings,
   statement: Statement,
   signal?: AbortSignal,
+  limits?: ResolvedSqlLimits,
+): Promise<TableRegistry> {
+  const effectiveLimits = limits ?? resolveLimits(undefined, false);
+  return await resolveTablesInScope(
+    tables,
+    catalogs,
+    statement,
+    signal,
+    effectiveLimits,
+    new Map(),
+    [],
+  );
+}
+
+async function resolveTablesInScope(
+  tables: TableRegistry,
+  catalogs: CatalogBindings,
+  statement: Statement,
+  signal: AbortSignal | undefined,
+  limits: ResolvedSqlLimits,
+  loading: TableLoads,
+  viewStack: ViewStack,
 ): Promise<TableRegistry> {
   signal?.throwIfAborted();
   if (
     !catalogs.size ||
     statement.type === 'show' ||
     statement.type === 'create-table' ||
+    statement.type === 'create-view' ||
     statement.type === 'create-namespace'
   ) {
     return tables;
@@ -124,28 +160,20 @@ export async function resolveTables(
     return tables;
   }
   const scope = new Map(tables);
-  const loading = new Map<
-    SqlCatalog,
-    Map<string, Promise<TableProvider>>
-  >();
   const load = (parts: string[]): Promise<TableProvider> => {
-    const { catalog, id } = tableIdentifier(catalogs, [...parts]);
-    let tables = loading.get(catalog);
-    if (!tables) {
-      loading.set(catalog, (tables = new Map()));
-    }
-    const key = JSON.stringify(id);
-    const cached = tables.get(key);
-    if (cached) {
-      return cached;
-    }
-    const pending = catalog.loadTable(id, { signal }).then((table) => {
-      return writableCatalogTable(table)
-        ? writableIcebergSource(table)
-        : icebergSource(table);
-    });
-    tables.set(key, pending);
-    return pending;
+    const { catalog, id, binding } = tableIdentifier(catalogs, [...parts]);
+    return loadCatalogProvider(
+      tables,
+      catalogs,
+      catalog,
+      binding,
+      id,
+      signal,
+      limits,
+      loading,
+      viewStack,
+      resolveTablesInScope,
+    );
   };
   await Promise.all(
     [...references].map(async ([key, name]) => {
@@ -182,6 +210,7 @@ export async function resolveTables(
   signal?.throwIfAborted();
   return scope;
 }
+
 export function showCatalog(
   catalogs: CatalogBindings,
   { namespace: name, objects }: ShowStatement,
@@ -224,10 +253,34 @@ export function showCatalog(
     },
   });
 }
+
+async function createCatalogNamespace(
+  catalogs: CatalogBindings,
+  parts: string[],
+  signal: AbortSignal | undefined,
+): Promise<DdlResult> {
+  const { catalog, namespace } = catalogFor(catalogs, parts);
+  if (!catalog.createNamespace) {
+    throw new SqlError(
+      'UNSUPPORTED_FEATURE',
+      'The catalog does not support CREATE NAMESPACE',
+    );
+  }
+  await catalog.createNamespace(namespace, { signal });
+  return {
+    kind: 'ddl',
+    command: 'create-namespace',
+    status: 'applied',
+  };
+}
+
 export async function createCatalogObject(
   tables: TableRegistry,
   catalogs: CatalogBindings,
-  statement: CreateTableStatement | CreateNamespaceStatement,
+  statement:
+    | CreateTableStatement
+    | CreateViewStatement
+    | CreateNamespaceStatement,
   options: ExecuteOptions,
   limits: ResolvedSqlLimits,
 ): Promise<DdlResult> {
@@ -242,21 +295,21 @@ export async function createCatalogObject(
   }
   try {
     if (statement.type === 'create-namespace') {
-      const { catalog, namespace } = catalogFor(catalogs, parts);
-      if (!catalog.createNamespace) {
-        throw new SqlError(
-          'UNSUPPORTED_FEATURE',
-          'The catalog does not support CREATE NAMESPACE',
-        );
-      }
-      await catalog.createNamespace(namespace, { signal });
-      return {
-        kind: 'ddl',
-        command: 'create-namespace',
-        status: 'applied',
-      };
+      return await createCatalogNamespace(catalogs, parts, signal);
     }
     const { catalog, id } = tableIdentifier(catalogs, parts);
+    if (statement.type === 'create-view') {
+      return await createCatalogView(
+        tables,
+        catalogs,
+        catalog,
+        id,
+        statement,
+        options,
+        limits,
+        resolveTables,
+      );
+    }
     if (statement.source) {
       const createAs = statement.orReplace
         ? catalog.createOrReplaceTableAs
@@ -275,6 +328,7 @@ export async function createCatalogObject(
         catalogs,
         statement.source,
         signal,
+        limits,
       );
       signal?.throwIfAborted();
       const query = new SessionPlanner(resolved, limits).plan(

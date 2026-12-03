@@ -132,7 +132,7 @@ export function lowerDirectProjection(
         const rows = flattenBatches(
           measureBatches(projectStep, page, signal), signal,
         );
-        return limitStep ? measureRows(limitStep, rows, signal) : rows;
+        return measureRows(limitStep!, rows, signal);
       }
       const input = filteredRows(
         source.rows(signal), predicate, filterStep, signal,

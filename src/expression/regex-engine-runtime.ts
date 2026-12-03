@@ -92,8 +92,8 @@ function addThreads(
 ): void {
   const pending: Thread[] = [{ instruction, start, captures }];
   while (pending.length) {
-    const thread = pending.pop();
-    if (!thread || visited.has(thread.instruction)) {
+    const thread = pending.pop()!;
+    if (visited.has(thread.instruction)) {
       continue;
     }
     step(budget);
@@ -157,7 +157,7 @@ function addThreads(
 function offsets(input: readonly number[]): number[] {
   const result = [0];
   for (const codePoint of input) {
-    result.push((result.at(-1) ?? 0) + String.fromCodePoint(codePoint).length);
+    result.push(result.at(-1)! + String.fromCodePoint(codePoint).length);
   }
   return result;
 }
@@ -204,7 +204,7 @@ export class CompiledRegex {
 
   test(input: string): boolean {
     const points = Array.from(input, (character) =>
-      character.codePointAt(0) ?? 0
+      character.codePointAt(0)!
     );
     const budget = this.budget(points.length);
     return this.find(points, 0, budget) !== undefined;
@@ -212,7 +212,7 @@ export class CompiledRegex {
 
   matchAll(input: string): Generator<RegexMatch, void, unknown> {
     const points = Array.from(input, (character) =>
-      character.codePointAt(0) ?? 0
+      character.codePointAt(0)!
     );
     const charOffsets = offsets(points);
     const budget = this.budget(points.length);
@@ -241,12 +241,12 @@ export class CompiledRegex {
 
   count(input: string): number {
     const points = Array.from(input, (character) =>
-      character.codePointAt(0) ?? 0
+      character.codePointAt(0)!
     );
     const budget = this.budget(points.length);
     let cursor = 0;
     let count = 0;
-    while (cursor <= points.length) {
+    for (;;) {
       const candidate = this.find(points, cursor, budget);
       if (!candidate) {
         return count;
@@ -260,7 +260,6 @@ export class CompiledRegex {
         return count;
       }
     }
-    return count;
   }
 
   private budget(inputLength: number): MatchBudget {
@@ -353,12 +352,12 @@ export class CompiledRegex {
       if (from === undefined || to === undefined || from < 0 || to < 0) {
         result.push(undefined);
       } else {
-        const startOffset = charOffsets[from] ?? input.length;
-        const endOffset = charOffsets[to] ?? input.length;
+        const startOffset = charOffsets[from]!;
+        const endOffset = charOffsets[to]!;
         result.push(input.slice(startOffset, endOffset));
       }
     }
-    result.index = charOffsets[start] ?? input.length;
+    result.index = charOffsets[start]!;
     if (this.groupNames.size) {
       const groups = Object.fromEntries(
         Array.from(this.groupNames, ([name, group]) => [name, result[group]]),

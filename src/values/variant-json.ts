@@ -19,11 +19,10 @@ export function jsonDecimalParts(
 }
 
 function jsonDecimal(raw: string): VariantDecimal | undefined {
-  const match = /^(-?)(\d+)(?:\.(\d*))?(?:[eE]([+-]?\d+))?$/.exec(raw);
-  if (!match) {return;}
+  const match = /^(-?)(\d+)(?:\.(\d*))?(?:[eE]([+-]?\d+))?$/.exec(raw)!;
   const sign = match[1] === '-' ? -1n : 1n;
   const fraction = match[3] ?? '';
-  const digits = (match[2] ?? '') + fraction;
+  const digits = match[2]! + fraction;
   if (digits.length > 38) {return;}
   const exponent = Number(match[4] ?? 0);
   if (!Number.isSafeInteger(exponent) || Math.abs(exponent) > 76) {return;}
@@ -38,10 +37,7 @@ function jsonDecimal(raw: string): VariantDecimal | undefined {
     unscaled /= 10n;
     scale--;
   }
-  const precision = (unscaled < 0n ? -unscaled : unscaled).toString().length;
-  return precision <= 38 && scale <= 38
-    ? { [jsonDecimalBrand]: true, unscaled, scale }
-    : undefined;
+  return { [jsonDecimalBrand]: true, unscaled, scale };
 }
 
 export function parseJsonDocument(text: string): unknown {

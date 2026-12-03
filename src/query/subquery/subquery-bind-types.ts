@@ -1,5 +1,7 @@
 import type { Evaluate } from '../../expression/expression.ts';
-import type { Expr, ExprRef, SelectFromStatement } from '../../parser/ast.ts';
+import type {
+  ComparisonOp, Expr, ExprRef, SelectFromStatement,
+} from '../../parser/ast.ts';
 import type { Relation, RowBatch } from '../../query-plan/plan.ts';
 import type { PlanQuery, SubqueryKind } from './subquery-types.ts';
 import type {
@@ -23,6 +25,7 @@ export interface CorrelatedExecution {
   readonly predicate: readonly Evaluate[];
   readonly project: Evaluate | undefined;
   readonly comparison: ComparisonCoercion | undefined;
+  readonly comparisonOperator: ComparisonOp | undefined;
   readonly differing: number | undefined;
   readonly hasAggregate: boolean;
   readonly grouped: boolean;

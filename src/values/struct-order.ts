@@ -35,8 +35,8 @@ export function bindStructOrder(
       if (nested.length) {
         const mapped = { ...fields };
         for (const { name, bind } of nested) {
-          if (bind && Object.hasOwn(fields, name)) {
-            mapped[name] = bind(fields[name] ?? null);
+          if (Object.hasOwn(fields, name)) {
+            mapped[name] = bind!(fields[name] ?? null);
           }
         }
         fields = mapped;

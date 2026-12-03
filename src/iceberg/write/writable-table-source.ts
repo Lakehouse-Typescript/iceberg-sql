@@ -17,6 +17,7 @@ import type {
   TableProvider,
 } from '../../table-source/source.ts';
 import type {
+  SqlReplacePartitionsOptions,
   SqlWriteOptions,
 } from '../catalog/catalog.ts';
 import { requireValue } from '../../shared/require-value.ts';
@@ -47,7 +48,7 @@ export interface IcebergAppendTable
   ): Promise<IcebergAppendTable>;
   replacePartitions?(
     rows: AsyncIterable<IcebergRow, unknown, unknown>,
-    options?: SqlWriteOptions,
+    options?: SqlReplacePartitionsOptions,
   ): Promise<IcebergAppendTable>;
 }
 
@@ -187,7 +188,16 @@ function writeSchemaKey(
 async function appendRows(
   current: IcebergAppendTable,
   projection: readonly IcebergField[] | undefined,
-  { columns, sourceColumns, rows, branch, signal }: AppendRequest,
+  {
+    columns,
+    sourceColumns,
+    rows,
+    branch,
+    signal,
+    overwriteByRowFilter,
+    staticPartitionColumns,
+    partitionSpecColumns,
+  }: AppendRequest,
   overwrite: boolean,
 ) {
   const metadata = overwrite && current.metadata;
@@ -207,6 +217,41 @@ async function appendRows(
       field,
     ]),
   );
+  if (partitionSpecColumns?.length || overwriteByRowFilter) {
+    if (
+      !metadata ||
+      (overwriteByRowFilter && !staticPartitionColumns?.length) ||
+      !partitionFields(metadata).some((field) => field.transform !== 'void')
+    ) {
+      throw new SqlError(
+        'INVALID_OPERATION',
+        'PARTITION overwrite requires a partitioned Iceberg table',
+      );
+    }
+    const partitionSourceIds = new Set(
+      partitionFields(metadata)
+        .filter((field) => field.transform !== 'void')
+        .flatMap((field) =>
+          field['source-id'] !== undefined
+            ? [field['source-id']]
+            : field['source-ids'],
+        ),
+    );
+    const columnsToValidate = new Set([
+      ...(partitionSpecColumns ?? []),
+      ...(staticPartitionColumns ?? []),
+    ]);
+    const invalidColumn = [...columnsToValidate].find((name) => {
+      const field = fieldsByName.get(name);
+      return field?.id === undefined || !partitionSourceIds.has(field.id);
+    });
+    if (invalidColumn) {
+      throw new SqlError(
+        'INVALID_ARGUMENT',
+        'PARTITION column is not a partition source: ' + invalidColumn,
+      );
+    }
+  }
   const selected = columns.map(({ name }) => {
     const field = fieldsByName.get(name);
     if (!field) {
@@ -215,17 +260,28 @@ async function appendRows(
     return field;
   });
   const input = icebergWriteRows(rows, selected, signal, sourceColumns);
-  const append = overwrite ? current.replacePartitions : current.append;
-  if (!append) {
+  if (overwrite && !current.replacePartitions) {
     throw new SqlError(
       'UNSUPPORTED_FEATURE',
       'This Iceberg table does not support partition replacement',
     );
   }
-  const table = await append.call(current, input, {
+  if (!overwrite && !current.append) {
+    throw new SqlError(
+      'UNSUPPORTED_FEATURE',
+      'This Iceberg table does not support appends',
+    );
+  }
+  const writeOptions: SqlWriteOptions = {
     signal,
     ...(branch !== undefined && { branch }),
-  });
+  };
+  const table = overwrite
+    ? await current.replacePartitions!.call(current, input, {
+      ...writeOptions,
+      ...(overwriteByRowFilter && { overwriteByRowFilter }),
+    })
+    : await current.append!.call(current, input, writeOptions);
   return { table, count: input.count };
 }
 

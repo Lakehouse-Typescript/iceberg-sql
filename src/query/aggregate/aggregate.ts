@@ -37,7 +37,6 @@ import {
   specification,
 } from './aggregate-specification.ts';
 import { prepareAggregateSpecifications } from './aggregate-prepare.ts';
-import { requireValue } from '../../shared/require-value.ts';
 import { memoryEstimateBytes } from '../../runtime/memory-estimates.ts';
 import { workingMemory } from '../../runtime/working-memory.ts';
 import {
@@ -87,7 +86,7 @@ async function prepareFrameTree(
     if (value instanceof Error) {
       throw value;
     }
-    return requireValue(value, 'Missing frame aggregate state');
+    return value!;
   };
   for (let i = 0; i < width; i++) {
     if (cooperativeYieldDue(signal, i + 1)) {
@@ -175,7 +174,7 @@ export function prepareFrameAggregate(
             if (cooperativeYieldDue(signal, ++work)) {
               await cooperativeYield(signal);
             }
-            const row = requireValue(rows[cursor], 'Missing window input row');
+            const row = rows[cursor]!;
             if (!prepare || await prepare(row)) {
               spec.add(state, row, memory);
             }
@@ -192,7 +191,7 @@ export function prepareFrameAggregate(
         if (cooperativeYieldDue(signal, index + 1)) {
           await cooperativeYield(signal);
         }
-        const row = requireValue(rows[index], 'Missing window input row');
+        const row = rows[index]!;
         if (!prepare || await prepare(row)) {
           spec.add(state, row, memory);
         }
@@ -202,17 +201,11 @@ export function prepareFrameAggregate(
       return (start: number, end: number) => {
         const right = end === 0
           ? emptyValue
-          : requireValue(values[end - 1], 'Missing prefix aggregate value');
+          : values[end - 1]!;
         const left = start === 0
           ? emptyValue
-          : requireValue(values[start - 1], 'Missing prefix aggregate value');
-        if (typeof right !== 'bigint' || typeof left !== 'bigint') {
-          throw new SqlError(
-            'INTERNAL_ERROR',
-            'COUNT window prefix must return an integer',
-          );
-        }
-        return right - left;
+          : values[start - 1]!;
+        return (right as bigint) - (left as bigint);
       };
     }
     return prepareFrameTree(spec, empty, rows, signal, memory, prepare);
@@ -277,7 +270,7 @@ function vectorExecution(
         stateAt(group, index),
         slot === 'rows'
           ? 1
-          : requireValue(columns[slot], 'Missing aggregate column').get(row),
+          : columns[slot]!.get(row),
         null,
         memory,
       );
@@ -311,10 +304,7 @@ function vectorExecution(
   ) {
     const memory = workingMemory(signal)?.reserve('Aggregate');
     try {
-      const groups = requireValue(
-        await collect(input, signal, memory),
-        'Missing vector aggregate groups',
-      );
+      const groups = (await collect(input, signal, memory))!;
       for (const group of groups) {
         signal?.throwIfAborted();
         yield result(group);
@@ -326,7 +316,7 @@ function vectorExecution(
 }
 
 function stateAt(group: Group, index: number): Accumulator {
-  return requireValue(group.accumulators[index], 'Missing aggregate state');
+  return group.accumulators[index]!;
 }
 
 function executeFactorizedAggregation(
@@ -345,21 +335,11 @@ function executeFactorizedAggregation(
     accumulate(group, row) {
       const rowCount = row[width];
       const distinctCount = row[width + 1];
-      if (typeof rowCount !== 'bigint' || typeof distinctCount !== 'bigint') {
-        throw new SqlError(
-          'INTERNAL_ERROR',
-          'Expected a factorized aggregate group',
-        );
-      }
+      const exactRowCount = rowCount as bigint;
+      const exactDistinctCount = distinctCount as bigint;
       for (const [index, spec] of specs.entries()) {
         const add = spec.addFactorized;
-        if (!add) {
-          throw new SqlError(
-            'INTERNAL_ERROR',
-            'Unsupported factorized aggregate',
-          );
-        }
-        add(stateAt(group, index), rowCount, distinctCount);
+        add!(stateAt(group, index), exactRowCount, exactDistinctCount);
       }
     },
   };
@@ -459,13 +439,7 @@ export function prepareAggregation(
         ...operations,
         initial: (row) => initial(row.slice(0, context.columns.length)),
         accumulate(group, row, memory) {
-          const weight = row[weightSlot];
-          if (typeof weight !== 'bigint') {
-            throw new SqlError(
-              'INTERNAL_ERROR',
-              'Expected a weighted aggregate row',
-            );
-          }
+          const weight = row[weightSlot]! as bigint;
           for (const [index, spec] of specs.entries()) {
             spec.addWeighted(stateAt(group, index), row, weight, memory);
           }

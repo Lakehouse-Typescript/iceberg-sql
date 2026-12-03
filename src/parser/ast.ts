@@ -22,6 +22,7 @@ export type Statement =
   | MutationStatement
   | ShowStatement
   | CreateTableStatement
+  | CreateViewStatement
   | CreateNamespaceStatement
   | AlterTableStatement
   | CallStatement
@@ -57,6 +58,14 @@ export interface CreateTableStatement {
   source?: SelectStatement;
 }
 
+export interface CreateViewStatement {
+  type: 'create-view';
+  target: QName;
+  ifNotExists: boolean;
+  query: SelectStatement;
+  querySql: string;
+}
+
 export type TableConstraintDefinition = {
   name: string;
   enforced: boolean;
@@ -85,6 +94,8 @@ export interface AlterTableStatement {
   target: QName;
   action:
     | { type: 'add-column'; column: ColumnDefinition }
+    | { type: 'update-column-type'; column: string; dataType: DataType }
+    | { type: 'set-column-nullability'; column: string; required: boolean }
     | { type: 'update-column-default'; column: string; value: Expr | null }
     | { type: 'rename-column'; column: string; name: string }
     | { type: 'drop-column'; column: string }
@@ -124,6 +135,8 @@ export interface InsertStatement {
   columns?: Name[] | undefined;
   source: SelectStatement;
   overwrite?: 'partitions' | undefined;
+  staticPartitions?: { column: Name; value: Expr }[] | undefined;
+  partitionColumns?: Name[] | undefined;
 }
 
 export type AliasedTable = QName & {
@@ -240,6 +253,7 @@ export function groupingExpressions(groupBy?: GroupBy): Expr[] {
 export interface SelectedColumn {
   expr: Expr;
   alias?: Name | undefined;
+  aliases?: Name[] | undefined;
 }
 
 export interface OrderBy {
@@ -335,15 +349,12 @@ export type WindowBound =
   | { type: 'unbounded-preceding' | 'current' | 'unbounded-following' }
   | { type: 'preceding' | 'following'; offset: Expr };
 
+export type ComparisonOp = '=' | '!=' | '<' | '<=' | '>' | '>=';
+
 export type BinaryOp =
   | 'OR'
   | 'AND'
-  | '='
-  | '!='
-  | '<'
-  | '<='
-  | '>'
-  | '>='
+  | ComparisonOp
   | '+'
   | '-'
   | '*'
@@ -390,7 +401,8 @@ export type Expr =
       op: BinaryOp;
       left: Expr;
       right: Expr;
-      escape?: string;
+      escape?: Expr;
+      quantifier?: 'ALL' | 'ANY';
     }
   | { type: 'unary'; op: UnaryOp; operand: Expr }
   | { type: 'cast'; operand: Expr; to: DataType; onError?: 'null' }

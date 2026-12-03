@@ -60,27 +60,28 @@ export function sparkFloatString(value: number): string {
   }
   const magnitude = Math.abs(rounded);
   const scientific = magnitude >= 1e7 || magnitude < 1e-3;
-  for (let precision = 1; precision <= 9; precision++) {
-    const candidate = rounded.toPrecision(precision);
-    if (Math.fround(Number(candidate)) !== rounded) {
+  let precision = 9;
+  let candidate = rounded.toPrecision(precision);
+  for (let digits = 1; digits < precision; digits++) {
+    const current = rounded.toPrecision(digits);
+    if (Math.fround(Number(current)) !== rounded) {
       continue;
     }
-    if (scientific) {
-      if (precision < 2) {
-        continue;
-      }
-      const [mantissa = '', exponent = '0'] = Number(candidate)
-        .toExponential(precision - 1)
-        .split('e');
-      const decimalMantissa = mantissa.includes('.')
-        ? mantissa
-        : `${mantissa}.0`;
-      return `${decimalMantissa}E${Number(exponent)}`;
+    if (scientific && digits < 2) {
+      continue;
     }
-    const text = Number(candidate).toString();
-    return Number.isInteger(rounded) ? `${text}.0` : text;
+    precision = digits;
+    candidate = current;
+    break;
   }
-  return sparkDoubleString(rounded);
+  if (scientific) {
+    const [mantissa = '', exponent = '0'] = Number(candidate)
+      .toExponential(precision - 1)
+      .split('e');
+    return `${mantissa}E${Number(exponent)}`;
+  }
+  const text = Number(candidate).toString();
+  return Number.isInteger(rounded) ? `${text}.0` : text;
 }
 
 export function numericValueType(

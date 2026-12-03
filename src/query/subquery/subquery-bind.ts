@@ -9,7 +9,9 @@ import { requireValue } from '../../shared/require-value.ts';
 import { outerKeyPredicate } from './subquery-expressions.ts';
 import { conjunction } from '../../expression/expression.ts';
 import type { BoundSubquery } from './subquery-types.ts';
-import { bindCandidates } from './subquery-bind-candidates.ts';
+import {
+  bindCandidates, comparisonFor,
+} from './subquery-bind-candidates.ts';
 import type {
   Batches,
   CorrelatedExecution,
@@ -17,10 +19,8 @@ import type {
 } from './subquery-bind-types.ts';
 import {
   checkComparable,
-  equal,
   hashKey,
   pairHashKey,
-  promoteValue,
   rowKey,
   valueType,
 } from '../../values/values.ts';
@@ -47,11 +47,11 @@ function makeKey(values: SqlRow): HashKey | null {
     return null;
   }
   const [first, second] = values;
-  if (values.length === 1 && first !== undefined) {
-    return hashKey(first);
+  if (values.length === 1) {
+    return hashKey(first!);
   }
-  if (values.length === 2 && first !== undefined && second !== undefined) {
-    return pairHashKey(first, second);
+  if (values.length === 2) {
+    return pairHashKey(first!, second!);
   }
   return rowKey(values);
 }
@@ -308,7 +308,10 @@ async function bindHaving(
       groups.set(key, row);
     }
   }
-  const { kind, keyCount, comparison } = execution;
+  const { kind, keyCount } = execution;
+  const comparison = comparisonFor(
+    execution.comparison, execution.comparisonOperator,
+  );
   const negate = kind === 'NOT IN';
   return (row, operand) => {
     const key = keys.outer(row);
@@ -320,16 +323,19 @@ async function bindHaving(
       return passes;
     }
     if (!passes) {
-      return kind === 'scalar' ? null : negate;
+      return kind === 'scalar'
+        ? null
+        : kind === 'ALL' || kind === 'NOT IN';
     }
     const value = requireValue(group?.[keyCount], 'Missing subquery value');
     if (kind === 'scalar') {
       return value;
     }
     const probe = requireValue(operand, 'Missing subquery operand')(row);
-    const match = comparison === undefined
-      ? equal(probe, value)
-      : equal(promoteValue(probe, comparison), promoteValue(value, comparison));
+    const match = comparison(probe, value);
+    if (kind === 'ALL' || kind === 'ANY') {
+      return match;
+    }
     return match === null ? null : match !== negate;
   };
 }
@@ -364,6 +370,7 @@ export async function bindCorrelated(
   }
   if (
     kind === 'exists' || kind === 'IN' || kind === 'NOT IN' ||
+    kind === 'ALL' || kind === 'ANY' ||
     execution.project ||
     (kind === 'scalar' && (execution.grouped || execution.limit !== Infinity ||
       execution.offset > 0))

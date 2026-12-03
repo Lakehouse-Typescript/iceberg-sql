@@ -19,8 +19,18 @@ const files = {
   value_counts: 'json',
   null_value_counts: 'json',
   nan_value_counts: 'json',
-  lower_bounds: 'json',
-  upper_bounds: 'json',
+  lower_bounds: {
+    type: 'map',
+    key: 'int',
+    value: 'binary',
+    'value-required': true,
+  },
+  upper_bounds: {
+    type: 'map',
+    key: 'int',
+    value: 'binary',
+    'value-required': true,
+  },
   readable_metrics: 'json',
   split_offsets: 'json',
   equality_ids: 'json',
@@ -117,6 +127,10 @@ const schemas = {
     content_offset: 'long',
     content_size_in_bytes: 'long',
   },
+  properties: {
+    key: 'string',
+    value: 'string',
+  },
 };
 
 export type IcebergMetadataTable = keyof typeof schemas;
@@ -132,20 +146,69 @@ export function isMetadataTable(name: string): name is IcebergMetadataTable {
   return Object.hasOwn(schemas, name);
 }
 
+function jsonValue(value: unknown): unknown {
+  if (typeof value === 'bigint') {
+    return String(value);
+  }
+  if (value instanceof Uint8Array) {
+    return Array.from(value, (byte) => byte.toString(16).padStart(2, '0'))
+      .join('');
+  }
+  if (value instanceof Map) {
+    const entries: [string, unknown][] = [];
+    value.forEach((item: unknown, key: unknown) => {
+      entries.push([String(key), jsonValue(item)]);
+    });
+    return Object.fromEntries(entries);
+  }
+  if (Array.isArray(value)) {
+    return value.map(jsonValue);
+  }
+  if (value !== null && typeof value === 'object') {
+    const entries: [string, unknown][] = [];
+    for (const key of Object.keys(value)) {
+      entries.push([key, jsonValue(Reflect.get(value, key))]);
+    }
+    return Object.fromEntries(entries);
+  }
+  return value;
+}
+
+function jsonText(value: unknown): string | undefined {
+  if (typeof value === 'number') {
+    if (Object.is(value, -0)) {
+      return '-0.0';
+    }
+    if (Number.isNaN(value)) {
+      // JSON has no non-finite numeric literals, so preserve their names.
+      return '"NaN"';
+    }
+    if (value === Infinity) {
+      return '"Infinity"';
+    }
+    if (value === -Infinity) {
+      return '"-Infinity"';
+    }
+    return String(value);
+  }
+  if (Array.isArray(value)) {
+    return '[' + value.map((item) => jsonText(item) ?? 'null').join(',') + ']';
+  }
+  if (value !== null && typeof value === 'object') {
+    const entries: string[] = [];
+    for (const key of Object.keys(value)) {
+      const item = jsonText(Reflect.get(value, key));
+      if (item !== undefined) {
+        entries.push(`${JSON.stringify(key)}:${item}`);
+      }
+    }
+    return `{${entries.join(',')}}`;
+  }
+  return JSON.stringify(value);
+}
+
 function json(value: unknown): string {
-  return JSON.stringify(value, (_key, item: unknown): unknown => {
-    if (typeof item === 'bigint') {
-      return String(item);
-    }
-    if (item instanceof Map) {
-      const entries: ReadonlyMap<unknown, unknown> = item;
-      return Object.fromEntries(entries);
-    }
-    if (item instanceof Uint8Array) {
-      return Array.from(item);
-    }
-    return item;
-  });
+  return jsonText(jsonValue(value)) ?? 'null';
 }
 
 export function metadataScanTable(
@@ -153,6 +216,37 @@ export function metadataScanTable(
   name: IcebergMetadataTable,
   selection?: IcebergSnapshotSelection,
 ): IcebergScanTable | undefined {
+  if (name === 'properties') {
+    const properties = table.metadata?.properties ?? {};
+    const entries = Object.entries(properties);
+    return {
+      schema: {
+        fields: [
+          { name: 'key', type: 'string' },
+          { name: 'value', type: 'string' },
+        ],
+      },
+      async *scanColumns({ columns, signal }) {
+        const positions = columns.map((column) => column === 'key' ? 0 : 1);
+        const values = entries.map(([key, value]) => [key, value]);
+        for (
+          let start = 0;
+          start < values.length;
+          start += icebergScanBatchSize
+        ) {
+          signal?.throwIfAborted();
+          const rows = values.slice(start, start + icebergScanBatchSize);
+          yield {
+            rowCount: rows.length,
+            columns: Object.fromEntries(columns.map((column, index) => [
+              column,
+              rows.map((row) => row[positions[index]!]),
+            ])),
+          };
+        }
+      },
+    };
+  }
   const scan = table.scanMetadata?.bind(table);
   if (!scan) {
     return;

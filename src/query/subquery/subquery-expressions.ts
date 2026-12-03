@@ -7,6 +7,7 @@ import {
 } from '../../expression/expression.ts';
 import type { Evaluate, ScopeColumn } from '../../expression/expression.ts';
 import type {
+  ComparisonOp,
   Expr,
   ExprRef,
   SelectFromStatement,
@@ -138,6 +139,20 @@ export function collect(statement: SelectFromStatement): Subquery[] {
         statement: expression.right,
         kind: expression.op,
         operand: expression.left,
+        skipped,
+      });
+    } else if (
+      expression.type === 'binary' &&
+      expression.quantifier &&
+      isQuery(expression.right)
+    ) {
+      visit(expression.left, skipped);
+      result.push({
+        expression,
+        statement: expression.right,
+        kind: expression.quantifier,
+        operand: expression.left,
+        comparison: expression.op as ComparisonOp,
         skipped,
       });
     } else if (isQuery(expression)) {

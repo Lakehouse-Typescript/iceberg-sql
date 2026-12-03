@@ -1,4 +1,4 @@
-import { invalidArgument, SqlError } from '../shared/errors.ts';
+import { invalidArgument } from '../shared/errors.ts';
 import {
   columnIndex, compileExpression, compilePredicate,
 } from '../expression/expression.ts';
@@ -16,6 +16,10 @@ import type { Relation } from '../query-plan/plan.ts';
 import type { Assignment, Expr, MutationStatement } from '../parser/ast.ts';
 import type { TableProvider } from '../table-source/source.ts';
 import { truth } from '../values/values.ts';
+import type { SubqueryExpression } from '../expression/expression-context.ts';
+import {
+  prepareSubqueriesInExpression,
+} from '../query/subquery/subquery-evaluate.ts';
 import { requireValue } from '../shared/require-value.ts';
 import type { SqlRow, SqlType, SqlValue } from '../values/values.ts';
 
@@ -28,10 +32,17 @@ type MergeKeys = readonly {
   column: string;
   index: number;
   sourceType?: SqlType;
+  nullsMatch: boolean;
 }[];
 
 export type MutationRequest = (
-  | { type: 'delete'; where: ScanPredicate }
+  | {
+      type: 'delete';
+      where: ScanPredicate;
+      whereAfterBind?: () => ScanPredicate | undefined;
+      bind?: (signal?: AbortSignal) => Promise<void>;
+      prepare?: (row: SqlRow, signal?: AbortSignal) => Promise<void>;
+    }
   | {
       type: 'update';
       where: ScanPredicate;
@@ -45,6 +56,7 @@ export type MutationRequest = (
       matched?: (target: SqlRow, source: SqlRow) => RowAction | undefined;
       bySource?: (target: SqlRow) => RowAction | undefined;
       byTarget?: (source: SqlRow) => RowPatch | undefined;
+      whenMatchedIsUnconditionalDelete?: boolean;
     }
 ) & {
   signal?: AbortSignal | undefined;
@@ -143,7 +155,7 @@ function mergeKeys(
   const keys = conjunctions(on).map((term) => {
     if (
       term.type !== 'binary' ||
-      term.op !== '=' ||
+      (term.op !== '=' && term.op !== 'IS NOT DISTINCT FROM') ||
       term.left.type !== 'ref' ||
       term.right.type !== 'ref'
     ) {
@@ -166,6 +178,7 @@ function mergeKeys(
       index: sourceIndex - target.length,
       sourceType: requireValue(all[sourceIndex], 'Missing MERGE source column')
         .type,
+      nullsMatch: term.op === 'IS NOT DISTINCT FROM',
     };
   });
   unique(keys.map(({ column }) => column));
@@ -193,6 +206,12 @@ function merge(
 ): MutationRequest {
   const all = [...target, ...source.columns];
   const keys = mergeKeys(statement.on, target, source.columns);
+  const matchedClauses = statement.actions.filter(
+    ({ match }) => match === 'matched',
+  );
+  const whenMatchedIsUnconditionalDelete =
+    matchedClauses.length === 1 && !matchedClauses[0]?.when &&
+    matchedClauses[0]?.action.type === 'delete';
   const matches: {
     test: Evaluate | undefined;
     apply(row: SqlRow): RowAction;
@@ -262,6 +281,9 @@ function merge(
     ...(unmatchedTarget.length && {
       byTarget: (source: SqlRow) => chooseAction(unmatchedTarget, source),
     }),
+    ...(whenMatchedIsUnconditionalDelete && {
+      whenMatchedIsUnconditionalDelete: true,
+    }),
   };
 }
 
@@ -273,6 +295,7 @@ export function mutationRequest(
   signal?: AbortSignal,
   updateOptions?: { readonly columnFiles?: boolean },
   maxStringLength?: number,
+  subqueries?: ReadonlyMap<Expr, SubqueryExpression>,
 ): MutationRequest {
   const { alias, schema, name } = statement.target;
   const target = provider.columns
@@ -294,7 +317,7 @@ export function mutationRequest(
     );
     return branch === undefined ? request : { ...request, branch };
   }
-  const context = { columns: target, parameters, maxStringLength };
+  const context = { columns: target, parameters, maxStringLength, subqueries };
   let where: ScanPredicate;
   if (statement.where) {
     const translated = translatePredicate(
@@ -302,22 +325,62 @@ export function mutationRequest(
       target,
       parameters,
     );
-    if (!translated?.exact) {
-      throw new SqlError(
-        'UNSUPPORTED_FEATURE',
-        'Row mutation requires a WHERE predicate that Iceberg can ' +
-          'evaluate exactly',
-      );
-    } else {
+    if (translated?.exact) {
       where = translated.predicate;
+    } else {
+      const evaluate = compilePredicate(statement.where, context);
+      where = {
+        op: 'runtime',
+        evaluate: (row) => truth(evaluate(row as SqlRow)) === true,
+      };
     }
   } else {
     where = allRowsPredicate(target);
   }
   if (statement.type === 'delete') {
+    const whereAfterBind = statement.where && subqueries?.size
+      ? () => {
+        const membershipValues = new Map<Expr, readonly SqlValue[]>();
+        for (const [expression, subquery] of subqueries) {
+          const values = subquery.membershipValues?.();
+          if (values !== undefined) {
+            membershipValues.set(expression, values);
+          }
+        }
+        if (!membershipValues.size) {
+          return;
+        }
+        const translated = translatePredicate(
+          statement.where,
+          target,
+          parameters,
+          'where',
+          membershipValues,
+        );
+        return translated?.exact ? translated.predicate : undefined;
+      }
+      : undefined;
     return {
       type: 'delete',
       where,
+      ...(whereAfterBind && { whereAfterBind }),
+      ...(subqueries?.size && {
+        bind: async (signal) => {
+          for (const subquery of subqueries.values()) {
+            if (!subquery.outerExpressions.length) {
+              await subquery.bind?.(signal);
+            }
+          }
+        },
+        prepare: async (row, signal) => {
+          for (const subquery of subqueries.values()) {
+            if (subquery.outerExpressions.length) {
+              await subquery.bind?.(signal, [row]);
+            }
+          }
+          await prepareSubqueriesInExpression(statement.where!, row, context);
+        },
+      }),
       signal,
       ...(branch !== undefined && { branch }),
     };

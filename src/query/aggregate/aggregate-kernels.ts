@@ -10,12 +10,12 @@ import type {
   AggregateName,
 } from './aggregate-functions.ts';
 import { statisticsArity, statisticsKernel } from './aggregate-statistics.ts';
+import type { StatisticsName } from './aggregate-statistics.ts';
 import {
   arithmetic,
   compare,
   decimal,
   exactInteger,
-  isDecimal,
   isInterval,
   keyPart,
   power10,
@@ -24,6 +24,7 @@ import {
   sqlNumber,
   truth,
 } from '../../values/values.ts';
+import { asDecimal } from '../../values/values-core.ts';
 import type { SqlType, SqlValue } from '../../values/values.ts';
 import { decimalAggregateType } from '../../values/decimal-type.ts';
 import { valueBytes } from '../../runtime/working-memory.ts';
@@ -133,9 +134,6 @@ function decimalSumKernel(
     }
   }
   function checkSumRange(state: DecimalSumState) {
-    if (state.scale === undefined) {
-      return;
-    }
     if (typeof state.coefficient === 'number') {
       if (numberLimit > Number.MAX_SAFE_INTEGER) {
         return;
@@ -171,14 +169,7 @@ function decimalSumKernel(
       if (value === null) {
         return;
       }
-      const promoted = promoteValue(value, 'decimal');
-      if (!isDecimal(promoted)) {
-        throw new SqlError(
-          'INTERNAL_ERROR',
-          'Expected a decimal aggregate value',
-        );
-      }
-      const { coefficient, scale } = promoted;
+      const { coefficient, scale } = asDecimal(value);
       accumulate(state, coefficient, scale);
       checkSumRange(state);
       if (mean) {
@@ -498,7 +489,7 @@ export function aggregateKernel(
       if (!dimensions) {
         throw new SqlError('INTERNAL_ERROR', `Unknown aggregate: ${name}`);
       }
-      return statisticsKernel(name, dimensions);
+      return statisticsKernel(name as StatisticsName);
     }
   }
 }

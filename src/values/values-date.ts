@@ -36,7 +36,7 @@ function validCivilDate(year: bigint, month: number, day: number): boolean {
     31, leap ? 29 : 28, 31, 30, 31, 30,
     31, 31, 30, 31, 30, 31,
   ][month - 1];
-  return monthLength !== undefined && day <= monthLength;
+  return day <= monthLength!;
 }
 
 export function dateParts(value: SqlDate) {
@@ -74,9 +74,9 @@ export function date(value: string | number): SqlDate {
   if (!match) {
     throw invalidArgument(`Invalid date: ${value}`);
   }
-  const year = BigInt(match[1] ?? '0');
-  const month = Number(match[2]);
-  const day = Number(match[3]);
+  const year = BigInt(match[1]!);
+  const month = Number(match[2]!);
+  const day = Number(match[3]!);
   if (!validCivilDate(year, month, day)) {
     throw invalidArgument(`Invalid date: ${value}`);
   }
@@ -104,6 +104,78 @@ export function addMonths(value: SqlDate, months: number | bigint): SqlDate {
   return date(Number(shifted));
 }
 
+function safeDate(days: bigint): SqlDate {
+  if (
+    days > BigInt(Number.MAX_SAFE_INTEGER) ||
+    days < BigInt(Number.MIN_SAFE_INTEGER)
+  ) {
+    throw invalidArgument('Date is outside the supported range');
+  }
+  return date(Number(days));
+}
+
+export function makeDate(year: number, month: number, day: number): SqlDate {
+  if (!Number.isSafeInteger(year) || !Number.isSafeInteger(month) ||
+    !Number.isSafeInteger(day) || !validCivilDate(BigInt(year), month, day)) {
+    throw invalidArgument('Invalid date parts');
+  }
+  return safeDate(daysFromCivil(BigInt(year), month, day));
+}
+
+export function lastDayOfMonth(value: SqlDate): SqlDate {
+  const { year, month } = dateParts(value);
+  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  const lastDay = days[month - 1]!;
+  return safeDate(daysFromCivil(BigInt(year), month, lastDay));
+}
+
+/** Monday = 1 through Sunday = 7, following the ISO date field convention. */
+export function isoDayOfWeek(value: SqlDate): number {
+  return Number(((BigInt(value.day) + 3n) % 7n + 7n) % 7n) + 1;
+}
+
+export function dayOfYear(value: SqlDate): number {
+  const parts = dateParts(value);
+  let result = parts.day;
+  for (let month = 1; month < parts.month; month++) {
+    const leap = parts.year % 4 === 0 &&
+      (parts.year % 100 !== 0 || parts.year % 400 === 0);
+    const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    result += days[month - 1]!;
+  }
+  return result;
+}
+
+export function isoWeekOfYear(value: SqlDate): number {
+  const parts = dateParts(value);
+  const leap = parts.year % 4 === 0 &&
+    (parts.year % 100 !== 0 || parts.year % 400 === 0);
+  const yearLength = leap ? 366 : 365;
+  const ordinal = dayOfYear(value);
+  const januaryFourth = BigInt(value.day - ordinal + 4);
+  const weekday = ((januaryFourth + 3n) % 7n + 7n) % 7n;
+  const firstWeek = januaryFourth - weekday;
+  const current = BigInt(value.day);
+  if (current < firstWeek) {
+    const previousYear = parts.year - 1;
+    const previousLeap = previousYear % 4 === 0 &&
+      previousYear % 100 !== 0;
+    const previousJanuaryFourth = januaryFourth -
+      BigInt(previousLeap ? 366 : 365);
+    const previousWeekday =
+      ((previousJanuaryFourth + 3n) % 7n + 7n) % 7n;
+    const previousFirstWeek = previousJanuaryFourth - previousWeekday;
+    return Number((current - previousFirstWeek) / 7n) + 1;
+  }
+  const nextJanuaryFourth = januaryFourth + BigInt(yearLength);
+  const nextWeekday = ((nextJanuaryFourth + 3n) % 7n + 7n) % 7n;
+  const nextFirstWeek = nextJanuaryFourth - nextWeekday;
+  return current >= nextFirstWeek
+    ? 1
+    : Number((current - firstWeek) / 7n) + 1;
+}
+
 export function castDate(value: string): SqlDate {
   const input = value.trim();
   const match =
@@ -114,19 +186,13 @@ export function castDate(value: string): SqlDate {
   if (match[4]) {
     timestampText(input);
   }
-  const year = BigInt(match[1] ?? '0');
+  const year = BigInt(match[1]!);
   const month = Number(match[2] ?? 1);
   const day = Number(match[3] ?? 1);
   if (!validCivilDate(year, month, day)) {
     throw invalidArgument(`Invalid date: ${value}`);
   }
   const days = daysFromCivil(year, month, day);
-  if (
-    days > BigInt(Number.MAX_SAFE_INTEGER) ||
-    days < BigInt(Number.MIN_SAFE_INTEGER)
-  ) {
-    throw invalidArgument(`Invalid date: ${value}`);
-  }
   return date(Number(days));
 }
 

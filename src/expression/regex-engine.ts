@@ -45,9 +45,6 @@ export function compileRegex(
   const compiled = new CompiledRegex(
     instructions, start, groupCount, parser.groupNames,
   );
-  if (compiled.stateCount > maximumCachedStates) {
-    return compiled;
-  }
   while (
     regexCache.size >= maximumCachedEntries ||
     cachedStates > maximumCachedStates - compiled.stateCount

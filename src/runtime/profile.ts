@@ -9,6 +9,10 @@ import { requireValue } from '../shared/require-value.ts';
 import { inheritWorkingMemory } from './working-memory.ts';
 import { checkResultRows, inheritScanBudget } from './query-limits.ts';
 import { disableCooperativeYields } from './cooperative.ts';
+import {
+  disposeLinkedAbortSignal,
+  linkAbortSignal,
+} from '../shared/linked-abort-signal.ts';
 
 interface ScanProfile {
   bytesRead: bigint;
@@ -320,8 +324,7 @@ export async function analyzePlan(
   maxResultRows?: number,
 ): Promise<AnalyzedPlanStep> {
   const profile = new Map<PlanStep, OperatorProfile>();
-  const localSignal = new AbortController().signal;
-  const scoped = signal ? AbortSignal.any([signal, localSignal]) : localSignal;
+  const scoped = linkAbortSignal(signal);
   if (!signal) {
     disableCooperativeYields(scoped);
   }
@@ -388,6 +391,7 @@ export async function analyzePlan(
     };
   } finally {
     profiles.delete(scoped);
+    disposeLinkedAbortSignal(scoped);
   }
 }
 

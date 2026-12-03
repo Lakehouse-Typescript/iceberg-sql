@@ -6,15 +6,15 @@ import type {
 } from './aggregate-functions.ts';
 import { sqlNumber } from '../../values/values.ts';
 
-const univariate = new Set<AggregateName>([
+const univariateNames = [
   'var_pop',
   'var_samp',
   'stddev_pop',
   'stddev_samp',
   'skewness',
   'kurtosis',
-]);
-const bivariate = new Set<AggregateName>([
+] as const satisfies readonly AggregateName[];
+const bivariateNames = [
   'covar_pop',
   'covar_samp',
   'corr',
@@ -26,13 +26,27 @@ const bivariate = new Set<AggregateName>([
   'regr_sxx',
   'regr_sxy',
   'regr_syy',
-]);
+] as const satisfies readonly AggregateName[];
+type UnivariateAggregate = typeof univariateNames[number];
+type BivariateAggregate = typeof bivariateNames[number];
+export type StatisticsName = UnivariateAggregate | BivariateAggregate;
+
+const univariate = new Set<AggregateName>(univariateNames);
+const bivariate = new Set<AggregateName>(bivariateNames);
+
+function isUnivariate(name: AggregateName): name is UnivariateAggregate {
+  return univariate.has(name);
+}
+
+function isBivariate(name: AggregateName): name is BivariateAggregate {
+  return bivariate.has(name);
+}
 
 export function statisticsArity(name: AggregateName): 1 | 2 | undefined {
-  if (univariate.has(name)) {
+  if (isUnivariate(name)) {
     return 1;
   }
-  if (bivariate.has(name)) {
+  if (isBivariate(name)) {
     return 2;
   }
 }
@@ -45,7 +59,7 @@ interface Moments {
   m4: number;
 }
 
-function oneVariable(name: AggregateName): AggregateKernel<Moments> {
+function oneVariable(name: UnivariateAggregate): AggregateKernel<Moments> {
   const highMoments = name === 'kurtosis' || name === 'skewness';
   return {
     create: () => ({ count: 0, mean: 0, m2: 0, m3: 0, m4: 0 }),
@@ -118,11 +132,6 @@ function oneVariable(name: AggregateName): AggregateKernel<Moments> {
             : (Math.sqrt(count) * m3) / Math.pow(m2, 1.5);
         case 'kurtosis':
           return m2 === 0 ? null : (count * m4) / (m2 * m2) - 3;
-        default:
-          throw new SqlError(
-            'INTERNAL_ERROR',
-            `Invalid univariate aggregate: ${name}`,
-          );
       }
     },
   };
@@ -137,7 +146,7 @@ interface PairMoments {
   xy: number;
 }
 
-function twoVariables(name: AggregateName): AggregateKernel<PairMoments> {
+function twoVariables(name: BivariateAggregate): AggregateKernel<PairMoments> {
   return {
     create: () => ({ count: 0, meanX: 0, meanY: 0, xx: 0, yy: 0, xy: 0 }),
     add(state, value, other) {
@@ -217,21 +226,15 @@ function twoVariables(name: AggregateName): AggregateKernel<PairMoments> {
             return 1;
           }
           return Math.pow(xy / Math.sqrt(xx) / Math.sqrt(yy), 2);
-        default:
-          throw new SqlError(
-            'INTERNAL_ERROR',
-            `Invalid bivariate aggregate: ${name}`,
-          );
       }
     },
   };
 }
 
 export function statisticsKernel(
-  name: AggregateName,
-  dimensions: 1 | 2,
+  name: StatisticsName,
 ): AggregateKernel<object> {
-  return dimensions === 1
+  return isUnivariate(name)
     ? eraseAggregateState(oneVariable(name))
     : eraseAggregateState(twoVariables(name));
 }

@@ -26,7 +26,7 @@ import { requireValue } from '../../shared/require-value.ts';
 export interface Coefficient {
   readonly scale: number;
   readonly literal?: ExactCoefficient;
-  bind?(vectors: readonly ColumnVector[]): BoundCoefficientReader;
+  bind(vectors: readonly ColumnVector[]): BoundCoefficientReader;
   read(
     vectors: readonly ColumnVector[],
     index: number,
@@ -195,9 +195,6 @@ function rowBinaryCoefficient(
   const scale = expr.op === '*'
     ? left.scale + right.scale
     : Math.max(left.scale, right.scale);
-  if (type.scale !== scale) {
-    return;
-  }
   const readLeft = scaledRowReader(
     left,
     expr.op === '*' ? left.scale : scale,
@@ -364,7 +361,6 @@ function binaryCoefficient(
   const result = decimalExpressionType(expr, context);
   if (
     !result ||
-    result.scale !== scale ||
     result.precision === maximumDecimalPrecision
   ) {
     return;
@@ -454,8 +450,7 @@ function scaledBoundReader(
   scale: number,
   vectors: readonly ColumnVector[],
 ): BoundCoefficientReader {
-  const read = value.bind?.(vectors) ??
-    ((index: number) => value.read(vectors, index));
+  const read = value.bind(vectors);
   if (value.scale === scale) {
     return read;
   }

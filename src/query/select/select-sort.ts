@@ -7,7 +7,9 @@ import { measureBatches, measureRows } from '../../runtime/profile.ts';
 import { cooperativeYieldsDisabled } from '../../runtime/cooperative.ts';
 import { hasScanBudget } from '../../runtime/query-limits.ts';
 import { hasExplicitWorkingMemoryLimit } from '../../runtime/working-memory.ts';
-import { distinctRows, projectRows } from './select-stream.ts';
+import {
+  canonicalDistinctRow, distinctRows, projectRows,
+} from './select-stream.ts';
 import type { SqlRows } from './select-stream.ts';
 import type { PreparedSelect, SelectStages } from './select-planner.ts';
 
@@ -48,7 +50,7 @@ export function projectResult(
     return distinctStep
       ? measureRows(
           distinctStep,
-          distinctRows(rows, (row) => row, signal),
+          distinctRows(rows, (row) => row, signal, canonicalDistinctRow),
           signal,
         )
       : rows;
@@ -61,7 +63,12 @@ export function projectResult(
   const rows = distinctStep
     ? measureRows(
         distinctStep,
-        distinctRows(projected, ({ row }) => row, signal),
+        distinctRows(
+          projected,
+          ({ row }) => row,
+          signal,
+          (item) => ({ ...item, row: canonicalDistinctRow(item.row) }),
+        ),
         signal,
       )
     : projected;

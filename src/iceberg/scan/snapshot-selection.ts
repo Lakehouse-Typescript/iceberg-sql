@@ -2,7 +2,7 @@ import { invalidArgument } from '../../shared/errors.ts';
 import { compileExpression } from '../../expression/expression.ts';
 import { exactLong } from '../table-metadata.ts';
 import type {
-  IcebergRangeRead, IcebergSnapshotSelection,
+  IcebergRangeRead,
 } from '../../table-source/source.ts';
 import type {
   Expr, SnapshotClause, SnapshotRangeClause,
@@ -14,10 +14,31 @@ import {
 import { isDate, isTimestamp } from '../../values/values.ts';
 import type { SqlRow } from '../../values/values.ts';
 
+type ExactVersionSelection =
+  | { readonly snapshotId: bigint; readonly ref?: never }
+  | { readonly ref: string; readonly snapshotId?: never };
+type ExactTimestampSelection = { readonly asOf: bigint };
+type ExactSnapshotSelection =
+  | ExactVersionSelection
+  | ExactTimestampSelection;
+
+export function snapshotSelection(
+  clause: SnapshotClause & { readonly kind: 'version' },
+  parameters: SqlRow,
+): ExactVersionSelection;
+export function snapshotSelection(
+  clause: SnapshotClause & { readonly kind: 'timestamp' },
+  parameters: SqlRow,
+): ExactTimestampSelection;
 export function snapshotSelection(
   clause: SnapshotClause,
   parameters: SqlRow,
-): IcebergSnapshotSelection {
+): ExactSnapshotSelection;
+
+export function snapshotSelection(
+  clause: SnapshotClause,
+  parameters: SqlRow,
+): ExactSnapshotSelection {
   const value = compileExpression(clause.value, { columns: [], parameters })(
     [],
   );
@@ -73,10 +94,7 @@ export function snapshotRangeSelection(
     if (resolved.ref !== undefined) {
       return resolved.ref;
     }
-    if (resolved.snapshotId === undefined) {
-      throw invalidArgument('Choose a snapshot ID or reference for the range');
-    }
-    return BigInt(resolved.snapshotId);
+    return resolved.snapshotId;
   };
   const updates =
     computeUpdates &&

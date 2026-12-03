@@ -2,7 +2,6 @@ import { invalidArgument, SqlError } from '../shared/errors.ts';
 import { formatDecimal } from './decimal-format.ts';
 export { formatDecimal } from './decimal-format.ts';
 import { fixedWidthClockFieldDigits } from '../shared/numeric-constants.ts';
-import { structFieldOrder } from './struct-field-order.ts';
 import {
   maximumDecimalExponent,
   maximumDecimalPrecision,
@@ -22,8 +21,9 @@ import {
   convertInterval,
   formatInterval,
   isIntervalType,
+  toCalendarInterval,
 } from './interval.ts';
-import type { SqlInterval, SqlIntervalType } from './interval.ts';
+import type { SqlInterval, SqlIntervalSqlType } from './interval.ts';
 import type { SqlFile } from './values-file.ts';
 import {
   castBooleanText, castFloating, sparkDoubleString,
@@ -31,6 +31,7 @@ import {
 import {
   castDate, formatDate,
 } from './values-date.ts';
+import { formatNestedSqlString, typeName } from './values-format-nested.ts';
 
 export {
   castDate, date, dateParts, dateYear, formatDate,
@@ -118,7 +119,7 @@ export type SqlType =
   | 'list'
   | 'map'
   | 'unknown'
-  | SqlIntervalType;
+  | SqlIntervalSqlType;
 
 export {
   checkComparable,
@@ -141,7 +142,7 @@ export function decimal(value: string | bigint, scale = 0): Decimal {
     throw invalidArgument(`Invalid decimal: ${value}`);
   }
   const fraction = match[3] ?? '';
-  const coefficient = BigInt(match[1] + (match[2] + fraction || '0'));
+  const coefficient = BigInt(match[1]! + match[2]! + fraction);
   const places = fraction.length - Number(match[4] ?? 0);
   if (
     !Number.isSafeInteger(places) ||
@@ -293,66 +294,6 @@ function formatTime({ microseconds }: SqlTime): string {
   return fraction ? `${clock}.${fraction}` : clock;
 }
 
-function typeProperty(type: unknown, key: string): unknown {
-  return typeof type === 'object' && type !== null
-    ? Reflect.get(type, key)
-    : undefined;
-}
-
-function typeName(type: unknown): string | undefined {
-  if (typeof type === 'string') {
-    return type;
-  }
-  const name = typeProperty(type, 'type');
-  return typeof name === 'string' ? name : undefined;
-}
-
-function childType(type: unknown, key: string): unknown {
-  if (typeName(type) === 'struct') {
-    const fields = typeProperty(type, 'fields');
-    if (Array.isArray(fields)) {
-      const records: readonly unknown[] = fields;
-      const field = records.find((item) =>
-        typeProperty(item, 'name') === key,
-      );
-      return typeProperty(field, 'type');
-    }
-  }
-  return typeProperty(type, key);
-}
-
-function nestedSqlString(value: SqlValue, type?: unknown): string {
-  if (value === null) {
-    return 'null';
-  }
-  if (typeof value === 'number' && typeName(type) === 'double') {
-    return sparkDoubleString(value);
-  }
-  if (isStruct(value)) {
-    return `{${structFieldOrder(value).map((name) =>
-      nestedSqlString(
-        value.fields[name] ?? null,
-        childType(type, name),
-      ),
-    ).join(', ')}}`;
-  }
-  if (isList(value)) {
-    const element = childType(type, 'element');
-    return `[${value.elements.map((item) =>
-      nestedSqlString(item, element),
-    ).join(', ')}]`;
-  }
-  if (isMap(value)) {
-    const key = childType(type, 'key');
-    const itemType = childType(type, 'value');
-    return `{${value.entries.map(([entryKey, item]) =>
-      `${nestedSqlString(entryKey, key)} -> ` +
-      nestedSqlString(item, itemType),
-    ).join(', ')}}`;
-  }
-  return sqlString(value);
-}
-
 export function sqlString(
   value: Exclude<SqlValue, null>,
   nestedType?: unknown,
@@ -382,13 +323,13 @@ export function sqlString(
     }
   }
   if (isStruct(value)) {
-    return nestedSqlString(value, nestedType);
+    return formatNestedSqlString(value, nestedType, sqlString);
   }
   if (isList(value)) {
-    return nestedSqlString(value, nestedType);
+    return formatNestedSqlString(value, nestedType, sqlString);
   }
   if (isMap(value)) {
-    return nestedSqlString(value, nestedType);
+    return formatNestedSqlString(value, nestedType, sqlString);
   }
   if (typeof value === 'number' && typeName(nestedType) === 'double') {
     return sparkDoubleString(value);
@@ -531,7 +472,11 @@ export function promoteValue(value: SqlValue, type: SqlType): SqlValue {
       ? castInteger(value, signed64Bits)
       : exactInteger(value);
   }
-  if (isIntervalType(type) && isInterval(value)) {
+  if (type === 'calendar_interval' && isInterval(value)) {
+    return toCalendarInterval(value);
+  }
+  if (isIntervalType(type) && isInterval(value) &&
+    value.type !== 'calendar_interval') {
     return convertInterval(value, type);}
   return value;
 }

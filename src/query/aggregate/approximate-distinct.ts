@@ -1,6 +1,7 @@
 import type { AggregateKernel } from './aggregate-functions.ts';
 import type { SqlValue } from '../../values/values.ts';
 import { keyPart } from '../../values/values.ts';
+import { requireValue } from '../../shared/require-value.ts';
 
 const precision = 10;
 const registerCount = 1 << precision;
@@ -79,7 +80,10 @@ export function approximateDistinctKernel(
       const hash = hash64(value);
       const index = registerIndex(hash);
       const rank = registerRank(hash);
-      if (rank > (registers[index] ?? 0)) {
+      const previous = requireValue(
+        registers[index], 'Missing approximate distinct register',
+      );
+      if (rank > previous) {
         registers[index] = rank;
       }
     },
@@ -102,8 +106,12 @@ export function approximateDistinctKernel(
       const registers = leftRegisters.slice();
       for (let index = 0; index < registerCount; index++) {
         registers[index] = Math.max(
-          registers[index] ?? 0,
-          rightRegisters[index] ?? 0,
+          requireValue(
+            registers[index], 'Missing approximate distinct register',
+          ),
+          requireValue(
+            rightRegisters[index], 'Missing approximate distinct register',
+          ),
         );
       }
       return { registers };

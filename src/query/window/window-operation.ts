@@ -13,7 +13,6 @@ import type { ExprCall, WindowSpecification } from '../../parser/ast.ts';
 import { promoteValue } from '../../values/values.ts';
 import type { SqlRow, SqlValue } from '../../values/values.ts';
 import { integer, search } from './window-frame.ts';
-import { requireValue } from '../../shared/require-value.ts';
 import type { MemoryReservation } from '../../runtime/working-memory.ts';
 import { memoryEstimateBytes } from '../../runtime/memory-estimates.ts';
 import {
@@ -91,7 +90,7 @@ function firstNonNull(
   inclusive: boolean,
 ): number {
   return search(sorted.length, (index) => {
-    const value = requireValue(sorted[index], 'Missing window value index');
+    const value = sorted[index]!;
     return inclusive ? value <= boundary : value < boundary;
   });
 }
@@ -103,10 +102,8 @@ function navigation(
 ): WindowOperation {
   validateArity(call, 1, 3);
   const [operand, distance, missing] = call.args;
-  const input = compileExpression(
-    requireValue(operand, 'Missing window navigation operand'),
-    context,
-  );
+  const operandExpression = operand!;
+  const input = compileExpression(operandExpression, context);
   const offset = distance ? compileExpression(distance, context) : () => 1;
   const fallback = missing ? compileExpression(missing, context) : () => null;
   const type = expressionType(call, context);
@@ -117,17 +114,13 @@ function navigation(
     return promoteValue(fallback(row), type);
   };
   return async (rows, _frame, signal, memory) => {
-    const operandExpression = requireValue(
-      operand,
-      'Missing window navigation operand',
-    );
     if (
       !call.ignoreNulls &&
       operandExpression.type === 'ref' &&
       !context.computed?.has(operandExpression)
     ) {
       return async (position) => {
-        const row = requireValue(rows[position], 'Missing window row');
+        const row = rows[position]!;
         const steps =
           integer(offset(row), name, -Number.MAX_SAFE_INTEGER) *
           (name === 'lag' ? -1 : 1);
@@ -153,12 +146,12 @@ function navigation(
       ? await nonNullPositions(values, signal, memory)
       : undefined;
     return async (position) => {
-      const row = requireValue(rows[position], 'Missing window row');
+      const row = rows[position]!;
       const steps =
         integer(offset(row), name, -Number.MAX_SAFE_INTEGER) *
         (name === 'lag' ? -1 : 1);
       if (!steps) {
-        return requireValue(values[position], 'Missing current window value');
+        return values[position]!;
       }
       let index: number | undefined = position + steps;
       if (valid) {
@@ -167,7 +160,7 @@ function navigation(
         index = valid[base + steps - Number(signed)];
       }
       return index !== undefined && index >= 0 && index < values.length
-        ? requireValue(values[index], 'Missing window navigation value')
+        ? values[index]!
         : await fallbackValue(row);
     };
   };
@@ -186,7 +179,7 @@ async function readValues(
     if (cooperativeYieldDue(signal, index + 1)) {
       await cooperativeYield(signal);
     }
-    const row = requireValue(rows[index], 'Missing window row');
+    const row = rows[index]!;
     if (prepare) {
       await prepare(row);
     }
@@ -220,7 +213,7 @@ function positiveOffset(
   context: ExpressionContext,
   index: number,
 ): number {
-  const offset = requireValue(call.args[index], 'Missing window offset');
+  const offset = call.args[index]!;
   const evaluate = compileExpression(offset, { ...context, columns: [] });
   return integer(evaluate([]), call.function.name, 1);
 }
@@ -230,7 +223,7 @@ function nthValue(
   context: ExpressionContext,
 ): WindowOperation {
   validateArity(call, 2);
-  const operand = requireValue(call.args[0], 'Missing NTH_VALUE operand');
+  const operand = call.args[0]!;
   const input = compileExpression(operand, context);
   const type = expressionType(call, context);
   const ordinal = positiveOffset(call, context, 1);
@@ -255,7 +248,7 @@ function nthValue(
         ? valid[firstNonNull(valid, start, false) + ordinal - 1]
         : start + ordinal - 1;
       return index !== undefined && index >= start && index < end
-        ? requireValue(values[index], 'Missing NTH_VALUE result')
+        ? values[index]!
         : null;
     };
   };

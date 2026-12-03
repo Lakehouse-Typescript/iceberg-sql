@@ -10,10 +10,14 @@ function likePattern(
   ignoreCase: boolean,
 ): CompiledRegex {
   const tokens: string[] = [];
-  for (let index = 0; index < pattern.length; index++) {
-    let char = pattern.charAt(index);
+  const characters = Array.from(pattern);
+  for (let index = 0; index < characters.length; index++) {
+    let char = characters[index]!;
     if (char === escape) {
-      char = pattern.charAt(++index);
+      char = characters[++index] ?? '';
+      if (!char) {
+        throw invalidArgument('Invalid escape sequence in LIKE pattern');
+      }
       if (char !== escape && char !== '%' && char !== '_') {
         throw invalidArgument('Invalid escape sequence in LIKE pattern');
       }
@@ -56,8 +60,8 @@ function constantLike(
     return (value) => value === pattern;
   }
   const segments = pattern.split('%');
-  const prefix = segments.shift() ?? '';
-  const suffix = segments.pop() ?? '';
+  const prefix = segments.shift()!;
+  const suffix = segments.pop()!;
   const middle = segments.filter(Boolean);
   return (value) => {
     const end = value.length - suffix.length;
@@ -85,18 +89,26 @@ export function likeEvaluator<Input>(
   expression: Extract<Expr, { type: 'binary' }>,
   left: Evaluate<Input>,
   right: Evaluate<Input>,
+  escapeValue?: Evaluate<Input>,
 ): Evaluate<Input> {
   const ignoreCase = op.endsWith('ILIKE');
   const negate = op.startsWith('NOT');
-  const escape = expression.escape ?? '\\';
+  let staticEscape: string | undefined;
+  if (expression.escape?.type === 'string') {
+    staticEscape = expression.escape.value;
+  } else if (expression.escape === undefined) {
+    staticEscape = '\\';
+  }
   const normalizedPattern = (pattern: string) =>
     ignoreCase ? pattern.toLowerCase() : pattern;
   const normalizedValue = (value: string) =>
     ignoreCase ? value.toLowerCase() : value;
-  const constant =
-    expression.right.type === 'string'
-      ? constantLike(normalizedPattern(expression.right.value), escape, false)
-      : undefined;
+  const constant = expression.right.type === 'string' &&
+    staticEscape !== undefined
+    ? constantLike(
+      normalizedPattern(expression.right.value), staticEscape, false,
+    )
+    : undefined;
   if (constant) {
     return (row) => {
       const value = left(row);
@@ -112,11 +124,19 @@ export function likeEvaluator<Input>(
   return (row) => {
     const value = left(row);
     const pattern = right(row);
-    if (value === null || pattern === null) {
+    const escape = escapeValue ? escapeValue(row) : staticEscape ?? '\\';
+    if (value === null || pattern === null || escape === null) {
       return null;
     }
-    if (typeof value !== 'string' || typeof pattern !== 'string') {
+    if (
+      typeof value !== 'string' ||
+      typeof pattern !== 'string' ||
+      typeof escape !== 'string'
+    ) {
       throw invalidArgument('LIKE expects string operands');
+    }
+    if (Array.from(escape).length !== 1) {
+      throw invalidArgument('LIKE ESCAPE requires a single character');
     }
     return likePattern(normalizedPattern(pattern), escape, false)
       .test(normalizedValue(value)) !== negate;

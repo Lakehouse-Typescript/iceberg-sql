@@ -11,7 +11,12 @@ import type { Node, Predicate, RegexFlags } from './regex-engine-support.ts';
 import { RegexEscapeParser } from './regex-engine-escapes.ts';
 import type { ClassAtom } from './regex-engine-escapes.ts';
 import {
+  highSurrogateMaximum,
+  highSurrogateMinimum,
+  lowSurrogateMaximum,
+  lowSurrogateMinimum,
   maximumBmpCodePoint,
+  supplementaryCodePointBase,
   supplementaryCodePointUtf16Length,
 } from '../shared/unicode-constants.ts';
 
@@ -51,11 +56,16 @@ export class Parser {
     return true;
   }
 
-  private nextCodePoint(): number {
-    const value = this.source.codePointAt(this.index);
-    if (value === undefined) {
-      syntax('Unexpected end of regular expression');
-    }
+  private nextCodePoint(char: string): number {
+    const high = char.charCodeAt(0);
+    const low = this.source.charCodeAt(this.index + 1);
+    const value = high >= highSurrogateMinimum &&
+        high <= highSurrogateMaximum &&
+        low >= lowSurrogateMinimum && low <= lowSurrogateMaximum
+      ? supplementaryCodePointBase +
+        ((high - highSurrogateMinimum) << 10) +
+        low - lowSurrogateMinimum
+      : high;
     this.index += value > maximumBmpCodePoint
       ? supplementaryCodePointUtf16Length
       : 1;
@@ -68,7 +78,7 @@ export class Parser {
       nodes.push(this.sequence());
     }
     return nodes.length === 1
-      ? nodes[0] ?? { kind: 'empty' }
+      ? nodes[0]!
       : { kind: 'alternate', nodes };
   }
 
@@ -76,18 +86,18 @@ export class Parser {
     const nodes: Node[] = [];
     while (this.index < this.source.length &&
       this.peek() !== ')' && this.peek() !== '|') {
-      nodes.push(this.quantified());
+      nodes.push(this.quantified(this.source.charAt(this.index)));
     }
     if (!nodes.length) {
       return { kind: 'empty' };
     }
     return nodes.length === 1
-      ? nodes[0] ?? { kind: 'empty' }
+      ? nodes[0]!
       : { kind: 'sequence', nodes };
   }
 
-  private quantified(): Node {
-    const node = this.atom();
+  private quantified(char: string): Node {
+    const node = this.atom(char);
     const token = this.peek();
     let minimum: number;
     let maximum: number | undefined;
@@ -165,11 +175,7 @@ export class Parser {
     return value;
   }
 
-  private atom(): Node {
-    const char = this.peek();
-    if (char === undefined) {
-      syntax('Missing regular expression atom');
-    }
+  private atom(char: string): Node {
     if (char === '{') {
       syntax('Nothing to repeat before `{`');
     }
@@ -207,7 +213,7 @@ export class Parser {
       this.index = reader.position;
       return node;
     }
-    const codePoint = this.nextCodePoint();
+    const codePoint = this.nextCodePoint(char);
     return {
       kind: 'character',
       test: literal(

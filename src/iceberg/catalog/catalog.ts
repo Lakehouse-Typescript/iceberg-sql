@@ -8,7 +8,11 @@ const httpStatus = Object.freeze({
 });
 import type { SqlTableDefinition } from './catalog-definition.ts';
 import type { IcebergRow } from '../write/writable-table-source.ts';
-import type { IcebergScanTable } from '../../table-source/source.ts';
+import type {
+  IcebergField,
+  IcebergScanTable,
+} from '../../table-source/source.ts';
+import type { IcebergPredicate } from '../../table-source/scan-predicate.ts';
 
 export interface SqlTableIdentifier {
   readonly namespace: readonly string[];
@@ -18,6 +22,47 @@ export interface SqlTableIdentifier {
 export interface CatalogTable extends IcebergScanTable {
   readonly schema: NonNullable<IcebergScanTable['schema']>;
   readonly metadataLocation?: string | undefined;
+}
+
+export interface CatalogView {
+  readonly metadata: SqlCatalogViewMetadata;
+  readonly metadataLocation: string;
+}
+
+export interface SqlCatalogViewMetadata {
+  readonly 'view-uuid': string;
+  readonly 'format-version': 1;
+  readonly location: string;
+  readonly schemas: readonly {
+    readonly type: 'struct';
+    readonly 'schema-id': number;
+    readonly fields: readonly IcebergField[];
+  }[];
+  readonly 'current-version-id': number;
+  readonly versions: readonly {
+    readonly 'version-id': number;
+    readonly 'schema-id': number;
+    readonly representations: readonly {
+      readonly type: string;
+      readonly dialect?: string | undefined;
+      readonly sql?: string | undefined;
+    }[];
+    readonly 'default-catalog'?: string | undefined;
+    readonly 'default-namespace': readonly string[];
+  }[];
+}
+
+export interface SqlViewDefinition {
+  readonly schema: SqlTableDefinition['schema'];
+  readonly representations: readonly {
+    readonly type: 'sql';
+    readonly dialect: string;
+    readonly sql: string;
+  }[];
+  readonly defaultNamespace?: readonly string[];
+  readonly defaultCatalog?: string | null;
+  readonly properties?: Record<string, string>;
+  readonly location?: string;
 }
 
 export type Listing<T> =
@@ -35,6 +80,10 @@ export interface SqlWriteOptions extends SqlOperationOptions {
   readonly branch?: string | undefined;
 }
 
+export interface SqlReplacePartitionsOptions extends SqlWriteOptions {
+  readonly overwriteByRowFilter?: IcebergPredicate | undefined;
+}
+
 export interface SqlCatalog {
   listNamespaces(
     parent: readonly string[],
@@ -48,6 +97,15 @@ export interface SqlCatalog {
     id: SqlTableIdentifier,
     options?: SqlOperationOptions,
   ): Promise<CatalogTable>;
+  loadView?(
+    id: SqlTableIdentifier,
+    options?: SqlOperationOptions,
+  ): Promise<CatalogView>;
+  createView?(
+    id: SqlTableIdentifier,
+    definition: SqlViewDefinition,
+    options?: SqlOperationOptions,
+  ): Promise<CatalogView>;
   createNamespace?(
     namespace: readonly string[],
     options?: SqlOperationOptions,
@@ -141,12 +199,34 @@ export function icebergLocalCatalog(
   const createTransaction = catalog.createTransaction?.bind(catalog);
   const createOrReplaceTransaction =
     catalog.createOrReplaceTransaction?.bind(catalog);
+  const loadView = catalog.loadView?.bind(catalog);
+  const createView = catalog.createView?.bind(catalog);
   return {
     listNamespaces: (parent, options) =>
       catalog.listNamespaces(parent, options),
     listTables: (namespace, options) =>
       catalog.listTables(namespace, options),
     loadTable: (id, options) => catalog.loadTable(id, options),
+    ...(loadView && {
+      async loadView(id: SqlTableIdentifier, options?: SqlOperationOptions) {
+        options?.signal?.throwIfAborted();
+        const view = await loadView(id, options);
+        options?.signal?.throwIfAborted();
+        return view;
+      },
+    }),
+    ...(createView && {
+      async createView(
+        id: SqlTableIdentifier,
+        definition: SqlViewDefinition,
+        options?: SqlOperationOptions,
+      ) {
+        options?.signal?.throwIfAborted();
+        const view = await createView(id, definition, options);
+        options?.signal?.throwIfAborted();
+        return view;
+      },
+    }),
     ...(createNamespace && {
       createNamespace: (
         namespace: readonly string[],

@@ -56,8 +56,14 @@ export {
 export type {
   IcebergLocalCatalog,
   IcebergRestCatalog,
+  CatalogTable,
+  PublishedTable,
   SqlCatalog,
+  CatalogView,
+  SqlCatalogViewMetadata,
+  SqlViewDefinition,
   SqlOperationOptions,
+  SqlReplacePartitionsOptions,
   SqlWriteOptions,
   SqlConstraintEdit,
   SqlConstraintInput,
@@ -70,6 +76,9 @@ export {
 export type {
   IcebergAppendTable,
 } from './iceberg/write/writable-table-source.ts';
+export type {
+  RemoveOrphanFilesOptions,
+} from './iceberg/write/table-command.ts';
 export type {
   IcebergMutationTable,
   NativeMergeOptions,

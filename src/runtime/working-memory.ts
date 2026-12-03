@@ -6,6 +6,7 @@ import { memoryEstimateBytes } from './memory-estimates.ts';
 import {
   hexadecimalDigitsPerByte, hexadecimalRadix,
 } from '../shared/numeric-constants.ts';
+import { linkAbortSignal } from '../shared/linked-abort-signal.ts';
 import {
   disableCooperativeYields,
   inheritCooperativeYields,
@@ -14,6 +15,8 @@ import {
 const budgets = new WeakMap<AbortSignal, WorkingMemory>();
 const explicitBudgets = new WeakSet<AbortSignal>();
 const subqueryScopes = new WeakMap<AbortSignal, MemoryReservation[]>();
+const minimumSigned64 = -(1n << 63n);
+const maximumSigned64 = (1n << 63n) - 1n;
 
 export function workingMemory(signal?: AbortSignal) {
   return signal && budgets.get(signal);
@@ -34,8 +37,7 @@ export function executionSignal(
   if (maxWorkingMemoryBytes === undefined && maxScannedRows === undefined) {
     return signal;
   }
-  const localSignal = new AbortController().signal;
-  const scoped = signal ? AbortSignal.any([signal, localSignal]) : localSignal;
+  const scoped = linkAbortSignal(signal);
   inheritCooperativeYields(scoped, signal);
   if (!signal) {
     disableCooperativeYields(scoped);
@@ -156,6 +158,9 @@ const containerBytes = memoryEstimateBytes.container;
 const slotBytes = memoryEstimateBytes.valueSlot;
 
 function bigintBytes(value: bigint): number {
+  if (value >= minimumSigned64 && value <= maximumSigned64) {
+    return memoryEstimateBytes.bigintBase + 8;
+  }
   return memoryEstimateBytes.bigintBase +
     Math.ceil(
       value.toString(hexadecimalRadix).length / hexadecimalDigitsPerByte,
@@ -200,7 +205,10 @@ export function valueBytes(value: SqlValue): number {
     case 'timestamp':
       return containerBytes + bigintBytes(value.epochNanoseconds);
     case 'interval':
-      return containerBytes + bigintBytes(value.value);
+      return containerBytes + ('months' in value
+        ? bigintBytes(value.months) + bigintBytes(value.days) +
+          bigintBytes(value.microseconds)
+        : bigintBytes(value.value));
     case 'time':
       return containerBytes + bigintBytes(value.microseconds);
     case 'list':

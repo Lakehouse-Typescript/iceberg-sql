@@ -7,7 +7,10 @@ import { lowerScan } from '../query-plan/plan.ts';
 import type { ScanPlan } from '../query-plan/plan.ts';
 import type { TableProvider } from '../table-source/source.ts';
 import { translatePredicate } from '../table-source/scan-predicate.ts';
-import type { ScanPredicate } from '../table-source/scan-predicate.ts';
+import type {
+  ScanPredicate,
+  TranslatedPredicate,
+} from '../table-source/scan-predicate.ts';
 import { tableName } from './table-references.ts';
 import { identifierKey } from '../parser/identifiers.ts';
 import type { SqlRow } from '../values/values.ts';
@@ -221,7 +224,7 @@ function scanInput(
       );
       const [only] = predicates;
       if (only) {
-        const predicate: ScanPredicate =
+        const predicate: TranslatedPredicate =
           predicates.length === 1 ? only : { op: 'and', predicates };
         filter = { predicate, exact: false };
       }
@@ -297,7 +300,7 @@ function joinScanPredicates(
   options: ScanBinding,
   provider: TableProvider,
   enforced: Map<number, ScanPredicate>,
-): ScanPredicate[] {
+): TranslatedPredicate[] {
   const { joinKeys, parameters } = options;
   return localScanConditions(terms, columns, scope, joinKeys).flatMap(
     ({ expression, whereIndex }) => {

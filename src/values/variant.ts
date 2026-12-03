@@ -60,10 +60,7 @@ function objectMembers(
   value: Uint8Array,
   names: readonly string[],
 ): Map<string, Uint8Array> {
-  const header = value[0];
-  if (header === undefined || (header & 3) !== 2) {
-    throw invalidArgument('Expected an Iceberg Variant object');
-  }
+  const header = value[0]!;
   const countWidth = header & 64 ? 4 : 1;
   const offsetWidth = ((header >>> 2) & 3) + 1;
   const idWidth = ((header >>> 4) & 3) + 1;
@@ -108,10 +105,7 @@ function objectMembers(
 }
 
 function arrayItems(value: Uint8Array): readonly Uint8Array[] {
-  const header = value[0];
-  if (header === undefined || (header & 3) !== 3) {
-    throw invalidArgument('Expected an Iceberg Variant array');
-  }
+  const header = value[0]!;
   const countWidth = header & 16 ? 4 : 1;
   const offsetWidth = ((header >>> 2) & 3) + 1;
   if (value.length < 1 + countWidth + offsetWidth) {

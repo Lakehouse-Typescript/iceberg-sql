@@ -1,5 +1,6 @@
 import { SqlError } from '../shared/errors.ts';
 import type {
+  Expr,
   From,
   QName,
   SelectFromStatement,
@@ -8,6 +9,7 @@ import type {
   SnapshotRangeClause,
 } from '../parser/ast.ts';
 import type { ScopeColumn } from '../expression/expression.ts';
+import type { SubqueryExpression } from '../expression/expression-context.ts';
 import { namedJoinColumns } from '../query/join/join.ts';
 import type { ReadCount, Relation } from '../query-plan/plan.ts';
 import { selectRelation } from '../query/select/select.ts';
@@ -42,6 +44,11 @@ import type { TableRegistry } from './session-catalogs.ts';
 import { planFrom } from './session-from.ts';
 import type { ResolvedSqlLimits } from '../runtime/limits.ts';
 import { SessionCtePlanner } from './session-cte-planner.ts';
+import {
+  lowerSelectExplode,
+  restrictedTableView,
+  selectExplode,
+} from './session-plan-explode.ts';
 
 export type CommonTables = ReadonlyMap<string, Relation>;
 export type DerivedSource = Extract<From, { type: 'statement' }>;
@@ -59,37 +66,6 @@ export interface FromInput {
   readonly enforced?: ReadonlySet<number> | undefined;
   readonly wholeWherePushed?: true | undefined;
   readonly countRows?: ReadCount | undefined;
-}
-
-type ProviderMethod = (...argumentsList: unknown[]) => unknown;
-
-function isProviderMethod(value: unknown): value is ProviderMethod {
-  return typeof value === 'function';
-}
-
-function restrictedTableView(provider: TableProvider): TableProvider {
-  const bound = new WeakMap<ProviderMethod, ProviderMethod>();
-  return new Proxy(provider, {
-    get(_target, property) {
-      if (property === 'columns') {
-        return provider.columns.filter(({ hidden }) => !hidden);
-      }
-      const value: unknown = Reflect.get(provider, property, provider);
-      if (!isProviderMethod(value)) {
-        return value;
-      }
-      const known = bound.get(value);
-      if (known) {
-        return known;
-      }
-      const method: ProviderMethod = (...argumentsList) => {
-        const result: unknown = Reflect.apply(value, provider, argumentsList);
-        return result;
-      };
-      bound.set(value, method);
-      return method;
-    },
-  });
 }
 
 export class SessionPlanner {
@@ -116,6 +92,30 @@ export class SessionPlanner {
 
   get maxStringLength(): number {
     return this.#limits.maxStringLength;
+  }
+
+  prepareMutationSubqueries(
+    expression: Expr,
+    columns: readonly ScopeColumn[],
+    parameters: SqlRow,
+  ): ReadonlyMap<Expr, SubqueryExpression> {
+    const statement: SelectFromStatement = {
+      type: 'select',
+      columns: [],
+      where: expression,
+    };
+    const source: Relation = {
+      columns,
+      plan: { operator: 'MutationPredicate' },
+      async *rows() {},
+    };
+    return prepareSubqueries(
+      statement,
+      source,
+      parameters,
+      () => this.#subqueryPlanner(parameters, new Map()),
+      () => false,
+    ).subqueries;
   }
 
   plan(
@@ -157,6 +157,7 @@ export class SessionPlanner {
         const drainsInput = statement.orderBy?.length
           ? drainInput
           : options?.drainsInput ?? streamInput;
+        const generator = selectExplode(statement);
         const input = this.from(
           statement,
           parameters,
@@ -164,18 +165,28 @@ export class SessionPlanner {
           drainsInput,
           options?.planDerived,
         );
-        const { source, subqueries } = prepareSubqueries(
+        const prepared = prepareSubqueries(
           statement,
           input.source,
           parameters,
           () => this.#subqueryPlanner(parameters, tables),
           drainsInput,
         );
+        const lowered = generator
+          ? lowerSelectExplode(
+            statement,
+            prepared.source,
+            generator,
+            parameters,
+            this.#limits.maxStringLength,
+            prepared.subqueries,
+          )
+          : { statement, source: prepared.source };
         return selectRelation(
-          statement,
-          { ...input, source },
+          lowered.statement,
+          { ...input, source: lowered.source },
           parameters,
-          subqueries,
+          prepared.subqueries,
           options?.includeEmptyAggregate ?? false,
           this.#limits.maxStringLength,
         );

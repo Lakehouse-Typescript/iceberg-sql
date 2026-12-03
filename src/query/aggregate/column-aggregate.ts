@@ -111,7 +111,7 @@ function prepareTotals(
       totalByKey.set(key, slot);
     }
     const index = slot;
-    const total = requireValue(totals[index], 'Missing column aggregate');
+    const total = totals[index]!;
     const inputType = decimalExpressionType(argument, context);
     const mean = name === 'avg';
     if (!mean) {
@@ -130,7 +130,7 @@ function prepareTotals(
       total.count = true;
     }
     output.push((group) => {
-      const value = requireValue(group.totals[index], 'Missing column total');
+      const value = group.totals[index]!;
       if (value === null) {
         return null;
       }
@@ -156,11 +156,8 @@ async function* executeColumnGroups(
 ): AsyncGenerator<SqlRow, void, unknown> {
   const memory = workingMemory(signal)?.reserve('Aggregate');
   try {
-    const groups = requireValue(
-      await accumulate(input, signal, Infinity, memory),
-      'Missing accumulated column groups',
-    );
-    yield* finish(groups);
+    const groups = await accumulate(input, signal, Infinity, memory);
+    yield* finish(groups!);
   } finally {
     memory?.release();
   }

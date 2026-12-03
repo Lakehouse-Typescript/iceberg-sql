@@ -41,6 +41,7 @@ export type IcebergPartitionField = (
 
 export interface IcebergSnapshotMetadata {
   readonly 'format-version'?: number;
+  readonly properties?: Readonly<Record<string, string>>;
   readonly 'last-constraint-id'?: number;
   readonly constraints?: readonly IcebergConstraintMetadata[];
   readonly 'default-spec-id'?: number;

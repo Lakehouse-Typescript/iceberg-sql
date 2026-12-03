@@ -22,6 +22,8 @@ export interface SubqueryExpression {
   readonly fieldType?: IcebergFieldType | undefined;
   readonly operand?: Expr | undefined;
   readonly outerExpressions: readonly Expr[];
+  membershipValues?(): readonly SqlValue[] | undefined;
+  bind?(signal?: AbortSignal, outerRows?: readonly SqlRow[]): Promise<void>;
   compile(context: ExpressionContext): Evaluate;
   prepare(row: SqlRow, context: ExpressionContext): Promise<SqlValue>;
 }

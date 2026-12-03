@@ -1,6 +1,11 @@
 import { invalidArgument } from '../shared/errors.ts';
+import { requireValue } from '../shared/require-value.ts';
 import type { SqlInterval } from './interval.ts';
-import { commonIntervalType, convertInterval } from './interval.ts';
+import {
+  commonIntervalType,
+  convertInterval,
+  isCalendarInterval,
+} from './interval.ts';
 import type { SqlValue, SqlRow, ComparisonCoercion } from './values-core.ts';
 import {
   castDate,
@@ -35,7 +40,8 @@ function stringOrder(left: string, right: string): number {
 
 function byteOrder(left: Uint8Array, right: Uint8Array): number {
   for (let index = 0; index < Math.min(left.length, right.length); index++) {
-    const difference = (left[index] ?? 0) - (right[index] ?? 0);
+    const difference = requireValue(left[index], 'Missing comparison byte') -
+      requireValue(right[index], 'Missing comparison byte');
     if (difference) {
       return difference;
     }
@@ -64,6 +70,20 @@ function ordered(left: Primitive, right: Primitive): number {
 }
 
 function compareIntervals(left: SqlInterval, right: SqlInterval): number {
+  if (isCalendarInterval(left) || isCalendarInterval(right)) {
+    const first = intervalComponents(left);
+    const second = intervalComponents(right);
+    if (first.months !== second.months) {
+      return first.months < second.months ? -1 : 1;
+    }
+    if (first.days !== second.days) {
+      return first.days < second.days ? -1 : 1;
+    }
+    if (first.microseconds !== second.microseconds) {
+      return first.microseconds < second.microseconds ? -1 : 1;
+    }
+    return 0;
+  }
   const type =
     left.type === right.type
       ? left.type
@@ -77,6 +97,17 @@ function compareIntervals(left: SqlInterval, right: SqlInterval): number {
     convertInterval(left, type).value,
     convertInterval(right, type).value,
   );
+}
+
+function intervalComponents(value: SqlInterval) {
+  if (isCalendarInterval(value)) {
+    return value;
+  }
+  return value.type === 'interval year' ||
+      value.type === 'interval year to month' ||
+      value.type === 'interval month'
+    ? { months: value.value, days: 0n, microseconds: 0n }
+    : { months: 0n, days: 0n, microseconds: value.value };
 }
 
 function compareDecimals(left: NonNull, right: NonNull): number {

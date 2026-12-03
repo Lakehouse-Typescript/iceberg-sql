@@ -99,13 +99,9 @@ export abstract class TokenParser {
   }
 
   protected peek(ahead = 0): Token {
-    return (
-      this.#tokens[
-        Math.min(this.position + ahead, this.#tokens.length - 1)
-      ] ?? {
-        kind: 'end', text: '', offset: this.sql.length, end: this.sql.length,
-      }
-    );
+    return this.#tokens[
+      Math.min(this.position + ahead, this.#tokens.length - 1)
+    ]!;
   }
 
   protected has(text: string, ahead = 0): boolean {

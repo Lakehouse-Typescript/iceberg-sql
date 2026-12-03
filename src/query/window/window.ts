@@ -30,7 +30,6 @@ import type {
   WindowCall,
   WindowOperation,
 } from './window-operation.ts';
-import { requireValue } from '../../shared/require-value.ts';
 import { rowBytes, workingMemory } from '../../runtime/working-memory.ts';
 import { memoryEstimateBytes } from '../../runtime/memory-estimates.ts';
 import type { MemoryReservation } from '../../runtime/working-memory.ts';
@@ -43,9 +42,8 @@ function partitionKey(
   partition: readonly ReturnType<typeof compileExpression>[],
   row: SqlRow,
 ): HashKey {
-  const [first] = partition;
-  if (first && partition.length === 1) {
-    return hashKey(first(row));
+  if (partition.length === 1) {
+    return hashKey(partition[0]!(row));
   }
   if (partition.length) {
     return rowKey(partition.map((evaluate) => evaluate(row)));
@@ -271,16 +269,7 @@ async function evaluatePartition(
   signal?: AbortSignal,
   outputMemory?: MemoryReservation,
   partitionMemory?: MemoryReservation,
-  sorted = false,
 ): Promise<void> {
-  if (order.length && !sorted) {
-    await sortInterruptibly(
-      group,
-      (a, b) => compareOrder(a.order, b.order, order) ||
-        a.position - b.position,
-      signal,
-    );
-  }
   if (rowNumber) {
     let work = 0;
     for (const [index, { output }] of group.entries()) {
@@ -318,7 +307,7 @@ async function evaluatePartition(
       if (cooperativeYieldDue(signal, ++work)) {
         await cooperativeYield(signal);
       }
-      const row = requireValue(group[index], 'Missing window partition row');
+      const row = group[index]!;
       const pending = evaluate(index, [start, end], denseRank);
       const result = pending instanceof Promise ? await pending : pending;
       outputMemory?.value(result, memoryEstimateBytes.valueSlot);
@@ -335,10 +324,7 @@ async function evaluateWindows(
   signal: AbortSignal | undefined,
   outputMemory: MemoryReservation | undefined,
 ): Promise<void> {
-  const first = specs[0];
-  if (!first) {
-    return;
-  }
+  const first = specs[0]!;
   const budget = workingMemory(signal);
   const index = budget?.reserve('Window');
   try {
@@ -361,9 +347,7 @@ async function evaluateWindows(
         if (cooperativeYieldDue(signal, ++work)) {
           await cooperativeYield(signal);
         }
-        partitionRows.push(
-          requireValue(group[row], 'Missing window partition row').output.row,
-        );
+        partitionRows.push(group[row]!.output.row);
       }
       for (const spec of specs) {
         if (cooperativeYieldDue(signal, ++work)) {
@@ -372,7 +356,7 @@ async function evaluateWindows(
         const partition = budget?.reserve('Window');
         try {
           await evaluatePartition(
-            group, partitionRows, spec, signal, outputMemory, partition, true,
+            group, partitionRows, spec, signal, outputMemory, partition,
           );
         } finally {
           partition?.release();
@@ -392,12 +376,7 @@ export function prepareWindows(
   const computed = new Map(context.computed);
   const grouped = new Map<string, WindowSpec[]>();
   const specs = calls.map((call, index): WindowSpec => {
-    computed.set(call, (row) =>
-      requireValue(
-        row[row.length - calls.length + index],
-        'Missing window result',
-      ),
-    );
+    computed.set(call, (row) => row[row.length - calls.length + index]!);
     const specification = resolve(call.over);
     const partitionExpressions = specification.partitionBy ?? [];
     const orderExpressions = specification.orderBy ?? [];
@@ -425,8 +404,7 @@ export function prepareWindows(
           peerSensitiveFunctions.has(call.function.name)),
       rowNumber: call.function.name === 'row_number',
     };
-    const key =
-      JSON.stringify([partitionExpressions, orderExpressions]) ?? '[]';
+    const key = JSON.stringify([partitionExpressions, orderExpressions])!;
     const group = grouped.get(key);
     if (group) {
       group.push(prepared);
@@ -438,8 +416,8 @@ export function prepareWindows(
   const windowGroups = [...grouped.values()];
   const [first] = specs;
   const bounded =
-    specs.length === 1 && first?.rowNumber
-      ? boundedRanking(first)
+    specs.length === 1 && first!.rowNumber
+      ? boundedRanking(first!)
       : undefined;
   return {
     context: { ...context, computed },
@@ -470,9 +448,7 @@ export function prepareWindows(
           if (cooperativeYieldDue(signal, index + 1)) {
             await cooperativeYield(signal);
           }
-          const { row, values } = requireValue(
-            output[index], 'Missing window output row',
-          );
+          const { row, values } = output[index]!;
           output[index] = undefined;
           const result = [...row, ...values];
           memory?.adjust(

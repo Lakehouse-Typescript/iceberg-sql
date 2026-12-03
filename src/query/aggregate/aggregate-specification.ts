@@ -17,42 +17,24 @@ import type {
   AggregateKernel,
   AggregateName,
 } from './aggregate-functions.ts';
+import type {
+  Accumulator,
+  AggregateSpec,
+  VectorAggregate,
+} from './aggregate-specification-types.ts';
+export type {
+  Accumulator,
+  AggregateSpec,
+  VectorAggregate,
+} from './aggregate-specification-types.ts';
 import { aggregateKernel } from './aggregate-kernels.ts';
 import { statisticsArity } from './aggregate-statistics.ts';
 import { hashKey, keyPart, rowKey, truth } from '../../values/values.ts';
-import type { HashKey, SqlRow, SqlType } from '../../values/values.ts';
+import type { HashKey, SqlType } from '../../values/values.ts';
 import { isIntervalType } from '../../values/interval.ts';
 import { requireValue } from '../../shared/require-value.ts';
 import { memoryEstimateBytes } from '../../runtime/memory-estimates.ts';
 import type { MemoryReservation } from '../../runtime/working-memory.ts';
-
-export type Accumulator = object & {
-  distinctKeys?: Set<HashKey>;
-  count?: bigint;
-  factorizedDistinctCount?: bigint;
-};
-
-export interface AggregateSpec
-  extends Pick<AggregateKernel<Accumulator>, 'create' | 'merge' | 'finish'> {
-  readonly vector: VectorAggregate | undefined;
-  add(state: Accumulator, row: SqlRow, memory?: MemoryReservation): void;
-  addWeighted(
-    state: Accumulator,
-    row: SqlRow,
-    weight: bigint,
-    memory?: MemoryReservation,
-  ): void;
-  addFactorized?(
-    state: Accumulator,
-    rowCount: bigint,
-    distinctCount: bigint,
-  ): void;
-}
-
-export interface VectorAggregate {
-  readonly slot: number | 'rows';
-  readonly add: AggregateKernel<object>['add'];
-}
 
 function countValue(state: Accumulator): bigint {
   return requireValue(state.count, 'Missing count aggregate state');
@@ -90,7 +72,10 @@ function aggregateOperations(
         add(state, row, memory);
         return;
       }
-      if (name === 'count' && (!filter || truth(filter(row)) === true)) {
+      if (name === 'count') {
+        if (filter && truth(filter(row)) !== true) {
+          return;
+        }
         if (
           weight === 0n ||
           !read.every((evaluate) => evaluate(row) !== null)

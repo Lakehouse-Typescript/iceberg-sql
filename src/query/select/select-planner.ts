@@ -32,7 +32,7 @@ import {
   validateGrouping,
   rowNumberLimit,
   queryBound,
-  resolveAliasReferences,
+  resolveHavingAliasReferences,
 } from './select-shaping.ts';
 import { bindWhere } from './select-stream.ts';
 import { hasSubqueryExpression } from '../subquery/subquery-evaluate.ts';
@@ -95,9 +95,6 @@ function prepareInput(
   maxStringLength: number,
 ) {
   const items = expandColumns(statement.columns, source.columns);
-  if (!items.length) {
-    throw invalidArgument('SELECT requires at least one column');
-  }
   const groupingExpression = (expression: Expr) => {
     return groupingAliasExpression(expression, items, source.columns);
   };
@@ -122,7 +119,7 @@ function prepareInput(
     by: aliasExpression(item.by, items),
   }));
   const havingExpression = statement.having
-    ? resolveAliasReferences(statement.having, items)
+    ? resolveHavingAliasReferences(statement.having, items)
     : undefined;
   const distinct = statement.distinct === 'distinct';
   validateDistinctOrder(distinct, items, orderItems, source.columns);

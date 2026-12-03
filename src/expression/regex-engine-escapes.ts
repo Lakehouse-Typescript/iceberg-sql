@@ -234,7 +234,7 @@ export class RegexEscapeParser {
         if (/^\p{L}$/u.test(escaped)) {
           syntax(`Illegal or unsupported escape sequence \\${escaped}`);
         }
-        return escaped.codePointAt(0) ?? 0;
+        return escaped.codePointAt(0)!;
     }
   }
 
@@ -378,7 +378,7 @@ export class RegexEscapeParser {
       });
     }
     return nodes.length === 1
-      ? nodes[0] ?? { kind: 'empty' }
+      ? nodes[0]!
       : { kind: 'sequence', nodes };
   }
 }

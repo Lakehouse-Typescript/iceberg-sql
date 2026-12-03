@@ -42,10 +42,7 @@ function requiredColumns(
   for (const reference of references) {
     const index = findColumnIndex(columns, reference);
     if (index >= 0) {
-      const column = columns[index];
-      if (column) {
-        required.add(column);
-      }
+      required.add(columns[index]!);
     }
   }
   return required;
@@ -92,10 +89,13 @@ function outerDimensionCandidate(
     return;
   }
   const [preserved, fanout, dimension] = inputs;
-  if (!preserved || !fanout || !dimension) {
-    return;
-  }
-  return { preserved, fanout, dimension, innerJoin, outerJoin };
+  return {
+    preserved: preserved!,
+    fanout: fanout!,
+    dimension: dimension!,
+    innerJoin,
+    outerJoin,
+  };
 }
 
 function referencesUseColumns(
@@ -286,8 +286,8 @@ export function applyOuterDimensionBeforeFanout(
   );
 }
 
-function collectJoinReferences(join: Join): ExprRef[] {
+function collectJoinReferences(join: Join & { on: Expr }): ExprRef[] {
   const references: ExprRef[] = [];
-  collectReferences(join.on ?? { type: 'null' }, references);
+  collectReferences(join.on, references);
   return references;
 }

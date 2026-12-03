@@ -37,7 +37,11 @@ export function isConstant(
 export function expressionChildren(expression: Expr): readonly Expr[] {
   switch (expression.type) {
     case 'binary':
-      return [expression.left, expression.right];
+      return [
+        expression.left,
+        expression.right,
+        ...(expression.escape ? [expression.escape] : []),
+      ];
     case 'subscript':
       return [expression.value, expression.index];
     case 'field':
@@ -79,7 +83,7 @@ export function selectExpressions(
   includeSources = false,
 ): Expr[] {
   return [
-    ...(statement.columns ?? []).map(({ expr }) => expr),
+    ...statement.columns.map(({ expr }) => expr),
     ...groupingExpressions(statement.groupBy),
     ...(statement.orderBy ?? []).map(({ by }) => by),
     ...(statement.windows ?? []).flatMap(({ specification }) =>

@@ -1,6 +1,6 @@
 import type { Expr } from '../../parser/ast.ts';
 import { columnIndex } from '../../expression/expression.ts';
-import type { ScopeColumn } from '../../expression/expression.ts';
+import type { Evaluate, ScopeColumn } from '../../expression/expression.ts';
 import type { Relation, RuntimeFilter } from '../../query-plan/plan.ts';
 import {
   defaultEstimatedJoinRows,
@@ -23,7 +23,7 @@ import type {
   HashKey,
   SqlRow,
 } from '../../values/values.ts';
-import { usesOnly } from './join-predicates.ts';
+import { references, usesOnly } from './join-predicates.ts';
 import { requireValue } from '../../shared/require-value.ts';
 
 export function joinColumn(columns: readonly ScopeColumn[], slot: number) {
@@ -35,6 +35,52 @@ export function joinValue(row: SqlRow, slot: number) {
 }
 
 type JoinInput = Pick<Relation, 'columns' | 'estimatedRows'>;
+
+export interface JoinKeyExpressions {
+  readonly left: Expr;
+  readonly right: Expr;
+}
+
+export function keyExpressionsFor(
+  left: JoinInput,
+  right: JoinInput,
+  tests: readonly Expr[],
+): JoinKeyExpressions[] {
+  const keys: JoinKeyExpressions[] = [];
+  for (const test of tests) {
+    if (test.type !== 'binary' || test.op !== '=') {
+      continue;
+    }
+    const candidates = [
+      [test.left, test.right],
+      [test.right, test.left],
+    ] as const;
+    for (const [first, second] of candidates) {
+      const firstReferences = references(first);
+      const secondReferences = references(second);
+      if (
+        !Number.isFinite(firstReferences) ||
+        !Number.isFinite(secondReferences) ||
+        firstReferences === 0 ||
+        secondReferences === 0
+      ) {
+        continue;
+      }
+      const firstUsesLeft = usesOnly(first, left.columns);
+      const firstUsesRight = usesOnly(first, right.columns);
+      const secondUsesLeft = usesOnly(second, left.columns);
+      const secondUsesRight = usesOnly(second, right.columns);
+      if (
+        firstUsesLeft && !firstUsesRight &&
+        secondUsesRight && !secondUsesLeft
+      ) {
+        keys.push({ left: first, right: second });
+        break;
+      }
+    }
+  }
+  return keys;
+}
 
 export function keysFor(
   left: JoinInput,
@@ -119,6 +165,22 @@ export function joinKey(
     return type ? promoteValue(value, type) : value;
   });
   return values.includes(null) ? null : rowKey(values);
+}
+
+export function evaluatedJoinKey(
+  row: SqlRow,
+  evaluators: readonly Evaluate[],
+  coercions: readonly (ComparisonCoercion | undefined)[] | undefined,
+): HashKey | null {
+  const values = evaluators.map((evaluate) => evaluate(row));
+  return joinKey(values, values.map((_value, index) => index), coercions);
+}
+
+export function hasHashKeys(
+  keys: readonly [number, number][],
+  expressions?: readonly Evaluate[],
+): boolean {
+  return keys.length !== 0 || Boolean(expressions?.length);
 }
 
 export function rowsFor(relation: Pick<JoinInput, 'estimatedRows'>): number {

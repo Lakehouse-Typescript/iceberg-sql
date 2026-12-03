@@ -34,7 +34,9 @@ export type NativeMergeAction =
   | { action: 'delete' };
 export interface NativeMergeOptions extends SqlWriteOptions {
   keys: readonly (readonly string[])[];
-  nullKeysMatch?: boolean;
+  nullKeysMatch?: boolean | readonly boolean[];
+  sourceMatchable?: (source: NativeRow) => boolean;
+  whenMatchedIsUnconditionalDelete?: boolean;
   whenMatched:
     | ((
         target: NativeRow,
@@ -74,6 +76,16 @@ const primitiveKeys = [
   'timestamp', 'timestamptz', 'double',
 ];
 
+interface MergeSourcePayload {
+  values: SqlRow;
+  matchable: boolean;
+}
+
+interface EncodedMergeKey {
+  value: IcebergValue | null;
+  matchable: boolean;
+}
+
 function checkMergeKeyType(name: string, source: SqlType, target: SqlType) {
   if (
     !primitiveKeys.includes(target) ||
@@ -94,7 +106,7 @@ function bindMergeKey(
   const { name, type } = field;
   const target = icebergColumn(field).type;
   checkMergeKeyType(name, sourceType, target);
-  return (value: Exclude<SqlValue, null>): IcebergValue | null => {
+  return (value: Exclude<SqlValue, null>): EncodedMergeKey => {
     if (sourceType === 'unknown') {
       checkMergeKeyType(name, valueType(value), target);
     }
@@ -110,7 +122,7 @@ function bindMergeKey(
         numeric &&
         (code === 'INVALID_ARGUMENT' || code === 'NUMERIC_OUT_OF_RANGE')
       ) {
-        return null;
+        return { value: null, matchable: false };
       }
       throw error;
     }
@@ -120,12 +132,14 @@ function bindMergeKey(
         `MERGE key ${name} cannot be represented with exact SQL equality`,
       );
     }
-    if (equal(value, convertIcebergField(name, type, encoded)) !== true) {
+    const matchable =
+      equal(value, convertIcebergField(name, type, encoded)) === true;
+    if (!matchable && !numeric) {
       throw invalidArgument(
         `MERGE key ${name} cannot be represented with exact SQL equality`,
       );
     }
-    return encoded;
+    return { value: encoded, matchable };
   };
 }
 
@@ -146,6 +160,21 @@ async function deleteMutation(
   writeOptions: SqlWriteOptions,
   readOptions: Pick<IcebergScanOptions, 'signal' | 'ref'>,
 ): Promise<IcebergMutationTable> {
+  if (table.deleteWhere) {
+    const whereAfterBind = request.whereAfterBind?.();
+    if (whereAfterBind) {
+      return table.deleteWhere(
+        requireIcebergPredicate(whereAfterBind), writeOptions,
+      );
+    }
+  }
+  const where = request.where;
+  if (where.op === 'runtime' && !request.prepare && table.deleteWhere) {
+    return table.deleteWhere(
+      { op: 'runtime', evaluate: (row) => where.evaluate(sql(row)) },
+      writeOptions,
+    );
+  }
   if (request.where.op !== 'runtime') {
     if (!table.deleteWhere) {
       throw new SqlError(
@@ -193,7 +222,9 @@ async function deleteMutation(
           )[index],
         ]),
       );
-      if (!request.where.evaluate(sql(row))) {continue;}
+      const sqlRow = sql(row);
+      await request.prepare?.(sqlRow, readOptions.signal);
+      if (!request.where.evaluate(sqlRow)) {continue;}
       const path = paths[index];
       const position = offsets[index];
       if (
@@ -256,7 +287,10 @@ async function mergeMutation(
       'This Iceberg table does not support MERGE INTO',
     );
   }
-  const { keys, rows, matched, bySource, byTarget } = request;
+  const {
+    keys, rows, matched, bySource, byTarget,
+    whenMatchedIsUnconditionalDelete,
+  } = request;
   const keyBindings = keys.map(({ column, index, sourceType }) => ({
     column, index,
     encode: bindMergeKey(field(column), sourceType ?? 'unknown', native),
@@ -264,49 +298,43 @@ async function mergeMutation(
   const keyNames = new Set(keys.map(({ column }) => column));
   let payload = '__iceberg_sql_source';
   while (keyNames.has(payload)) {payload += '_';}
+  function sourcePayload(value: unknown): MergeSourcePayload {
+    if (
+      value === null || typeof value !== 'object' ||
+      !Array.isArray((value as MergeSourcePayload).values) ||
+      typeof (value as MergeSourcePayload).matchable !== 'boolean'
+    ) {
+      throw new SqlError(
+        'INTERNAL_ERROR', 'MERGE source row payload is missing',
+      );
+    }
+    return value as MergeSourcePayload;
+  }
   async function* inputs(): AsyncGenerator<NativeRow, void, unknown> {
     for await (const row of rows) {
       readOptions.signal?.throwIfAborted();
       const identities = keyBindings.map(
-        ({ column, index, encode }): [string, IcebergValue] => {
+        ({ column, index, encode }) => {
           const value = requireValue(row[index], `Missing MERGE key ${column}`);
-          const encoded = value === null ? null : encode(value);
-          if (encoded === null && !table.supportsUnmatchedNullMergeKeys) {
+          const encoded: EncodedMergeKey = value === null
+            ? { value: null, matchable: true }
+            : encode(value);
+          if (encoded.value === null && !table.supportsUnmatchedNullMergeKeys) {
             throw new SqlError(
               'UNSUPPORTED_FEATURE',
               'This Iceberg table cannot merge unmatched NULL or ' +
                 'out-of-range keys',
             );
           }
-          return [column, encoded];
+          return { column, ...encoded };
         },
       );
-      yield Object.fromEntries([...identities, [payload, row]]);
+      const matchable = identities.every(({ matchable }) => matchable);
+      yield Object.fromEntries([
+        ...identities.map(({ column, value }) => [column, value]),
+        [payload, { values: row, matchable }],
+      ]);
     }
-  }
-  const hasTargetRows = async () => {
-    if (table.countRows) {
-      return (await table.countRows(readOptions)) !== 0n;
-    }
-    for await (const batch of table.scanColumns({
-      columns: keys.map(({ column }) => column),
-      ...readOptions,
-    })) {
-      if (batch.rowCount > 0) {return true;}
-    }
-    return false;
-  };
-  if (!(await hasTargetRows())) {
-    if (!byTarget) {return table;}
-    const insertByTarget = byTarget;
-    async function* inserts(): AsyncGenerator<IcebergRow, void, unknown> {
-      for await (const row of rows) {
-        readOptions.signal?.throwIfAborted();
-        const values = insertByTarget(row);
-        if (values) {yield nativePatch(values, native);}
-      }
-    }
-    return table.append(inserts(), writeOptions);
   }
   const nativeAction = (
     action: RowAction | undefined,
@@ -317,17 +345,15 @@ async function mergeMutation(
       : { action: 'update', values: nativePatch(action.values, native) };
   };
   const input = (row: NativeRow): SqlRow => {
-    const value = row[payload];
-    if (!isSourceRow(value)) {
-      throw new SqlError(
-        'INTERNAL_ERROR', 'MERGE source row payload is missing',
-      );
-    }
-    return value;
+    return sourcePayload(row[payload]).values;
   };
   return table.mergeInto(inputs(), {
     keys: keys.map(({ column }) => [column]),
-    nullKeysMatch: false,
+    nullKeysMatch: keys.map(({ nullsMatch }) => nullsMatch),
+    sourceMatchable: (row) => sourcePayload(row[payload]).matchable,
+    ...(whenMatchedIsUnconditionalDelete && {
+      whenMatchedIsUnconditionalDelete: true,
+    }),
     ...writeOptions,
     whenMatched: matched
       ? (target, source) => nativeAction(matched(sql(target), input(source)))
@@ -363,6 +389,7 @@ export async function applyMutation(
   };
   signal?.throwIfAborted();
   if (request.type === 'delete') {
+    await request.bind?.(signal);
     return deleteMutation(
       table, request, sql, fields, writeOptions, readOptions,
     );
@@ -373,8 +400,4 @@ export async function applyMutation(
   return mergeMutation(
     table, request, sql, native, field, writeOptions, readOptions,
   );
-}
-
-function isSourceRow(value: unknown): value is SqlRow {
-  return Array.isArray(value);
 }

@@ -2,7 +2,7 @@ import { invalidArgument } from '../shared/errors.ts';
 import {
   hexadecimalDigitsPerByte, hexadecimalRadix,
 } from '../shared/numeric-constants.ts';
-import { calendarInterval } from './interval.ts';
+import { toCalendarInterval } from './interval.ts';
 import type { SqlValue, SqlRow } from './values-core.ts';
 import {
   decimal,
@@ -54,8 +54,10 @@ export function keyPart(value: SqlValue): string {
     return `${value.withTimeZone ? 'z' : 't'}${value.epochNanoseconds}`;
   }
   if (isInterval(value)) {
-    const unit = calendarInterval(value.type) ? 'months' : 'micros';
-    return `${unit}${value.value}`;
+    const calendar = toCalendarInterval(value);
+    return (
+      `calendar${calendar.months}:${calendar.days}:${calendar.microseconds}`
+    );
   }
   if (isStruct(value)) {
     return (
@@ -63,13 +65,7 @@ export function keyPart(value: SqlValue): string {
       JSON.stringify(
         Object.entries(value.fields)
           .sort(([leftName], [rightName]) => {
-            if (leftName < rightName) {
-              return -1;
-            }
-            if (leftName === rightName) {
-              return 0;
-            }
-            return 1;
+            return leftName < rightName ? -1 : 1;
           })
           .map(([name, item]) => [name, keyPart(item)]),
       )

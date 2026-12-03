@@ -393,11 +393,10 @@ function countScan(
       })(),
       signal,
     );
-    for await (const count of input) {
-      return count;
-    }
-    const message = 'Count scan did not return a result';
-    throw new SqlError('INTERNAL_ERROR', message);
+    const iterator = input[Symbol.asyncIterator]();
+    const count = (await iterator.next()).value as bigint;
+    await iterator.return!();
+    return count;
   };
 }
 

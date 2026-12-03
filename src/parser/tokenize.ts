@@ -214,7 +214,7 @@ function readSimple(
     symbol = pair;
   }
   if (!singleSymbols.includes(char) && symbol === char) {
-    const unexpected = String.fromCodePoint(sql.codePointAt(offset) ?? 0);
+    const unexpected = String.fromCodePoint(sql.codePointAt(offset)!);
     throw new SqlSyntaxError(
       sql,
       offset,

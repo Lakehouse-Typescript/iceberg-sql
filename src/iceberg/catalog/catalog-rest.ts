@@ -1,14 +1,7 @@
 import type {
-  AppendDraft,
-  CatalogTable,
-  CreateNamespace,
-  Listing,
-  PublishedTable,
-  SqlCatalog,
-  SqlOperationOptions,
-  SqlWriteOptions,
-  SqlTableDefinition,
-  SqlTableIdentifier,
+  AppendDraft, CatalogTable, CreateNamespace, Listing, PublishedTable,
+  SqlCatalog, SqlOperationOptions, SqlReplacePartitionsOptions,
+  SqlWriteOptions, SqlTableDefinition, SqlTableIdentifier,
 } from './catalog.ts';
 import type { IcebergRow } from '../write/writable-table-source.ts';
 import type {
@@ -17,9 +10,7 @@ import type {
   NativeRow,
   NativeUpdate,
 } from '../write/row-mutations.ts';
-import {
-  isWholeHistoryMetadataTable,
-} from '../scan/metadata-table-source.ts';
+import { isWholeHistoryMetadataTable } from '../scan/metadata-table-source.ts';
 import type { IcebergMetadataTable } from '../scan/metadata-table-source.ts';
 import type { IcebergPredicate } from '../../table-source/scan-predicate.ts';
 import type {
@@ -32,13 +23,11 @@ import type {
 import { currentSchema } from '../table-metadata.ts';
 import type { UpgradeableIcebergFormatVersion } from '../format-version.ts';
 import type { IcebergPartitionField } from '../table-metadata.ts';
-import {
-  hasSelection,
-  publishedSelection,
-} from './catalog-rest-selection.ts';
+import { hasSelection, publishedSelection } from './catalog-rest-selection.ts';
 import type {
   CompactOptions,
   ExpireOptions,
+  RemoveOrphanFilesOptions,
   RewriteOptions,
   SchemaEdit,
 } from '../write/table-command.ts';
@@ -100,7 +89,7 @@ export interface IcebergRestCatalog
   replacePartitions?(
     id: SqlTableIdentifier,
     rows: AsyncIterable<IcebergRow, unknown, unknown>,
-    options?: SqlWriteOptions,
+    options?: SqlReplacePartitionsOptions,
   ): Promise<PublishedTable>;
   deleteWhere?(
     id: SqlTableIdentifier,
@@ -189,6 +178,10 @@ export interface IcebergRestCatalog
     id: SqlTableIdentifier,
     options?: ExpireOptions,
   ): Promise<PublishedTable>;
+  removeOrphanFiles?(
+    id: SqlTableIdentifier,
+    options?: RemoveOrphanFilesOptions,
+  ): Promise<PublishedTable>;
 }
 
 type OptionsNamespaceRestCatalog = Omit<
@@ -227,7 +220,8 @@ type WriteMethod =
   | 'rollbackToTime'
   | 'compact'
   | 'rewriteManifests'
-  | 'expireSnapshots';
+  | 'expireSnapshots'
+  | 'removeOrphanFiles';
 
 type CatalogWrite<Args extends unknown[]> = (
   id: SqlTableIdentifier,
@@ -400,25 +394,42 @@ function wrapWrites(
   const compact = bind(() => catalog.compact);
   const rewriteManifests = bind(() => catalog.rewriteManifests);
   const expireSnapshots = bind(() => catalog.expireSnapshots);
-  return {
-    supportsBranchWrites: Boolean(
-      append || replacePartitions || deleteWhere || deletePositions ||
-        updateWhere || mergeInto,
-    ),
+  const removeOrphanFiles = bind(() => catalog.removeOrphanFiles);
+  const mutationWrites = () => ({
     ...(append && { append }),
     ...(replacePartitions && { replacePartitions }),
     ...(deleteWhere && { deleteWhere }),
     ...(deletePositions && { deletePositions }),
     ...(updateWhere && { updateWhere }),
-    ...(mergeInto && {
-      mergeInto,
-      supportsUnmatchedNullMergeKeys: catalog.supportsUnmatchedNullMergeKeys,
-    }),
+  });
+  const schemaWrites = () => ({
     ...(updateSchema && { updateSchema }),
     ...(updateProperties && { updateProperties }),
     ...(updateConstraints && { updateConstraints }),
     ...(validateConstraints && { validateConstraints }),
     ...(upgrade && { upgrade }),
+  });
+  const referenceWrites = () => ({
+    ...(createRef && { createRef }),
+    ...(fastForwardBranch && { fastForwardBranch }),
+    ...(rollback && { rollback }),
+    ...(rollbackToTime && { rollbackToTime }),
+    ...(compact && { compact }),
+    ...(rewriteManifests && { rewriteManifests }),
+    ...(expireSnapshots && { expireSnapshots }),
+    ...(removeOrphanFiles && { removeOrphanFiles }),
+  });
+  return {
+    supportsBranchWrites: Boolean(
+      append || replacePartitions || deleteWhere || deletePositions ||
+        updateWhere || mergeInto,
+    ),
+    ...mutationWrites(),
+    ...(mergeInto && {
+      mergeInto,
+      supportsUnmatchedNullMergeKeys: catalog.supportsUnmatchedNullMergeKeys,
+    }),
+    ...schemaWrites(),
     ...(partition && {
       updatePartitionSpec(
         fields: readonly IcebergPartitionField[],
@@ -430,13 +441,7 @@ function wrapWrites(
         });
       },
     }),
-    ...(createRef && { createRef }),
-    ...(fastForwardBranch && { fastForwardBranch }),
-    ...(rollback && { rollback }),
-    ...(rollbackToTime && { rollbackToTime }),
-    ...(compact && { compact }),
-    ...(rewriteManifests && { rewriteManifests }),
-    ...(expireSnapshots && { expireSnapshots }),
+    ...referenceWrites(),
   };
 }
 

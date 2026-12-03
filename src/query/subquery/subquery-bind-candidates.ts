@@ -10,7 +10,9 @@ import type {
   CorrelatedExecution,
   RowKeys,
 } from './subquery-bind-types.ts';
-import { equal, promoteValue, rowKey, truth } from '../../values/values.ts';
+import {
+  compare, equal, promoteValue, rowKey, truth,
+} from '../../values/values.ts';
 import type {
   ComparisonCoercion,
   HashKey,
@@ -33,18 +35,36 @@ interface CandidateState {
   emitted: number;
 }
 
-function isMembership(kind: SubqueryKind): boolean {
-  return kind === 'IN' || kind === 'NOT IN';
+function isSetComparison(kind: SubqueryKind): boolean {
+  return kind === 'IN' || kind === 'NOT IN' || kind === 'ALL' ||
+    kind === 'ANY';
 }
 
-function comparisonFor(
+export function comparisonFor(
   comparison: ComparisonCoercion | undefined,
+  operator: CorrelatedExecution['comparisonOperator'],
 ): Comparison {
-  if (comparison === undefined) {
-    return equal;
-  }
-  return (left, right) =>
-    equal(promoteValue(left, comparison), promoteValue(right, comparison));
+  const op = operator ?? '=';
+  return (rawLeft, rawRight) => {
+    if (rawLeft === null || rawRight === null) {
+      return null;
+    }
+    const left = comparison === undefined
+      ? rawLeft
+      : requireValue(promoteValue(rawLeft, comparison), 'Missing value');
+    const right = comparison === undefined
+      ? rawRight
+      : requireValue(promoteValue(rawRight, comparison), 'Missing value');
+    if (op === '=') {return equal(left, right);}
+    if (op === '!=') {return !equal(left, right);}
+    const order = compare(left, right);
+    switch (op) {
+      case '<': return order < 0;
+      case '<=': return order <= 0;
+      case '>': return order > 0;
+      case '>=': return order >= 0;
+    }
+  };
 }
 
 async function collectCandidates(
@@ -101,9 +121,12 @@ function emptyAggregateResult(
     return { handled: false, value: null };
   }
   const value = empty?.[execution.keyCount] ?? null;
-  if (isMembership(execution.kind)) {
+  if (isSetComparison(execution.kind)) {
     const probe = requireValue(operand, 'Missing subquery operand')(row);
     const match = matches(probe, value);
+    if (execution.kind === 'ALL' || execution.kind === 'ANY') {
+      return { handled: true, value: match };
+    }
     return {
       handled: true,
       value: match === null ? null : match !== (execution.kind === 'NOT IN'),
@@ -148,15 +171,23 @@ function processCandidate(
   const value = execution.project
     ? execution.project(values)
     : requireValue(candidate[0], 'Missing subquery value');
-  if (isMembership(execution.kind)) {
+  if (isSetComparison(execution.kind)) {
     if (!state.found) {
       state.probe = requireValue(operand, 'Missing subquery operand')(row);
     }
     const match = matches(state.probe, value);
-    if (match === true) {
-      return execution.kind !== 'NOT IN';
+    if (execution.kind === 'ANY') {
+      if (match === true) {return true;}
+      state.unknown ||= match === null;
+    } else if (execution.kind === 'ALL') {
+      if (match === false) {return false;}
+      state.unknown ||= match === null;
+    } else {
+      if (match === true) {
+        return execution.kind !== 'NOT IN';
+      }
+      state.unknown ||= match === null;
     }
-    state.unknown ||= match === null;
   } else {
     if (state.found) {
       throw new SqlError(
@@ -180,7 +211,9 @@ async function evaluateCandidates(
 ): Promise<SqlValue> {
   const key = keys.outer(row);
   const candidates = key === null ? undefined : groups.get(key);
-  const matches = comparisonFor(execution.comparison);
+  const matches = comparisonFor(
+    execution.comparison, execution.comparisonOperator,
+  );
   const empty = emptyAggregateResult(
     execution, relation, row, operand, candidates !== undefined, matches,
   );
@@ -234,7 +267,10 @@ async function evaluateCandidates(
       return result;
     }
   }
-  if (isMembership(execution.kind)) {
+  if (execution.kind === 'ALL' || execution.kind === 'ANY') {
+    return state.unknown ? null : execution.kind === 'ALL';
+  }
+  if (isSetComparison(execution.kind)) {
     return state.unknown ? null : execution.kind === 'NOT IN';
   }
   return execution.kind === 'exists' ? false : state.result;

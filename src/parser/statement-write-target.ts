@@ -6,10 +6,9 @@ export function writeTarget(name: QName): { target: QName; branch?: string } {
     ...(name.path ?? (name.schema === undefined ? [] : [name.schema])),
     name.name,
   ];
-  const suffix = parts.at(-1);
+  const suffix = name.name;
   if (
-    parts.length < 2 || suffix === undefined ||
-    !suffix.toLowerCase().startsWith('branch_')
+    parts.length < 2 || !suffix.toLowerCase().startsWith('branch_')
   ) {
     return { target: name };
   }

@@ -93,6 +93,9 @@ export interface AppendRequest {
   readonly columns: readonly Column[];
   readonly sourceColumns?: readonly Column[] | undefined;
   readonly rows: AsyncIterable<SqlRow, unknown, unknown>;
+  readonly overwriteByRowFilter?: IcebergPredicate | undefined;
+  readonly staticPartitionColumns?: readonly string[] | undefined;
+  readonly partitionSpecColumns?: readonly string[] | undefined;
   readonly branch?: string | undefined;
   readonly signal?: AbortSignal | undefined;
 }

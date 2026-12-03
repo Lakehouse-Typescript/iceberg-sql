@@ -8,6 +8,7 @@ import { icebergNestedType } from '../iceberg/scan/read-values.ts';
 import type { IcebergFieldType } from '../table-source/source.ts';
 import type { SelectStatement, WithStatement } from '../parser/ast.ts';
 import { recursiveReferences } from './table-references.ts';
+import { rowKey } from '../values/values.ts';
 import type { SqlRow } from '../values/values.ts';
 import { requireValue } from '../shared/require-value.ts';
 import { recursionLevel, SqlLimitError } from '../runtime/limits.ts';
@@ -20,11 +21,19 @@ import {
 import { inheritScanBudget } from '../runtime/query-limits.ts';
 import { memoryEstimateBytes } from '../runtime/memory-estimates.ts';
 import type { MemoryReservation } from '../runtime/working-memory.ts';
+import {
+  disposeLinkedAbortSignal,
+  linkAbortSignal,
+} from '../shared/linked-abort-signal.ts';
 
 export function recursiveTerms(
   query: SelectStatement,
   name: string,
-): { anchor: SelectStatement; step: SelectStatement } | undefined {
+): {
+  anchor: SelectStatement;
+  step: SelectStatement;
+  all: boolean;
+} | undefined {
   if (!recursiveReferences(query, name).found) {
     return;
   }
@@ -38,16 +47,13 @@ export function recursiveTerms(
   if (query.type !== 'set' || query.operation !== 'union') {
     throw invalidArgument(
       `Recursive CTE ${name} requires an anchor and a recursive term ` +
-        'joined by UNION ALL',
+        'joined by UNION',
     );
   }
   if (recursiveReferences(surround(query.left), name).found) {
     throw invalidArgument(
       `The anchor and its CTEs cannot refer to recursive CTE ${name}`,
     );
-  }
-  if (!query.all) {
-    throw invalidArgument(`Recursive CTE ${name} requires UNION ALL`);
   }
   const step = surround(query.right);
   const { blocked } = recursiveReferences(step, name);
@@ -56,7 +62,7 @@ export function recursiveTerms(
       `Recursive reference to ${name} is not allowed under ${blocked}`,
     );
   }
-  return { anchor: surround(query.left), step };
+  return { anchor: surround(query.left), step, all: query.all };
 }
 
 function sameFieldType(
@@ -112,7 +118,7 @@ async function* recursiveRound(
     yield* input.rows(signal);
     return;
   }
-  const scoped = AbortSignal.any([signal]);
+  const scoped = linkAbortSignal(signal);
   inheritWorkingMemory(scoped, signal);
   inheritScanBudget(scoped, signal);
   inheritProfile(scoped, signal);
@@ -121,6 +127,7 @@ async function* recursiveRound(
     yield* input.rows(scoped);
   } finally {
     release();
+    disposeLinkedAbortSignal(scoped);
   }
 }
 
@@ -130,6 +137,7 @@ export function recursiveRelation(
   planStep: (previous: Relation) => Relation,
   limits: ResolvedSqlLimits,
   bindingLevel: number | undefined,
+  all: boolean,
 ): Relation {
   const maxLevel = recursionLevel(limits, bindingLevel);
   const maxRows = limits.maxRecursionRows;
@@ -179,12 +187,14 @@ export function recursiveRelation(
     columns,
     plan: {
       operator: 'RecursiveUnion',
-      detail: `${name}, max level ${maxLevel}`,
+      detail:
+        `${name}, UNION ${all ? 'ALL' : 'DISTINCT'}, max level ${maxLevel}`,
       inputs: [anchor.plan, step.plan],
     },
     async *rows(signal) {
       let input = anchor;
       let produced = 0;
+      const seen = all ? undefined : new Set<string>();
       const budget = workingMemory(signal);
       let previousMemory: MemoryReservation | undefined;
       let currentMemory: MemoryReservation | undefined;
@@ -204,6 +214,9 @@ export function recursiveRelation(
                 `Recursive CTE ${name} exceeded its recursion level limit of ` +
                   maxLevel,
               );
+            }
+            if (seen && duplicateRow(seen, row)) {
+              continue;
             }
             if (++produced > maxRows) {
               throw new SqlLimitError(
@@ -233,4 +246,13 @@ export function recursiveRelation(
       }
     },
   });
+}
+
+function duplicateRow(seen: Set<string>, row: SqlRow): boolean {
+  const key = rowKey(row);
+  if (seen.has(key)) {
+    return true;
+  }
+  seen.add(key);
+  return false;
 }

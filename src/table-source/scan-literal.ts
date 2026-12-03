@@ -112,9 +112,8 @@ export function comparable(
     case 'bigint':
       return integerBound(value, column.type === 'integer');
     case 'double':
-      return typeof value === 'number' && Number.isFinite(value)
-        ? value
-        : undefined;
+      // The scan API does not preserve SQL NaN and signed-zero comparisons.
+      return;
     case 'decimal':
       return decimalBound(value, column.icebergType);
     case 'timestamp':

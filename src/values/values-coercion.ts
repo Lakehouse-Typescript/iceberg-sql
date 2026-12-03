@@ -1,5 +1,5 @@
 import { invalidArgument } from '../shared/errors.ts';
-import { commonIntervalType, isIntervalType } from './interval.ts';
+import { commonIntervalType, isIntervalSqlType } from './interval.ts';
 import type { SqlType } from './values-core.ts';
 
 export const numericTypes: readonly SqlType[] = [
@@ -19,7 +19,7 @@ export function commonType(
   if (right === 'unknown' || left === right) {
     return left;
   }
-  if (isIntervalType(left) && isIntervalType(right)) {
+  if (isIntervalSqlType(left) && isIntervalSqlType(right)) {
     return commonIntervalType(left, right);
   }
   const leftTypeRank = numericTypes.indexOf(left);
@@ -111,7 +111,7 @@ export function comparisonCoercion(
     known.has('string') ||
     type === 'double' ||
     calendarTypes.includes(type) ||
-    isIntervalType(type)
+    isIntervalSqlType(type)
   ) {
     return type;
   }

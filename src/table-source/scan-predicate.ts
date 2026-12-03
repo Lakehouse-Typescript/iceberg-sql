@@ -2,7 +2,7 @@ import { getSqlErrorCode, invalidArgument } from '../shared/errors.ts';
 import { expressionType, findColumnIndex } from '../expression/expression.ts';
 import type { ScopeColumn } from '../expression/expression.ts';
 import type { BinaryOp, Expr, ExprRef } from '../parser/ast.ts';
-import type { SqlRow } from '../values/values.ts';
+import type { SqlRow, SqlValue } from '../values/values.ts';
 import { comparable, literal } from './scan-literal.ts';
 import type { Comparison, Literal } from './scan-literal.ts';
 
@@ -11,7 +11,15 @@ export type ScanPredicate =
   | { op: 'and' | 'or'; predicates: ScanPredicate[] }
   | { op: Comparison; column: readonly string[]; value: Literal }
   | { op: 'in'; column: readonly string[]; values: readonly Literal[] }
-  | { op: 'is-null' | 'not-null'; column: readonly string[] };
+  | { op: 'is-null'; column: readonly string[] }
+  | { op: 'not-null'; column: readonly string[] };
+
+export type TranslatedPredicate =
+  | { op: 'and' | 'or'; predicates: TranslatedPredicate[] }
+  | { op: Comparison; column: readonly [string]; value: Literal }
+  | { op: 'in'; column: readonly [string]; values: readonly Literal[] }
+  | { op: 'is-null'; column: readonly [string] }
+  | { op: 'not-null'; column: readonly [string] };
 
 export type IcebergPredicate =
   | {
@@ -21,9 +29,13 @@ export type IcebergPredicate =
   | { op: 'and' | 'or'; predicates: IcebergPredicate[] }
   | Exclude<ScanPredicate, { op: 'runtime' | 'and' | 'or' }>;
 
+type IcebergScanPredicate =
+  | { op: 'and' | 'or'; predicates: IcebergScanPredicate[] }
+  | Exclude<ScanPredicate, { op: 'runtime' | 'and' | 'or' }>;
+
 export function requireIcebergPredicate(
   predicate: ScanPredicate,
-): IcebergPredicate {
+): IcebergScanPredicate {
   if (predicate.op === 'runtime') {
     throw invalidArgument(
       'Runtime predicates cannot be passed to Iceberg tables',
@@ -39,7 +51,7 @@ export function requireIcebergPredicate(
 }
 
 interface Translation {
-  readonly predicate: ScanPredicate;
+  readonly predicate: TranslatedPredicate;
   readonly exact: boolean;
 }
 
@@ -73,12 +85,12 @@ const opposite: Record<Comparison, Comparison> = {
 function constant(
   columns: readonly ScopeColumn[],
   value: boolean,
-): ScanPredicate | undefined {
+): TranslatedPredicate | undefined {
   const [first] = columns;
   if (!first) {
     return;
   }
-  const column = [first.name];
+  const column: [string] = [first.name];
   return {
     op: value ? 'or' : 'and',
     predicates: [
@@ -103,18 +115,19 @@ export function allRowsPredicate(
 interface PredicateBinding {
   readonly parameters: SqlRow;
   readonly checkConstraint: boolean;
+  readonly membershipValues?: ReadonlyMap<Expr, readonly SqlValue[]>;
   resolve(reference: ExprRef): ScopeColumn | undefined;
   known(value: boolean): Translation | undefined;
 }
 
-function exact(predicate: ScanPredicate): Translation {
+function exact(predicate: TranslatedPredicate): Translation {
   return { predicate, exact: true };
 }
 
 function passNull(
-  predicate: ScanPredicate,
-  column: readonly string[],
-): ScanPredicate {
+  predicate: TranslatedPredicate,
+  column: readonly [string],
+): TranslatedPredicate {
   return {
     op: 'or',
     predicates: [predicate, { op: 'is-null', column }],
@@ -129,7 +142,7 @@ function translateTest(
   if (!scope) {
     return;
   }
-  const column = [scope.name];
+  const column: [string] = [scope.name];
   if (operation === 'IS NULL' || operation === 'IS NOT NULL') {
     const op = (operation === 'IS NULL') !== negate ? 'is-null' : 'not-null';
     return exact({ op, column });
@@ -144,7 +157,7 @@ function translateTest(
   }
   const inverse = operation.includes('NOT') !== negate;
   const value = operation.endsWith('TRUE') !== inverse;
-  const comparison: ScanPredicate = { op: 'eq', column, value };
+  const comparison: TranslatedPredicate = { op: 'eq', column, value };
   return exact(
     inverse
       ? { op: 'or', predicates: [comparison, { op: 'is-null', column }] }
@@ -178,23 +191,45 @@ function translateList(
   expressions: readonly Expr[],
   excluded: boolean,
 ): Translation | undefined {
-  const scope = binding.resolve(reference);
-  if (!scope) {
+  if (!binding.resolve(reference)) {
     return;
   }
-  const column = [scope.name];
-  const values: Literal[] = [];
-  let hasNull = false;
+  const values: SqlValue[] = [];
   for (const item of expressions) {
     const value = literal(item, binding.parameters);
     if (value === undefined) {
       return;
     }
+    values.push(value);
+  }
+  return translateValues(
+    binding, reference, values, excluded, expressions,
+  );
+}
+
+function translateValues(
+  binding: PredicateBinding,
+  reference: ExprRef,
+  inputs: readonly SqlValue[],
+  excluded: boolean,
+  expressions?: readonly Expr[],
+): Translation | undefined {
+  const scope = binding.resolve(reference);
+  if (!scope) {
+    return;
+  }
+  const column: [string] = [scope.name];
+  const values: Literal[] = [];
+  let hasNull = false;
+  for (const [index, value] of inputs.entries()) {
     if (value === null) {
       hasNull = true;
       continue;
     }
-    if (losesPrecision(scope, item, binding.parameters)) {
+    const expression = expressions?.[index];
+    if (
+      expression && losesPrecision(scope, expression, binding.parameters)
+    ) {
       return;
     }
     const bound = comparable(scope, value, 'eq');
@@ -208,7 +243,7 @@ function translateList(
       return binding.known(true);
     }
     const inequalities = values.map(
-      (value): ScanPredicate => ({ op: 'neq', column, value }),
+      (value): TranslatedPredicate => ({ op: 'neq', column, value }),
     );
     return exact({
       op: 'or',
@@ -225,15 +260,15 @@ function translateList(
     return binding.known(excluded);
   }
   if (!excluded) {
-    const predicate: ScanPredicate = { op: 'in', column, values };
+    const predicate: TranslatedPredicate = { op: 'in', column, values };
     return exact(
       binding.checkConstraint ? passNull(predicate, column) : predicate,
     );
   }
   const inequalities = values.map(
-    (value): ScanPredicate => ({ op: 'neq', column, value }),
+    (value): TranslatedPredicate => ({ op: 'neq', column, value }),
   );
-  const predicate: ScanPredicate = binding.checkConstraint
+  const predicate: TranslatedPredicate = binding.checkConstraint
     ? passNull({ op: 'and', predicates: inequalities }, column)
     : {
         op: 'and',
@@ -287,7 +322,7 @@ function translateComparison(
   ) {
     return;
   }
-  const column = [scope.name];
+  const column: [string] = [scope.name];
   if (value === null) {
     return nullSafe
       ? exact({ op: op === 'eq' ? 'is-null' : 'not-null', column })
@@ -297,7 +332,7 @@ function translateComparison(
   if (bound === undefined) {
     return;
   }
-  const comparison: ScanPredicate = { op, column, value: bound };
+  const comparison: TranslatedPredicate = { op, column, value: bound };
   if (op !== 'neq') {
     return exact(
       binding.checkConstraint && !nullSafe
@@ -329,8 +364,8 @@ function translateNode(
       if (column?.type !== 'boolean') {
         return;
       }
-      const reference = [column.name];
-      const comparison: ScanPredicate = {
+      const reference: [string] = [column.name];
+      const comparison: TranslatedPredicate = {
         op: 'eq', column: reference, value: !negate,
       };
       return exact(
@@ -388,6 +423,18 @@ function translateNode(
           (node.op === 'NOT IN') !== negate,
         );
       }
+      if (
+        node.op === 'IN' &&
+        node.left.type === 'ref' &&
+        binding.membershipValues?.has(node)
+      ) {
+        return translateValues(
+          binding,
+          node.left,
+          binding.membershipValues.get(node) ?? [],
+          negate,
+        );
+      }
       return translateComparison(binding, node, negate);
   }
 }
@@ -397,6 +444,7 @@ export function translatePredicate(
   columns: readonly ScopeColumn[],
   parameters: SqlRow,
   context: 'where' | 'check' = 'where',
+  membershipValues?: ReadonlyMap<Expr, readonly SqlValue[]>,
 ): Translation | undefined {
   if (!expression) {
     return;
@@ -407,6 +455,7 @@ export function translatePredicate(
       {
         parameters,
         checkConstraint: context === 'check',
+        membershipValues,
         resolve: (reference) => columns[findColumnIndex(columns, reference)],
         known(value) {
           const predicate = constant(columns, value);
@@ -456,7 +505,5 @@ export function explainPredicate(predicate: ScanPredicate): string {
     gt: '>',
     gte: '>=',
   };
-  return 'value' in predicate
-    ? `${column} ${comparison[predicate.op]} ${display(predicate.value)}`
-    : column;
+  return `${column} ${comparison[predicate.op]} ${display(predicate.value)}`;
 }

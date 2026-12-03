@@ -2,7 +2,7 @@ import {
   getSqlErrorCode, invalidArgument, SqlError,
 } from '../shared/errors.ts';
 import { signed64Bits } from '../values/constants.ts';
-import { calendarInterval } from '../values/interval.ts';
+import { calendarInterval, isCalendarInterval } from '../values/interval.ts';
 import { regexCall } from './spark-regex.ts';
 import { likeEvaluator } from './expression-like.ts';
 import type { Expr } from '../parser/ast.ts';
@@ -62,9 +62,6 @@ function membership<Input>(
   row: Input,
   negate: boolean,
 ): SqlValue {
-  if (values.length === 0) {
-    return negate;
-  }
   if (needle === null) {
     return null;
   }
@@ -301,25 +298,13 @@ export function bindBinary<Input>(
 ): Evaluate<Input> {
   const left = compile(expression.left);
   const { op } = expression;
-  if (op === 'IN' || op === 'NOT IN') {
-    return membershipEvaluator(
-      op,
-      expression,
-      compile,
-      typeOf,
-      empty,
-      left,
-    );
+  const special = specialBinaryEvaluator(
+    op, expression, compile, typeOf, empty, isFloat, maxStringLength, left,
+  );
+  if (special) {
+    return special;
   }
   const right = compile(expression.right);
-  if (op === 'DIV') {
-    return divisionEvaluator(left, right);
-  }
-  if (op === 'RLIKE') {
-    return regexEvaluator(
-      expression, typeOf, isFloat, maxStringLength, left, right,
-    );
-  }
   switch (op) {
     case 'AND':
     case 'OR':
@@ -378,13 +363,52 @@ export function bindBinary<Input>(
     case 'LIKE':
     case 'NOT LIKE':
     case 'ILIKE':
-    case 'NOT ILIKE':
-      return likeEvaluator(op, expression, left, right);
+    case 'NOT ILIKE': {
+      let escape: Evaluate<Input> | undefined;
+      if (expression.escape) {
+        const escapeType = typeOf(expression.escape);
+        if (escapeType !== 'string' && escapeType !== 'unknown') {
+          throw invalidArgument('LIKE ESCAPE expects a string expression');
+        }
+        escape = compile(expression.escape);
+      }
+      return likeEvaluator(op, expression, left, right, escape);
+    }
   }
   throw new SqlError(
     'UNSUPPORTED_FEATURE',
     `Unsupported binary operator: ${op}`,
   );
+}
+
+function specialBinaryEvaluator<Input>(
+  op: Extract<Expr, { type: 'binary' }>['op'],
+  expression: Extract<Expr, { type: 'binary' }>,
+  compile: Compile<Input>,
+  typeOf: TypeOf,
+  empty: Input,
+  isFloat: (expression: Expr) => boolean,
+  maxStringLength: number | undefined,
+  left: Evaluate<Input>,
+): Evaluate<Input> | undefined {
+  if (op === 'IN' || op === 'NOT IN') {
+    return membershipEvaluator(
+      op, expression, compile, typeOf, empty, left,
+    );
+  }
+  if (op === 'DIV') {
+    return divisionEvaluator(left, compile(expression.right));
+  }
+  if (op === 'RLIKE') {
+    return regexEvaluator(
+      expression,
+      typeOf,
+      isFloat,
+      maxStringLength,
+      left,
+      compile(expression.right),
+    );
+  }
 }
 
 function divisionEvaluator<Input>(
@@ -401,6 +425,7 @@ function divisionEvaluator<Input>(
       if (
         !isInterval(dividend) ||
         !isInterval(divisor) ||
+        isCalendarInterval(dividend) || isCalendarInterval(divisor) ||
         calendarInterval(dividend.type) !== calendarInterval(divisor.type)
       ) {
         throw invalidArgument('DIV requires compatible interval arguments');
@@ -434,9 +459,6 @@ function regexEvaluator<Input>(
     [typeOf(expression.left), typeOf(expression.right)],
     maxStringLength,
     [isFloat(expression.left), isFloat(expression.right)],
-  );
-  if (!call) {
-    throw new SqlError('UNSUPPORTED_FEATURE', 'RLIKE is unavailable');
-  }
+  )!;
   return (row) => call.evaluate([left(row), right(row)]);
 }

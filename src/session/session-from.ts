@@ -197,8 +197,8 @@ export function planFrom(
       ),
     });
   }
-  const inputs = sources.flatMap((from, index) =>
-    from.type === 'unnest' ? [] : [bind(from, index)],
+  const inputs = sources.map((from, index) =>
+    bind(from as Exclude<From, { type: 'unnest' }>, index),
   );
   const inputColumns = inputs.map(({ relation }) => relation.columns);
   const columns = inputColumns.flat();

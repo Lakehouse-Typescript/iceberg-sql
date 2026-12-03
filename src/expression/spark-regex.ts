@@ -50,8 +50,7 @@ function regex(pattern: string): CompiledRegex {
     if (!(error instanceof SyntaxError)) {
       throw error;
     }
-    const message = error instanceof Error ? error.message : String(error);
-    throw invalidArgument(`Invalid regular expression: ${message}`);
+    throw invalidArgument(`Invalid regular expression: ${error.message}`);
   }
 }
 
@@ -77,9 +76,9 @@ function replaceGroup(
   };
   const tokens = /\\(.)|\$(\d+)|\$\{(\w+)\}|\$/gs;
   for (const token of replacement.matchAll(tokens)) {
-    const index = token.index ?? 0;
+    const index = token.index!;
     append(replacement.slice(offset, index));
-    const matched = token[0] ?? '';
+    const matched = token[0]!;
     const escape = token[1];
     const number = token[2];
     const name = token[3];
@@ -157,10 +156,10 @@ function replaceRegex(
   let offset = start;
   append(input.slice(0, start));
   for (const match of regex(pattern).matchAll(input.slice(start))) {
-    const index = start + (match.index ?? 0);
+    const index = start + match.index!;
     append(input.slice(offset, index));
     append(replaceGroup(match, replacement, maximum));
-    offset = index + (match[0]?.length ?? 0);
+    offset = index + match[0]!.length;
   }
   append(input.slice(offset));
   return result.join('');
@@ -173,8 +172,8 @@ function split(input: string, pattern: string, limit: number): SqlValue {
   const elements: string[] = [];
   let offset = 0;
   for (const match of regex(pattern).matchAll(input)) {
-    const index = match.index ?? 0;
-    const length = match[0]?.length ?? 0;
+    const index = match.index!;
+    const length = match[0]!.length;
     if (!pattern && index === input.length) {
       break;
     }

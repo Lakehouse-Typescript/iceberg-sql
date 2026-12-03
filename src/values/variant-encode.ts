@@ -1,4 +1,5 @@
 import { invalidArgument } from '../shared/errors.ts';
+import { requireValue } from '../shared/require-value.ts';
 import type { SqlVariant } from './values.ts';
 import {
   maxVariantDepth,
@@ -20,6 +21,16 @@ interface VariantMember {
   readonly id: number;
   readonly value: Uint8Array;
 }
+
+type VariantJsonValue =
+  | null
+  | boolean
+  | number
+  | bigint
+  | string
+  | VariantDecimal
+  | readonly VariantJsonValue[]
+  | { readonly [key: string]: VariantJsonValue };
 
 function encodeInteger(value: bigint, tag: VariantType): Uint8Array {
   let width = 8;
@@ -89,7 +100,7 @@ function encodeContainer(
         result,
         1 + countWidth + index * idWidth,
         idWidth,
-        ids[index] ?? 0,
+        requireValue(ids[index], 'Missing Variant field id'),
       );
     }
     writeUnsigned(
@@ -109,7 +120,8 @@ function encodeContainer(
 
 function compareBytes(left: Uint8Array, right: Uint8Array): number {
   for (let index = 0; index < Math.min(left.length, right.length); index++) {
-    const difference = (left[index] ?? 0) - (right[index] ?? 0);
+    const difference = requireValue(left[index], 'Missing Variant byte') -
+      requireValue(right[index], 'Missing Variant byte');
     if (difference) {return difference;}
   }
   return left.length - right.length;
@@ -138,9 +150,8 @@ function encodeDictionary(names: readonly string[]): Uint8Array {
 }
 
 function encodeValue(
-  input: unknown,
+  input: VariantJsonValue,
   names: Map<string, number>,
-  active: Set<object>,
   depth: number,
 ): Uint8Array {
   if (depth > maxVariantDepth) {
@@ -178,61 +189,48 @@ function encodeValue(
     });
   }
   if (isVariantDecimal(input)) {return encodeDecimal(input);}
-  if (typeof input !== 'object') {
-    throw invalidArgument('Unsupported JSON value');
+  if (Array.isArray(input)) {
+    const values: readonly VariantJsonValue[] = input;
+    return encodeContainer(values.map((item) =>
+      encodeValue(item, names, depth + 1),
+    ));
   }
-  if (active.has(input)) {throw invalidArgument('Cyclic JSON value');}
-  active.add(input);
-  try {
-    if (Array.isArray(input)) {
-      const values: readonly unknown[] = input;
-      return encodeContainer(values.map((item) =>
-        encodeValue(item, names, active, depth + 1),
-      ));
+  const members: VariantMember[] = [];
+  const entries: readonly (readonly [string, VariantJsonValue])[] =
+    Object.entries(input as { readonly [key: string]: VariantJsonValue });
+  for (const [name, value] of entries) {
+    let id = names.get(name);
+    if (id === undefined) {
+      id = names.size;
+      names.set(name, id);
     }
-    const prototype: unknown = Object.getPrototypeOf(input);
-    if (prototype !== Object.prototype && prototype !== null) {
-      throw invalidArgument('JSON object must be a plain object');
-    }
-    const members: VariantMember[] = [];
-    const entries: readonly (readonly [string, unknown])[] =
-      Object.entries(input);
-    for (const [name, value] of entries) {
-      let id = names.get(name);
-      if (id === undefined) {
-        id = names.size;
-        names.set(name, id);
-      }
-      members.push({
-        name,
-        id,
-        value: encodeValue(value, names, active, depth + 1),
-      });
-    }
-    const encoder = new TextEncoder();
-    members.sort((left, right) =>
-      compareBytes(encoder.encode(left.name), encoder.encode(right.name))
-    );
-    return encodeContainer(
-      members.map(({ value }) => value),
-      members.map(({ id }) => id),
-    );
-  } finally {
-    active.delete(input);
+    members.push({
+      name,
+      id,
+      value: encodeValue(value, names, depth + 1),
+    });
   }
+  const encoder = new TextEncoder();
+  members.sort((left, right) =>
+    compareBytes(encoder.encode(left.name), encoder.encode(right.name))
+  );
+  return encodeContainer(
+    members.map(({ value }) => value),
+    members.map(({ id }) => id),
+  );
 }
 
 export function encodeJsonVariant(text: string): SqlVariant {
-  let parsed: unknown;
+  let parsed: VariantJsonValue;
   try {
-    parsed = parseJsonDocument(text);
+    parsed = parseJsonDocument(text) as VariantJsonValue;
   } catch (error) {
     throw invalidArgument('PARSE_JSON expects a valid JSON value', {
       cause: error,
     });
   }
   const names = new Map<string, number>();
-  const value = encodeValue(parsed, names, new Set<object>(), 0);
+  const value = encodeValue(parsed, names, 0);
   return {
     kind: 'variant',
     metadata: encodeDictionary([...names.keys()]),

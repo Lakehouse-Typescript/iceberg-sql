@@ -22,15 +22,20 @@ import {
   isDecimal,
   isInterval,
   isList,
-  isMap,
   isTimestamp,
   promoteValue,
+  power10,
   roundDecimal,
   signedInteger,
   sqlString,
 } from '../values/values.ts';
 import type { SqlType, SqlValue } from '../values/values.ts';
-import { interval, isIntervalType } from '../values/interval.ts';
+import type { DecimalType } from '../values/decimal-type.ts';
+import {
+  interval,
+  isCalendarInterval,
+  isIntervalType,
+} from '../values/interval.ts';
 import { arity, requireType, strict } from './scalar-signature.ts';
 import type { ScalarCall } from './scalar-signature.ts';
 import { sparkScalar } from './spark-scalar.ts';
@@ -42,6 +47,7 @@ import {
   defaultMaxStringLength,
 } from '../runtime/limits.ts';
 import { greatestLeastCall } from './scalar-extremum.ts';
+import { collectionLength } from './scalar-collection.ts';
 
 const numeric = new Set<SqlType>([
   'integer',
@@ -79,10 +85,10 @@ function trim(
   const points = Array.from(value);
   let first = 0,
     last = points.length;
-  while (trimLeft && first < last && removable.has(points[first] ?? '')) {
+  while (trimLeft && first < last && removable.has(points[first]!)) {
     first++;
   }
-  while (trimRight && first < last && removable.has(points[last - 1] ?? '')) {
+  while (trimRight && first < last && removable.has(points[last - 1]!)) {
     last--;
   }
   return points.slice(first, last).join('');
@@ -92,12 +98,15 @@ function round(
   value: Exclude<SqlValue, null>,
   scale: number,
   type: SqlType,
+  halfEven = false,
 ): SqlValue {
   if (typeof value === 'number' && !Number.isFinite(value)) {
     return value;
   }
   const exact = isDecimal(value) ? value : decimal(String(value));
-  const rounded = roundDecimal(exact, scale);
+  const rounded = halfEven
+    ? roundHalfEven(exact, scale)
+    : roundDecimal(exact, scale);
   if (type === 'integer') {
     return Number(signedInteger(rounded.coefficient, signed32Bits));
   }
@@ -108,6 +117,29 @@ function round(
     return Number(formatDecimal(rounded));
   }
   return rounded;
+}
+
+function roundHalfEven(value: ReturnType<typeof decimal>, scale: number) {
+  if (scale >= value.scale) {
+    return value;
+  }
+  const shift = value.scale - scale;
+  const divisor = power10(shift);
+  const remainder = value.coefficient % divisor;
+  let coefficient = value.coefficient / divisor;
+  const magnitude = remainder < 0n ? -remainder : remainder;
+  if (
+    magnitude * 2n > divisor ||
+    (magnitude * 2n === divisor &&
+      (coefficient < 0n ? -coefficient : coefficient) % 2n !== 0n)
+  ) {
+    coefficient += value.coefficient < 0n ? -1n : 1n;
+  }
+  const outputScale = Math.max(0, scale);
+  return decimal(
+    scale < 0 ? coefficient * power10(-scale) : coefficient,
+    outputScale,
+  );
 }
 
 const truncationUnits: Readonly<Record<string, bigint>> = {
@@ -265,48 +297,6 @@ function textCall(
   });
 }
 
-function collectionLength(
-  name: 'array_length' | 'cardinality',
-  args: readonly SqlType[],
-): ScalarCall {
-  arity(name, args, name === 'array_length' ? 2 : 1);
-  const collections = new Set<SqlType>(
-    name === 'cardinality' ? ['list', 'map', 'unknown'] : ['list', 'unknown'],
-  );
-  requireType(name, [args[0] ?? 'unknown'], collections, 'array or map');
-  if (name === 'array_length') {
-    requireType(
-      name,
-      [args[1] ?? 'unknown'],
-      new Set<SqlType>(['integer', 'bigint', 'unknown']),
-      'integer dimension',
-    );
-  }
-  return strict('integer', ([value, dimension]) => {
-    let length: number | undefined;
-    if (value !== undefined && isList(value)) {
-      length = value.elements.length;
-    } else if (value !== undefined && name === 'cardinality' && isMap(value)) {
-      length = value.entries.length;
-    }
-    if (length === undefined) {
-      throw invalidArgument(`${name.toUpperCase()} expects a collection`);
-    }
-    if (name === 'array_length') {
-      if (dimension === undefined) {
-        throw invalidArgument('ARRAY_LENGTH expects an integer dimension');
-      }
-      const index = Number(
-        signedInteger(exactInteger(dimension), signed32Bits),
-      );
-      if (index !== 1 || length === 0) {
-        return null;
-      }
-    }
-    return Number(signedInteger(BigInt(length), signed32Bits));
-  });
-}
-
 function unixMicrosCall(args: readonly SqlType[]): ScalarCall {
   const name = 'unix_micros';
   arity(name, args, 1);
@@ -418,6 +408,9 @@ function absoluteCall(
       throw invalidArgument('ABS expects a numeric value');
     }
     if (isInterval(value)) {
+      if (isCalendarInterval(value)) {
+        throw invalidArgument('ABS does not support calendar_interval');
+      }
       return value.value < 0n ? interval(-value.value, value.type) : value;
     }
     if (isDecimal(value)) {
@@ -450,7 +443,7 @@ function roundCall(
       throw invalidArgument('ROUND expects a numeric value');
     }
     const scale = Number(signedInteger(exactInteger(places), signed32Bits));
-    return round(value, scale, type);
+    return round(value, scale, type, name === 'bround');
   });
 }
 
@@ -460,6 +453,7 @@ export function scalarCall(
   maxStringLength = defaultMaxStringLength,
   floatArguments?: readonly boolean[],
   literalArguments?: readonly (string | undefined)[],
+  decimalResultType?: DecimalType,
 ): ScalarCall | undefined {
   const json = jsonScalarCall(name, args, literalArguments);
   if (json) {
@@ -492,10 +486,13 @@ export function scalarCall(
     case 'abs':
       return absoluteCall(name, args);
     case 'round':
+    case 'bround':
       return roundCall(name, args);
     case 'date_trunc':
       return dateTruncCall(args, first, second);
     default:
-      return sparkScalar(name, args, maxStringLength, floatArguments);
+      return sparkScalar(
+        name, args, maxStringLength, floatArguments, decimalResultType,
+      );
   }
 }

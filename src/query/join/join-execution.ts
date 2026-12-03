@@ -10,12 +10,17 @@ import type {
   RuntimeFilters,
 } from '../../query-plan/plan.ts';
 import type { NamedJoinColumns } from './join-output.ts';
-import { joinKey, joinValue } from './join-keys.ts';
 import {
+  evaluatedJoinKey,
+  hasHashKeys,
+  joinKey,
+  joinValue,
+} from './join-keys.ts';
+import {
+  columnMatcher,
   matchColumns,
   matchesRows,
 } from './join-matching.ts';
-import type { ColumnJoinMatch } from './join-matching.ts';
 import { exactMatch, isMutableSqlRow } from './join-execution-match.ts';
 import {
   factorizedAggregateGroups, factorizedAggregateRows,
@@ -51,6 +56,10 @@ export interface JoinExecutionPlan {
   readonly leftKeys: readonly number[];
   readonly rightKeys: readonly number[];
   readonly coercions: readonly (ComparisonCoercion | undefined)[] | undefined;
+  readonly leftKeyExpressions?: readonly Evaluate[] | undefined;
+  readonly rightKeyExpressions?: readonly Evaluate[] | undefined;
+  readonly expressionCoercions?:
+    readonly (ComparisonCoercion | undefined)[] | undefined;
   readonly predicates: readonly Evaluate[];
   readonly predicateSlots: readonly number[] | undefined;
   readonly named: NamedJoinColumns | undefined;
@@ -70,6 +79,8 @@ export interface JoinInputPlan {
   readonly probe: Relation;
   readonly buildKeys: readonly number[];
   readonly probeKeys: readonly number[];
+  readonly buildKeyExpressions?: readonly Evaluate[] | undefined;
+  readonly probeKeyExpressions?: readonly Evaluate[] | undefined;
   readonly buildFilters: readonly RuntimeFilter[];
   readonly probeFilters: RuntimeFilter[];
   readonly keepBuild: boolean;
@@ -92,6 +103,8 @@ function chooseInputs(
     preserveRight,
     leftKeys,
     rightKeys,
+    leftKeyExpressions,
+    rightKeyExpressions,
   } = plan;
   const { leftFilters, rightFilters } = canPropagate
     ? propagatedFilters(left, right, keys, kept, filter)
@@ -110,6 +123,12 @@ function chooseInputs(
     probe: buildRight ? left : right,
     buildKeys: buildRight ? rightKeys : leftKeys,
     probeKeys: buildRight ? leftKeys : rightKeys,
+    buildKeyExpressions: buildRight
+      ? rightKeyExpressions
+      : leftKeyExpressions,
+    probeKeyExpressions: buildRight
+      ? leftKeyExpressions
+      : rightKeyExpressions,
     buildFilters: buildRight ? rightFilters : leftFilters,
     probeFilters: buildRight ? leftFilters : rightFilters,
     keepBuild: buildRight ? preserveRight : preserveLeft,
@@ -136,9 +155,18 @@ async function buildIndex(
   const { build, buildKeys, buildFilters, keepBuild } = inputs;
   const all: JoinEntry[] = [];
   const index = new Map<HashKey, JoinEntry | JoinEntry[]>();
-  const hasKeys = plan.keys.length !== 0;
+  const hasKeys = hasHashKeys(plan.keys, plan.leftKeyExpressions);
   function add(row: SqlRow): void {
-    const key = hasKeys ? joinKey(row, buildKeys, plan.coercions) : null;
+    let key: HashKey | null = null;
+    if (hasKeys) {
+      key = inputs.buildKeyExpressions
+        ? evaluatedJoinKey(
+            row,
+            inputs.buildKeyExpressions,
+            plan.expressionCoercions,
+          )
+        : joinKey(row, buildKeys, plan.coercions);
+    }
     if (hasKeys && key === null && !keepBuild) {
       return;
     }
@@ -279,66 +307,6 @@ function matcher(plan: JoinExecutionPlan, inputs: JoinInputPlan): JoinMatch {
   };
 }
 
-function columnMatcher(
-  plan: JoinExecutionPlan,
-  buildRight: boolean,
-  probe: Relation,
-  probeKey: number | undefined,
-  keepBuild: boolean,
-): ColumnJoinMatch | undefined {
-  if (
-    plan.predicates.length ||
-    plan.named ||
-    plan.type === 'SEMI JOIN' ||
-    plan.type === 'ANTI JOIN' ||
-    keepBuild ||
-    plan.keys.length !== 1 ||
-    probeKey === undefined
-  ) {
-    return;
-  }
-  const leftWidth = plan.left.columns.length;
-  const probeOffset = buildRight ? 0 : leftWidth;
-  const retained = plan.kept ?? Array.from(
-    { length: leftWidth + plan.right.columns.length },
-    (_value, index) => index,
-  );
-  const keySlots: number[] = [];
-  const probeSlots: { index: number; vectorSlot: number }[] = [];
-  const buildSlots: { index: number; slot: number }[] = [];
-  for (let index = 0; index < retained.length; index++) {
-    const slot = requireValue(retained[index], 'Missing projected join slot');
-    const probeSlot = slot - probeOffset;
-    if (probeSlot >= 0 && probeSlot < probe.columns.length) {
-      if (probeSlot === probeKey) {
-        keySlots.push(index);
-      } else {
-        probeSlots.push({ index, vectorSlot: probeSlot });
-      }
-    } else {
-      buildSlots.push({
-        index,
-        slot: buildRight ? slot - leftWidth : slot,
-      });
-    }
-  }
-  return (vectors, row, key, entry) => {
-    const result = new Array<SqlValue>(retained.length);
-    for (const index of keySlots) {
-      result[index] = key;
-    }
-    for (const { index, vectorSlot } of probeSlots) {
-      result[index] = requireValue(
-        vectors[vectorSlot], 'Missing projected join vector',
-      ).get(row);
-    }
-    for (const { index, slot } of buildSlots) {
-      result[index] = entry.row[slot] ?? null;
-    }
-    return result;
-  };
-}
-
 function* unmatchedBuildRows(
   { project }: JoinExecutionPlan,
   { keepBuild, probe, combine }: JoinInputPlan,
@@ -388,13 +356,16 @@ async function prepare(
     match,
     matches: matchesRows(plan, inputs, all, index, match, signal),
     unmatched: () => unmatchedBuildRows(plan, inputs, all),
-    skipProbe: plan.keys.length > 0 && !keepProbe && index.size === 0,
+    skipProbe: hasHashKeys(plan.keys, plan.leftKeyExpressions) &&
+      !keepProbe && index.size === 0,
   };
 }
 
 export function executeJoin(plan: JoinExecutionPlan) {
   const defaultProbe = plan.defaultBuildRight ? plan.left : plan.right;
-  const operator = plan.keys.length ? 'HashJoin' : 'NestedLoopJoin';
+  const operator = hasHashKeys(plan.keys, plan.leftKeyExpressions)
+    ? 'HashJoin'
+    : 'NestedLoopJoin';
   const leftOnly = plan.type === 'SEMI JOIN' || plan.type === 'ANTI JOIN';
   const factorizedRows = leftOnly ? undefined : factorizedAggregateRows(plan);
   const factorizedGroups = leftOnly

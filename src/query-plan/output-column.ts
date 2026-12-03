@@ -115,7 +115,7 @@ function castStorageType(
   const { modifiers } = expr.to;
   if (type === 'timestamp' || type === 'timestamptz') {
     if (modifiers) {
-      return (modifiers[0] ?? 0) > microsecondPrecision
+      return modifiers[0]! > microsecondPrecision
         ? type + '_ns'
         : type;
     }

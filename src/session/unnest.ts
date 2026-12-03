@@ -5,11 +5,12 @@ import {
   expressionType,
 } from '../expression/expression.ts';
 import type { ScopeColumn } from '../expression/expression.ts';
+import type { SubqueryExpression } from '../expression/expression-context.ts';
 import type { Relation } from '../query-plan/plan.ts';
 import {
   icebergColumn, icebergNestedType,
 } from '../iceberg/scan/read-values.ts';
-import type { From } from '../parser/ast.ts';
+import type { Expr, From } from '../parser/ast.ts';
 import type { IcebergNestedType } from '../table-source/source.ts';
 import type { SqlType,SqlRow } from '../values/values.ts';
 import { isList, isMap, truth } from '../values/values.ts';
@@ -71,6 +72,7 @@ export function unnestRelation(
   input: Relation,
   parameters: SqlRow,
   maxStringLength?: number,
+  subqueries?: ReadonlyMap<Expr, SubqueryExpression>,
 ): Relation {
   const join = from.join?.type;
   const leftOnly = join === 'SEMI JOIN' || join === 'ANTI JOIN';
@@ -94,6 +96,7 @@ export function unnestRelation(
     columns: input.columns,
     parameters,
     maxStringLength,
+    ...(subqueries && { subqueries }),
   });
   const test =
     from.join?.on && compileExpression(from.join.on, {

@@ -39,6 +39,9 @@ import { executionSignal, workingMemory } from '../runtime/working-memory.ts';
 import {
   checkResultRows, effectiveResultRowsLimit,
 } from '../runtime/query-limits.ts';
+import {
+  disposeLinkedAbortSignal,
+} from '../shared/linked-abort-signal.ts';
 
 export interface ReadOptions extends SqlOperationOptions {
   readonly parameters?: SqlRow;
@@ -72,9 +75,23 @@ export interface QueryStream {
 type DdlCommand =
   | 'create-namespace'
   | 'create-table'
+  | 'create-view'
   | 'create-table-as'
   | 'create-or-replace-table-as'
   | 'alter-table';
+
+async function* releaseExecutionSignalOnCompletion(
+  rows: AsyncIterable<SqlRow, unknown, unknown>,
+  signal: AbortSignal | undefined,
+): AsyncGenerator<SqlRow, void, unknown> {
+  try {
+    for await (const row of rows) {
+      yield row;
+    }
+  } finally {
+    disposeLinkedAbortSignal(signal);
+  }
+}
 
 export type DdlResult = {
   readonly kind: 'ddl';
@@ -139,7 +156,11 @@ export class SqlSession {
         `Catalog already attached or name is empty: ${name}`,
       );
     }
-    this.#catalogs.set(key, { catalog, namespace: [...namespace] });
+    this.#catalogs.set(key, {
+      catalog,
+      namespace: [...namespace],
+      name: key,
+    });
     return this;
   }
 
@@ -168,6 +189,7 @@ export class SqlSession {
       this.#catalogs,
       statement,
       options.signal,
+      this.#limits,
     );
     options.signal?.throwIfAborted();
     return this.#queryPlan(tables, statement, options.parameters ?? []).plan;
@@ -196,16 +218,22 @@ export class SqlSession {
       this.#catalogs,
       query,
       options.signal,
+      this.#limits,
     );
     options.signal?.throwIfAborted();
     const relation = this.#queryPlan(tables, query, options.parameters ?? []);
     const planningMs = performance.now() - planningStarted;
-    return analyzePlan(
-      relation,
-      executionSignal(options.signal, this.#limits),
-      planningMs,
-      maxResultRows,
-    );
+    const signal = executionSignal(options.signal, this.#limits);
+    try {
+      return await analyzePlan(
+        relation,
+        signal,
+        planningMs,
+        maxResultRows,
+      );
+    } finally {
+      disposeLinkedAbortSignal(signal);
+    }
   }
 
   async stream(
@@ -213,9 +241,18 @@ export class SqlSession {
     options: QueryExecutionOptions = {},
   ): Promise<QueryStream> {
     const signal = executionSignal(options.signal, this.#limits);
-    return this.#openStream(
-      sql, options.parameters ?? [], signal, options.maxResultRows,
-    );
+    try {
+      const stream = await this.#openStream(
+        sql, options.parameters ?? [], signal, options.maxResultRows,
+      );
+      return {
+        columns: stream.columns,
+        rows: releaseExecutionSignalOnCompletion(stream.rows, signal),
+      };
+    } catch (error) {
+      disposeLinkedAbortSignal(signal);
+      throw error;
+    }
   }
 
   async #openStream(
@@ -235,6 +272,7 @@ export class SqlSession {
       this.#catalogs,
       statement,
       signal,
+      this.#limits,
     );
     signal?.throwIfAborted();
     const relation = this.#queryPlan(
@@ -256,25 +294,29 @@ export class SqlSession {
   ): Promise<QueryResult> {
     const signal = executionSignal(options.signal, this.#limits);
     const budget = workingMemory(signal);
-    const { columns, rows: stream } = signal === options.signal
-      ? await this.stream(sql, options)
-      : await this.#openStream(
-        sql, options.parameters ?? [], signal, options.maxResultRows,
-      );
-    const limit = effectiveResultRowsLimit(
-      this.#limits.maxResultRows, options.maxResultRows,
-    );
-    const memory = budget?.reserve('Result');
-    const rows: SqlRow[] = [];
     try {
-      for await (const row of stream) {
-        checkResultRows(limit, rows.length + 1);
-        memory?.row(row, memoryEstimateBytes.rowReference);
-        rows.push(row);
+      const { columns, rows: stream } = signal === options.signal
+        ? await this.stream(sql, options)
+        : await this.#openStream(
+          sql, options.parameters ?? [], signal, options.maxResultRows,
+        );
+      const limit = effectiveResultRowsLimit(
+        this.#limits.maxResultRows, options.maxResultRows,
+      );
+      const memory = budget?.reserve('Result');
+      const rows: SqlRow[] = [];
+      try {
+        for await (const row of stream) {
+          checkResultRows(limit, rows.length + 1);
+          memory?.row(row, memoryEstimateBytes.rowReference);
+          rows.push(row);
+        }
+        return { columns, rows };
+      } finally {
+        memory?.release();
       }
-      return { columns, rows };
     } finally {
-      memory?.release();
+      disposeLinkedAbortSignal(signal);
     }
   }
 
@@ -290,46 +332,52 @@ export class SqlSession {
     }
     const statement = parseSql(sql, this.#limits);
     const signal = executionSignal(options.signal, this.#limits);
-    if (
-      statement.type === 'create-table' ||
-      statement.type === 'create-namespace'
-    ) {
-      return createCatalogObject(
+    try {
+      if (
+        statement.type === 'create-table' ||
+        statement.type === 'create-view' ||
+        statement.type === 'create-namespace'
+      ) {
+        return await createCatalogObject(
+          this.#tables,
+          this.#catalogs,
+          statement,
+          { ...options, signal },
+          this.#limits,
+        );
+      }
+      const parameters = options.parameters ?? [];
+      if (
+        statement.type === 'alter-table' ||
+        statement.type === 'call-statement'
+      ) {
+        return await this.#manage(statement, parameters, options.signal);
+      }
+      if (!('target' in statement)) {
+        throw new SqlError('INVALID_OPERATION', 'Expected a write statement');
+      }
+      const tables = await resolveTables(
         this.#tables,
         this.#catalogs,
         statement,
-        { ...options, signal },
+        signal,
         this.#limits,
       );
+      const target = resolvedTable(tables, statement.target);
+      const planner = new SessionPlanner(tables, this.#limits);
+      return statement.type === 'insert'
+        ? await insertRows(statement, target, planner, parameters, signal)
+        : await mutateRows(
+          statement,
+          target,
+          planner,
+          parameters,
+          signal,
+          options.update,
+        );
+    } finally {
+      disposeLinkedAbortSignal(signal);
     }
-    const parameters = options.parameters ?? [];
-    if (
-      statement.type === 'alter-table' ||
-      statement.type === 'call-statement'
-    ) {
-      return this.#manage(statement, parameters, options.signal);
-    }
-    if (!('target' in statement)) {
-      throw new SqlError('INVALID_OPERATION', 'Expected a write statement');
-    }
-    const tables = await resolveTables(
-      this.#tables,
-      this.#catalogs,
-      statement,
-      signal,
-    );
-    const target = resolvedTable(tables, statement.target);
-    const planner = new SessionPlanner(tables, this.#limits);
-    return statement.type === 'insert'
-      ? insertRows(statement, target, planner, parameters, signal)
-      : mutateRows(
-        statement,
-        target,
-        planner,
-        parameters,
-        signal,
-        options.update,
-      );
   }
 
   async #manage(
@@ -357,6 +405,7 @@ export class SqlSession {
         from: [{ type: 'table', name: target }],
       },
       signal,
+      this.#limits,
     );
     const name = tableName(target);
     const table = resolvedTable(tables, target);

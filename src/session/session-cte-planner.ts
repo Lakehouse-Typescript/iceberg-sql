@@ -132,6 +132,7 @@ export class SessionCtePlanner {
       planStep,
       this.#limits,
       maxRecursionLevel,
+      terms.all,
     );
     const persistent =
       !dependsOnRecursion && this.#recursiveCteCaches.length > 0;

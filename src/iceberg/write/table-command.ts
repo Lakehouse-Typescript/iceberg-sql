@@ -7,6 +7,7 @@ import type {
   IcebergSqlColumnType,
   SqlOperationOptions,
 } from '../catalog/catalog.ts';
+import type { IcebergSqlPrimitive } from '../catalog/catalog-primitives.ts';
 import type { SqlConstraintEdit } from '../catalog/catalog-v4.ts';
 import { compileExpression } from '../../expression/expression.ts';
 import { partitionFields } from '../table-metadata.ts';
@@ -50,12 +51,22 @@ type SchemaEditor = {
   deleteColumn(name: string): unknown;
   setIdentifierFields?(fields: readonly string[]): unknown;
   updateColumnDefault?(name: string, value: unknown): unknown;
+  updateColumn?(name: string, type: IcebergSqlPrimitive): unknown;
+  makeColumnOptional?(name: string): unknown;
+  allowIncompatibleChanges?(): unknown;
+  requireColumn?(name: string): unknown;
 };
 
 export type SchemaEdit = (editor: SchemaEditor) => void;
 export interface ExpireOptions extends SqlOperationOptions {
   olderThan?: bigint | undefined;
   retainLast?: number | undefined;
+}
+export interface RemoveOrphanFilesOptions extends SqlOperationOptions {
+  olderThan?: bigint | undefined;
+  location?: string | undefined;
+  dryRun?: boolean | undefined;
+  trustedLocation?: string | undefined;
 }
 export type RewriteOptions = SqlOperationOptions;
 export interface CompactOptions extends RewriteOptions {
@@ -100,6 +111,9 @@ export interface IcebergTableAdmin<T> {
   compact?(options?: CompactOptions): Promise<T>;
   rewriteManifests?(options?: RewriteOptions): Promise<T>;
   expireSnapshots?(options?: ExpireOptions): Promise<T>;
+  removeOrphanFiles?(
+    options?: RemoveOrphanFilesOptions,
+  ): Promise<T>;
 }
 
 type TableEdit = AlterTableStatement['action'];
@@ -110,7 +124,8 @@ type ProcedureAction =
   | { type: 'rollback-to-time'; at: bigint }
   | { type: 'compact'; rewriteAll?: boolean | undefined }
   | { type: 'rewrite-manifests' }
-  | { type: 'expire'; options: ExpireOptions };
+  | { type: 'expire'; options: ExpireOptions }
+  | { type: 'remove-orphan-files'; options: RemoveOrphanFilesOptions };
 
 export type TableAction = TableEdit | ProcedureAction;
 
@@ -143,6 +158,7 @@ const procedureArguments = {
   rewrite_data_files: ['table', 'rewrite_all'],
   rewrite_manifests: ['table'],
   expire_snapshots: ['table', 'older_than', 'retain_last'],
+  remove_orphan_files: ['table', 'older_than', 'location', 'dry_run'],
 };
 
 function isProcedure(name: string): name is keyof typeof procedureArguments {
@@ -218,6 +234,27 @@ function procedureAction(
         options: { olderThan: time('older_than'), retainLast },
       };
     }
+    case 'remove_orphan_files': {
+      const location = value('location');
+      const dryRun = value('dry_run');
+      if (location !== undefined && typeof location !== 'string') {
+        throw invalidArgument('Expected a string for location');
+      }
+      if (location === '') {
+        throw invalidArgument('Expected a non-empty string for location');
+      }
+      if (dryRun !== undefined && typeof dryRun !== 'boolean') {
+        throw invalidArgument('Expected a boolean for dry_run');
+      }
+      return {
+        type: 'remove-orphan-files',
+        options: {
+          olderThan: time('older_than'),
+          location,
+          dryRun: dryRun ?? false,
+        },
+      };
+    }
   }
 }
 
@@ -275,7 +312,7 @@ export function resolveProcedure(
       parameters,
     );
     const date = requireValue(result.asOf, 'Missing snapshot time');
-    return BigInt(date instanceof Date ? date.getTime() : date);
+    return date;
   };
   const action = procedureAction(name, values, time);
   return { target, action, catalog };
@@ -287,7 +324,10 @@ type PartitionAction = Extract<
     type: 'add-partition' | 'drop-partition' | 'replace-partition';
   }
 >;
-type TableSchema = Pick<IcebergScanTable, 'metadata' | 'schema'>;
+type TableSchema = Pick<
+  IcebergScanTable,
+  'metadata' | 'schema' | 'scanColumns'
+>;
 
 function editPartitions(
   { metadata, schema }: TableSchema,
@@ -410,6 +450,9 @@ export function runTableAction<T>(
       break;
     case 'expire':
       result = table.expireSnapshots?.({ ...action.options, signal });
+      break;
+    case 'remove-orphan-files':
+      result = table.removeOrphanFiles?.({ ...action.options, signal });
       break;
   }
   return requireValue(

@@ -34,16 +34,6 @@ export function expandColumns(
     if (expr.type !== 'ref' || expr.name !== '*') {
       return [item];
     }
-    const qualifier = expr.table?.name;
-    const matching = columns.filter((column) =>
-      !column.hidden && matchesQualifier(column, expr.table),
-    );
-    if (!matching.length) {
-      throw new SqlError(
-        'COLUMN_NOT_FOUND',
-        `No columns for wildcard${qualifier ? ` ${qualifier}.*` : ''}`,
-      );
-    }
     return columns.flatMap((column, sourceSlot) => {
       if (column.hidden || !matchesQualifier(column, expr.table)) {
         return [];
@@ -152,10 +142,40 @@ export function resolveAliasReferences(
     return expression;
   }
   if (expression.type === 'ref' && !expression.table) {
-    return aliasReference(expression, items) ?? expression;
+    return requireValue(
+      aliasReference(expression, items), 'Missing selected alias',
+    );
   }
   return mapExpression(expression, (child) =>
     resolveAliasReferences(child, items),
+  );
+}
+
+export function resolveHavingAliasReferences(
+  expression: Expr,
+  items: readonly SelectedColumn[],
+): Expr {
+  const hasAliasReference = (value: Expr): boolean => {
+    if (isAggregate(value)) {
+      return false;
+    }
+    if (value.type === 'ref' && !value.table) {
+      return items.some(({ alias }) =>
+        sameIdentifier(alias?.name, value.name),
+      );
+    }
+    return expressionChildren(value).some(hasAliasReference);
+  };
+  if (!hasAliasReference(expression)) {
+    return expression;
+  }
+  if (expression.type === 'ref' && !expression.table) {
+    return requireValue(
+      aliasReference(expression, items), 'Missing selected alias',
+    );
+  }
+  return mapExpression(expression, (child) =>
+    resolveHavingAliasReferences(child, items),
   );
 }
 
@@ -185,6 +205,7 @@ function mapExpression(
         ...expression,
         left: map(expression.left),
         right: map(expression.right),
+        ...(expression.escape && { escape: map(expression.escape) }),
       };
     case 'subscript':
       return {

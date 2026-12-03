@@ -9,7 +9,6 @@ import type { IcebergFieldType } from '../table-source/source.ts';
 import type { SqlType } from '../values/values.ts';
 import {
   arithmeticType,
-  comparisonCoercion,
   mergeTypes,
   valueType,
 } from '../values/values.ts';
@@ -30,6 +29,15 @@ import {
 import type { ExpressionContext, TypeOf } from './expression-context.ts';
 import { parameter } from './expression-context.ts';
 import { integralLiteral } from '../values/decimal-type.ts';
+import {
+  caseType,
+  conditionalArguments,
+  conditionalType,
+} from './expression-conditional-types.ts';
+export {
+  caseBranches,
+  conditionalArguments,
+} from './expression-conditional-types.ts';
 
 export { expressionKey } from './expression-tree.ts';
 
@@ -116,6 +124,50 @@ function nativeCallFieldType(
   expression: ExprCall,
   context: ExpressionContext,
 ): IcebergFieldType | undefined {
+  if (
+    expression.function.name === 'array' ||
+    expression.function.name === 'sequence'
+  ) {
+    const argument = expression.args[0];
+    if (!argument) {
+      return;
+    }
+    const field = expressionFieldType(argument, context);
+    const primitive: Partial<Record<SqlType, string>> = {
+      integer: 'int', bigint: 'long', double: 'double', boolean: 'boolean',
+      string: 'string', date: 'date', timestamp: 'timestamp',
+      timestamptz: 'timestamptz',
+    };
+    const element = field ?? primitive[expressionType(argument, context)];
+    return element
+      ? {
+        type: 'list',
+        element,
+        'element-required': expression.function.name === 'sequence',
+      }
+      : undefined;
+  }
+  if (expression.function.name === 'struct') {
+    const fields = expression.args.map((argument, index) => {
+      const type = expressionFieldType(argument, context);
+      const primitive: Partial<Record<SqlType, string>> = {
+        integer: 'int', bigint: 'long', double: 'double', boolean: 'boolean',
+        string: 'string', date: 'date', timestamp: 'timestamp',
+        timestamptz: 'timestamptz',
+      };
+      const fieldType = type ?? primitive[expressionType(argument, context)];
+      return fieldType
+        ? { name: `col${index + 1}`, type: fieldType }
+        : undefined;
+    });
+    if (fields.some((field) => field === undefined)) {
+      return;
+    }
+    return {
+      type: 'struct',
+      fields: fields as { name: string; type: IcebergFieldType }[],
+    };
+  }
   const jsonType = jsonFunctionFieldType(
     expression.function.name,
     expression.args.map((argument) =>
@@ -236,19 +288,6 @@ function callType(expression: ExprCall, typeOf: TypeOf): SqlType {
   return input;
 }
 
-export function conditionalArguments(
-  expression: ExprCall,
-): readonly Expr[] | undefined {
-  switch (expression.function.name) {
-    case 'if':
-      return expression.args.slice(1);
-    case 'coalesce':
-    case 'nvl':
-    case 'ifnull':
-      return expression.args;
-  }
-}
-
 function binaryType(
   expression: Extract<Expr, { type: 'binary' }>,
   typeOf: TypeOf,
@@ -261,25 +300,7 @@ function binaryType(
     return arithmeticType(op, typeOf(left), typeOf(right));
   }
   if (op === 'DIV') {return divisionType(left, right, typeOf);}
-  if (isBooleanOperator(op)) {
-    return 'boolean';
-  }
-  return assertNever(op);
-}
-
-type BooleanBinaryOp = Exclude<
-  BinaryOp,
-  '+' | '-' | '*' | '/' | 'DIV' | '%' | '||'
->;
-
-const booleanOperators: ReadonlySet<BinaryOp> = new Set([
-  'AND', 'OR', '=', '!=', '<', '<=', '>', '>=', 'IN', 'NOT IN',
-  'LIKE', 'NOT LIKE', 'ILIKE', 'NOT ILIKE', 'RLIKE',
-  'IS DISTINCT FROM', 'IS NOT DISTINCT FROM',
-]);
-
-function isBooleanOperator(op: BinaryOp): op is BooleanBinaryOp {
-  return booleanOperators.has(op);
+  return 'boolean';
 }
 
 function divisionType(
@@ -325,25 +346,6 @@ export function isArithmeticOperator(
   }
 }
 
-function caseType(
-  expression: Extract<Expr, { type: 'case' }>,
-  typeOf: TypeOf,
-): SqlType {
-  return conditionalType(caseBranches(expression).map(typeOf));
-}
-
-export function caseBranches(
-  expression: Extract<Expr, { type: 'case' }>,
-): readonly Expr[] {
-  const branches = expression.whens.map(({ value }) => value);
-  if (expression.else) {branches.push(expression.else);}
-  return branches;
-}
-
-function conditionalType(types: readonly SqlType[]): SqlType {
-  return comparisonCoercion(types) ?? types.reduce(mergeTypes, 'unknown');
-}
-
 function unaryType(
   expression: Extract<Expr, { type: 'unary' }>,
   typeOf: TypeOf,
@@ -360,16 +362,7 @@ function unaryType(
     case 'IS FALSE':
     case 'IS NOT FALSE':
       return 'boolean';
-    default:
-      return assertNever(expression.op);
   }
-}
-
-function assertNever(value: never): never {
-  throw new SqlError(
-    'INTERNAL_ERROR',
-    `Unexpected SQL expression case: ${String(value)}`,
-  );
 }
 
 function expressionTypeHint(
@@ -469,8 +462,6 @@ function simpleExpressionType(
     case 'string':
     case 'substring':
       return 'string';
-    default:
-      return assertNever(expression);
   }
 }
 
@@ -508,8 +499,6 @@ function computeExpressionType(
       return binaryType(expression, typeOf);
     case 'unary':
       return unaryType(expression, typeOf);
-    default:
-      return assertNever(expression);
   }
 }
 
@@ -519,7 +508,7 @@ export function expressionType(
 ): SqlType {
   const cache = inferenceCache(context).types;
   if (cache.has(expression)) {
-    return cache.get(expression) ?? 'unknown';
+    return cache.get(expression)!;
   }
   const type = computeExpressionType(expression, context);
   cache.set(expression, type);

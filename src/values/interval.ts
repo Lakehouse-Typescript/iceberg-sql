@@ -51,12 +51,22 @@ const qualifiers = {
 
 export type SqlIntervalType = keyof typeof qualifiers;
 
-export interface SqlInterval {
+export interface SqlStandardInterval {
   readonly kind: 'interval';
   readonly type: SqlIntervalType;
-  /** Total months for year-month intervals or microseconds for day-time. */
   readonly value: bigint;
 }
+
+export interface SqlCalendarInterval {
+  readonly kind: 'interval';
+  readonly type: 'calendar_interval';
+  readonly months: bigint;
+  readonly days: bigint;
+  readonly microseconds: bigint;
+}
+
+export type SqlInterval = SqlStandardInterval | SqlCalendarInterval;
+export type SqlIntervalSqlType = SqlIntervalType | 'calendar_interval';
 
 export const microsPerDay = microsecondsPerDay;
 const units = {
@@ -85,6 +95,27 @@ export function isIntervalType(type: string): type is SqlIntervalType {
   return Object.hasOwn(qualifiers, type);
 }
 
+export function isIntervalSqlType(type: string): type is SqlIntervalSqlType {
+  return type === 'calendar_interval' || isIntervalType(type);
+}
+
+export function isCalendarInterval(
+  value: SqlInterval,
+): value is SqlCalendarInterval {
+  return value.type === 'calendar_interval';
+}
+
+export function toCalendarInterval(value: SqlInterval): SqlCalendarInterval {
+  if (isCalendarInterval(value)) {
+    return value;
+  }
+  return makeCalendarInterval(
+    calendarInterval(value.type) ? value.value : 0n,
+    0n,
+    calendarInterval(value.type) ? 0n : value.value,
+  );
+}
+
 export function intervalUnit(word: string): IntervalUnit | undefined {
   const singular = word.replace(/s$/, '');
   return isIntervalUnit(singular) ? singular : undefined;
@@ -109,7 +140,18 @@ export function calendarInterval(type: SqlIntervalType): boolean {
 export function commonIntervalType(
   left: SqlIntervalType,
   right: SqlIntervalType,
-): SqlIntervalType | undefined {
+): SqlIntervalType | undefined;
+export function commonIntervalType(
+  left: SqlIntervalSqlType,
+  right: SqlIntervalSqlType,
+): SqlIntervalSqlType | undefined;
+export function commonIntervalType(
+  left: SqlIntervalSqlType,
+  right: SqlIntervalSqlType,
+): SqlIntervalSqlType | undefined {
+  if (left === 'calendar_interval' || right === 'calendar_interval') {
+    return 'calendar_interval';
+  }
   if (calendarInterval(left) !== calendarInterval(right)) {
     return;
   }
@@ -130,7 +172,10 @@ export function intervalEndUnit(type: SqlIntervalType): bigint {
   return units[qualifiers[type][1]];
 }
 
-function checked(value: bigint, type: SqlIntervalType): SqlInterval {
+function checked(
+  value: bigint,
+  type: SqlIntervalType,
+): SqlStandardInterval {
   const limit = calendarInterval(type) ? signed32Limit : signed64Limit;
   if (value < -limit || value >= limit) {
     throw new SqlError(
@@ -142,9 +187,9 @@ function checked(value: bigint, type: SqlIntervalType): SqlInterval {
 }
 
 export function convertInterval(
-  value: SqlInterval,
+  value: SqlStandardInterval,
   type: SqlIntervalType,
-): SqlInterval {
+): SqlStandardInterval {
   if (value.type === type) {
     return value;
   }
@@ -158,7 +203,7 @@ export function convertInterval(
 export function interval(
   value: bigint | string,
   type: SqlIntervalType,
-): SqlInterval {
+): SqlStandardInterval {
   if (!isIntervalType(type)) {
     throw invalidArgument(`Invalid interval qualifier: ${type}`);
   }
@@ -166,6 +211,36 @@ export function interval(
     return qualifiedInterval(value, type);
   }
   return checked(value, type);
+}
+
+export function makeCalendarInterval(
+  months: bigint,
+  days: bigint,
+  microseconds: bigint,
+): SqlCalendarInterval {
+  return {
+    kind: 'interval',
+    type: 'calendar_interval',
+    months: checkedComponent(months, signed32Limit, 'months'),
+    days: checkedComponent(days, signed32Limit, 'days'),
+    microseconds: checkedComponent(
+      microseconds, signed64Limit, 'microseconds',
+    ),
+  };
+}
+
+function checkedComponent(
+  value: bigint,
+  limit: bigint,
+  name: string,
+): bigint {
+  if (value < -limit || value >= limit) {
+    throw new SqlError(
+      'NUMERIC_OUT_OF_RANGE',
+      `Calendar interval ${name} exceeds its supported range`,
+    );
+  }
+  return value;
 }
 
 function signedText(value: string): { sign: bigint; magnitude: string } {
@@ -202,7 +277,7 @@ export function qualifiedInterval(
   value: string,
   type: SqlIntervalType,
   sign = 1n,
-): SqlInterval {
+): SqlStandardInterval {
   const wrapped = /^interval\s*'([^']*)'\s+(.+)$/i.exec(value.trim());
   if (wrapped) {
     const [, literal = '', qualifier = ''] = wrapped;
@@ -235,7 +310,7 @@ export function qualifiedInterval(
     (total, field, index) =>
       total +
       numericField(
-        parts[index] ?? '',
+        parts[index]!,
         field,
         index ? minorLimits[field] : undefined,
       ),
@@ -252,7 +327,7 @@ export interface IntervalPart {
 
 export function multiUnitInterval(
   parts: readonly IntervalPart[],
-): SqlInterval {
+): SqlStandardInterval {
   let type: SqlIntervalType | undefined;
   let total = 0n;
   for (const { value, sign, unit } of parts) {
@@ -285,7 +360,10 @@ function intervalFieldForUnit(unit: IntervalUnit): IntervalField {
   }
 }
 
-export function intervalText(value: string, sign: bigint): SqlInterval {
+export function intervalText(
+  value: string,
+  sign: bigint,
+): SqlStandardInterval {
   const parts: IntervalPart[] = [];
   const input = value.trim();
   const pattern = /\s*([+-]?(?:\d+(?:\.\d+)?|\.\d+))\s*([a-z]+)/iy;
@@ -301,10 +379,16 @@ export function intervalText(value: string, sign: bigint): SqlInterval {
   return multiUnitInterval(parts);
 }
 
-export function formatInterval({ type, value }: SqlInterval): string {
+export function formatInterval(value: SqlInterval): string {
+  if (isCalendarInterval(value)) {
+    return `INTERVAL '${value.months} MONTHS ${value.days} DAYS ` +
+      `${value.microseconds} MICROSECONDS'`;
+  }
+  const { type } = value;
+  const { value: total } = value;
   const [start, end] = qualifiers[type];
-  const sign = value < 0n ? '-' : '';
-  let rest = value < 0n ? -value : value;
+  const sign = total < 0n ? '-' : '';
+  let rest = total < 0n ? -total : total;
   const fields = intervalFields.slice(fieldIndex(start), fieldIndex(end) + 1);
   const parts = fields.map((field) => {
     const whole = rest / units[field];
@@ -319,7 +403,7 @@ export function formatInterval({ type, value }: SqlInterval): string {
           .replace(/0+$/, '')}`
       : digits;
   });
-  let display = parts[0] ?? '';
+  let display = parts[0]!;
   if (start !== end) {
     if (start === 'day') {
       display += ' ' + parts.slice(1).join(':');
@@ -336,6 +420,21 @@ export function intervalField(
   value: SqlInterval,
   field: IntervalField,
 ): bigint {
+  if (isCalendarInterval(value)) {
+    switch (field) {
+      case 'year': return value.months / monthsPerYear;
+      case 'month': return value.months % monthsPerYear;
+      case 'day': return value.days;
+      case 'hour': return value.microseconds / microsecondsPerHour;
+      case 'minute':
+        return (
+          value.microseconds / microsecondsPerMinute % minutesPerHourBigInt
+        );
+      case 'second':
+        return value.microseconds %
+          (secondsPerMinuteBigInt * microsecondsPerSecond);
+    }
+  }
   const calendar = calendarInterval(value.type);
   if (calendar !== (field === 'year' || field === 'month')) {
     throw invalidArgument(`Cannot extract ${field} from ${value.type}`);

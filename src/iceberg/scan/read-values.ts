@@ -7,7 +7,6 @@ import {
   date,
   decimal,
   decimalAtScale,
-  isDecimal,
   time,
 } from '../../values/values.ts';
 import type {
@@ -336,9 +335,6 @@ function convertIcebergScalar(
   value: unknown,
   nanoseconds: boolean,
 ): SqlValue {
-  if (value === null) {
-    return null;
-  }
   if (type === 'date' && typeof value === 'number') {
     return date(value);
   }
@@ -424,13 +420,7 @@ export function icebergDecimalVector(
         if (typeof value === 'bigint' || value === null) {
           return value;
         }
-        const parsed = get(index);
-        if (!isDecimal(parsed)) {
-          throw new SqlError(
-            'INVALID_RESPONSE',
-            `Iceberg column ${name} returned an invalid decimal`,
-          );
-        }
+        const parsed = get(index) as Decimal;
         return parsed.scale === scale
           ? parsed.coefficient
           : decimalAtScale(parsed, maximumDecimalPrecision, scale).coefficient;

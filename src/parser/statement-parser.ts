@@ -1,24 +1,15 @@
 import type {
-  CreateNamespaceStatement,
-  CreateTableStatement,
-  Expr,
-  InsertStatement,
-  QName,
-  ShowStatement,
-  Statement,
-  AliasedTable,
-  AlterTableStatement,
-  Assignment,
-  CallStatement,
-  MergeAction,
+  CreateNamespaceStatement, CreateTableStatement, CreateViewStatement, Expr,
+  InsertStatement, Name, QName, ShowStatement, Statement, AliasedTable,
+  AlterTableStatement, Assignment, CallStatement, MergeAction,
   MutationStatement,
 } from './ast.ts';
-import { QueryParser } from './query-parser.ts';
+import { StatementCreateParser } from './statement-create-parser.ts';
 import { qualified } from './token-parser.ts';
 import { writeTarget } from './statement-write-target.ts';
 import { maximumSigned32 } from '../values/constants.ts';
 
-export class StatementParser extends QueryParser {
+export class StatementParser extends StatementCreateParser {
   parse(): Statement {
     this.skipSemicolons();
     let statement: Statement;
@@ -69,7 +60,7 @@ export class StatementParser extends QueryParser {
       } else if (this.take('constraint')) {
         action = {
           type: 'add-constraint',
-          constraint: this.#constraintDefinition(),
+          constraint: this.constraintDefinition(),
         };
       } else {
         this.expect('partition');
@@ -80,16 +71,35 @@ export class StatementParser extends QueryParser {
       this.expect('column');
       const column = this.name().name;
       if (this.take('set')) {
-        this.expect('default');
-        action = {
-          type: 'update-column-default',
-          column,
-          value: this.expression(),
-        };
+        if (this.take('not')) {
+          this.expect('null');
+          action = { type: 'set-column-nullability', column, required: true };
+        } else if (this.take('data')) {
+          this.expect('type');
+          action = {
+            type: 'update-column-type', column, dataType: this.type(),
+          };
+        } else {
+          this.expect('default');
+          action = {
+            type: 'update-column-default',
+            column,
+            value: this.expression(),
+          };
+        }
+      } else if (this.take('type')) {
+        action = { type: 'update-column-type', column, dataType: this.type() };
       } else {
         this.expect('drop');
-        this.expect('default');
-        action = { type: 'update-column-default', column, value: null };
+        if (this.take('not')) {
+          this.expect('null');
+          action = {
+            type: 'set-column-nullability', column, required: false,
+          };
+        } else {
+          this.expect('default');
+          action = { type: 'update-column-default', column, value: null };
+        }
       }
     } else if (this.take('rename')) {
       this.expect('column');
@@ -194,10 +204,16 @@ export class StatementParser extends QueryParser {
     return { type: 'show', objects, namespace };
   }
 
-  #create(): CreateTableStatement | CreateNamespaceStatement {
+  #create():
+    | CreateTableStatement
+    | CreateViewStatement
+    | CreateNamespaceStatement {
     const orReplace = this.take('or');
     if (orReplace) {
       this.expect('replace');
+    }
+    if (this.take('view')) {
+      return this.createViewStatement(orReplace);
     }
     if (
       this.take('namespace') ||
@@ -227,7 +243,7 @@ export class StatementParser extends QueryParser {
         | { type: 'column'; value: CreateTableStatement['columns'][number] };
       const readElement = (): TableElement => {
         if (this.take('constraint')) {
-          return { type: 'constraint', value: this.#constraintDefinition() };
+          return { type: 'constraint', value: this.constraintDefinition() };
         }
         return { type: 'column', value: this.columnDefinition() };
       };
@@ -283,37 +299,6 @@ export class StatementParser extends QueryParser {
         return statement;
       }
     }
-  }
-
-  #constraintDefinition(): NonNullable<
-    CreateTableStatement['constraints']
-  >[number] {
-    const name = this.name().name;
-    let constraint: NonNullable<CreateTableStatement['constraints']>[number];
-    if (this.take('check')) {
-      this.expect('(');
-      const expression = this.expression();
-      this.expect(')');
-      constraint = { name, type: 'check', expression, enforced: true };
-    } else if (this.take('unique')) {
-      this.expect('(');
-      const columns = this.list(() => this.name().name);
-      this.expect(')');
-      constraint = { name, type: 'unique', columns, enforced: true };
-    } else {
-      this.expect('primary');
-      this.expect('key');
-      this.expect('(');
-      const columns = this.list(() => this.name().name);
-      this.expect(')');
-      constraint = { name, type: 'primary-key', columns, enforced: true };
-    }
-    if (this.take('not')) {
-      this.expect('enforced');
-      return { ...constraint, enforced: false };
-    }
-    this.take('enforced');
-    return constraint;
   }
 
   protected columnDefinition(
@@ -395,9 +380,27 @@ export class StatementParser extends QueryParser {
       this.expect('into');
     }
     const { target, branch } = writeTarget(this.qname());
-    const columns = this.columnNames();
+    let columns = this.columnNames();
+    let staticPartitions: { column: Name; value: Expr }[] | undefined;
+    let partitionColumns: Name[] | undefined;
     if (overwrite) {
-      this.expect('partitions');
+      if (this.take('partition')) {
+        this.expect('(');
+        staticPartitions = [];
+        partitionColumns = this.list(() => {
+          const column = this.name();
+          if (this.take('=')) {
+            staticPartitions?.push({ column, value: this.expression() });
+          }
+          return column;
+        });
+        this.expect(')');
+        if (!columns) {
+          columns = this.columnNames();
+        }
+      } else {
+        this.expect('partitions');
+      }
     }
     return {
       type: 'insert',
@@ -406,6 +409,8 @@ export class StatementParser extends QueryParser {
       columns,
       source: this.query(),
       overwrite,
+      ...(staticPartitions?.length ? { staticPartitions } : {}),
+      ...(partitionColumns && { partitionColumns }),
     };
   }
 
@@ -437,8 +442,7 @@ export class StatementParser extends QueryParser {
     this.expect('from');
     const target = this.#target();
     return {
-      type: 'delete',
-      target,
+      type: 'delete', target,
       where: this.take('where') ? this.expression() : undefined,
     };
   }

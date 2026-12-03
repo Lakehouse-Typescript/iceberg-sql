@@ -18,14 +18,16 @@ import {
   isInterval,
   isTimestamp,
   promoteValue,
-  sqlNumber,
-  sqlString,
   truth,
 } from '../values/values.ts';
-import { timestampParts } from '../values/timestamp.ts';
-import { sparkDoubleString, sparkFloatString } from './expression-cast.ts';
+import { timestampDay, timestampParts } from '../values/timestamp.ts';
 import { scalarCall } from './scalar.ts';
-import { interval, intervalField } from '../values/interval.ts';
+import {
+  interval,
+  intervalField,
+  isCalendarInterval,
+  makeCalendarInterval,
+} from '../values/interval.ts';
 import type { Evaluate } from './expression-columns.ts';
 import type { Compile, DecimalTypeOf, TypeOf } from './expression-context.ts';
 import {
@@ -33,6 +35,9 @@ import {
 } from '../values/decimal-type.ts';
 import type { SqlType, SqlValue } from '../values/values.ts';
 import { requireBooleanType } from './expression-boolean-type.ts';
+import { extractDatePart } from './expression-extract-date-part.ts';
+import type { ExtractDateField } from './expression-extract-date-part.ts';
+export { bindSubstring } from './expression-substring.ts';
 
 const datePartCacheCapacity = 4_096;
 
@@ -69,9 +74,14 @@ export function bindUnary<Input>(
         if (type === 'double' && typeof operand === 'number') {
           return -operand;
         }
-        return isInterval(operand)
-          ? interval(-operand.value, operand.type)
-          : arithmetic('-', 0, operand, type, decimalType);
+        if (isInterval(operand)) {
+          return isCalendarInterval(operand)
+            ? makeCalendarInterval(
+                -operand.months, -operand.days, -operand.microseconds,
+              )
+            : interval(-operand.value, operand.type);
+        }
+        return arithmetic('-', 0, operand, type, decimalType);
       };
     }
     case 'NOT':
@@ -180,23 +190,6 @@ export function bindCase<Input>(
   };
 }
 
-function extractDatePart(
-  parts: ReturnType<typeof dateParts>,
-  field: Exclude<IntervalField, 'second'>,
-): number {
-  switch (field) {
-    case 'year':
-      return parts.year;
-    case 'month':
-      return parts.month;
-    case 'day':
-      return parts.day;
-    case 'hour':
-    case 'minute':
-      return 0;
-  }
-}
-
 export function bindExtract<Input>(
   expression: Extract<Expr, { type: 'extract' }>,
   compile: Compile<Input>,
@@ -206,7 +199,15 @@ export function bindExtract<Input>(
     field !== 'epoch' &&
     field !== 'year' &&
     field !== 'month' &&
+    field !== 'quarter' &&
     field !== 'day' &&
+    field !== 'week' &&
+    field !== 'dow' &&
+    field !== 'dayofweek' &&
+    field !== 'isodow' &&
+    field !== 'dayofweek_iso' &&
+    field !== 'doy' &&
+    field !== 'dayofyear' &&
     field !== 'hour' &&
     field !== 'minute' &&
     field !== 'second'
@@ -236,7 +237,12 @@ export function bindExtract<Input>(
       throw invalidArgument('EXTRACT EPOCH expects a date or timestamp');
     }
     if (isInterval(value)) {
-      const part = intervalField(value, field);
+      if (
+        !['year', 'month', 'day', 'hour', 'minute', 'second'].includes(field)
+      ) {
+        throw invalidArgument(`Cannot extract ${field} from an interval`);
+      }
+      const part = intervalField(value, field as IntervalField);
       return field === 'second'
         ? decimal(part, microsecondPrecision)
         : Number(part);
@@ -249,7 +255,9 @@ export function bindExtract<Input>(
       if (cached !== undefined) {
         return cached;
       }
-      const part = extractDatePart(dateParts(value), field);
+      const part = extractDatePart(
+        dateParts(value), field as ExtractDateField, value,
+      );
       if (dates.size < datePartCacheCapacity) {
         dates.set(value.day, part);
       }
@@ -259,52 +267,32 @@ export function bindExtract<Input>(
       throw invalidArgument('EXTRACT expects a date, timestamp or interval');
     }
     const parts = timestampParts(value);
-    return field === 'second'
-      ? decimal(parts.second, maximumTimestampPrecision)
-      : parts[field];
-  };
-}
-
-export function bindSubstring<Input>(
-  expression: Extract<Expr, { type: 'substring' }>,
-  compile: Compile<Input>,
-  typeOf: TypeOf,
-  isFloat: (expression: Expr) => boolean,
-): Evaluate<Input> {
-  const valueType = typeOf(expression.value);
-  if (!['string', 'double', 'unknown'].includes(valueType)) {
-    throw invalidArgument('SUBSTRING expects a string');
-  }
-  const read = compile(expression.value);
-  const start = expression.from ? compile(expression.from) : () => 1;
-  const length = expression.for ? compile(expression.for) : undefined;
-  return (row) => {
-    const value = read(row);
-    const from = start(row);
-    const count = length ? length(row) : undefined;
-    if (value === null || from === null || count === null) {
-      return null;
+    const timestampDate = {
+      kind: 'date' as const,
+      day: timestampDay(value),
+    };
+    if (['quarter', 'week', 'dow', 'dayofweek', 'isodow',
+      'dayofweek_iso', 'doy', 'dayofyear'].includes(field)) {
+      return extractDatePart(
+        dateParts(timestampDate),
+        field as ExtractDateField,
+        timestampDate,
+      );
     }
-    let input: string;
-    if (typeof value === 'string') {
-      input = value;
-    } else if (
-      typeof value === 'number' && typeOf(expression.value) === 'double'
-    ) {
-      input = isFloat(expression.value)
-        ? sparkFloatString(value)
-        : sparkDoubleString(value);
-    } else {
-      input = sqlString(value);
+    switch (field) {
+      case 'second':
+        return decimal(parts.second, maximumTimestampPrecision);
+      case 'hour':
+        return parts.hour;
+      case 'minute':
+        return parts.minute;
+      case 'year':
+        return parts.year;
+      case 'month':
+        return parts.month;
+      default:
+        return parts.day;
     }
-    const characters = Array.from(input);
-    const position = Math.trunc(sqlNumber(from));
-    const offset = position < 0 ? characters.length + position
-      : Math.max(0, position - 1);
-    const first = Math.max(0, offset);
-    const end = count === undefined ? undefined
-      : Math.max(first, offset + Math.trunc(sqlNumber(count)));
-    return characters.slice(first, end).join('');
   };
 }
 
@@ -354,6 +342,7 @@ function bindScalarCall<Input>(
     expression.args.map((argument) =>
       argument.type === 'string' ? argument.value : undefined,
     ),
+    name === 'try_divide' ? decimalTypeOf(expression) : undefined,
   );
   if (bound) {
     const args = expression.args.map(compile);

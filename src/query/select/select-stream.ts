@@ -1,7 +1,9 @@
 import type { Expr } from '../../parser/ast.ts';
 import type { ColumnCursor, Evaluate } from '../../expression/expression.ts';
-import { rowKey, truth } from '../../values/values.ts';
-import type { SqlRow } from '../../values/values.ts';
+import {
+  isList, isMap, isStruct, rowKey, truth,
+} from '../../values/values.ts';
+import type { SqlValue,SqlRow } from '../../values/values.ts';
 import type { ColumnBatch, ColumnVector } from '../../table-source/source.ts';
 import {
   batchesFor, filterBatch, mapBatch, transformBatches,
@@ -157,6 +159,7 @@ export async function* distinctRows<T>(
   input: AsyncIterable<T, unknown, unknown>,
   row: (item: T) => SqlRow,
   signal?: AbortSignal,
+  normalize?: (item: T) => T,
 ): AsyncGenerator<T, void, unknown> {
   const seen = new Set<string>();
   const memory = workingMemory(signal)?.reserve('Distinct');
@@ -173,11 +176,41 @@ export async function* distinctRows<T>(
       }
       memory?.value(key, memoryEstimateBytes.hashEntryKey);
       seen.add(key);
-      yield item;
+      yield normalize ? normalize(item) : item;
     }
   } finally {
     memory?.release();
   }
+}
+
+function canonicalDistinctValue(value: SqlValue): SqlValue {
+  if (typeof value === 'number' && value === 0) {
+    return 0;
+  }
+  if (isList(value)) {
+    return { ...value, elements: value.elements.map(canonicalDistinctValue) };
+  }
+  if (isStruct(value)) {
+    return {
+      ...value,
+      fields: Object.fromEntries(Object.entries(value.fields).map(
+        ([name, item]) => [name, canonicalDistinctValue(item)],
+      )),
+    };
+  }
+  if (isMap(value)) {
+    return {
+      ...value,
+      entries: value.entries.map(([key, item]) => [
+        canonicalDistinctValue(key), canonicalDistinctValue(item),
+      ] as const),
+    };
+  }
+  return value;
+}
+
+export function canonicalDistinctRow(row: SqlRow): SqlRow {
+  return row.map(canonicalDistinctValue);
 }
 
 export async function* paginate(

@@ -1,4 +1,4 @@
-import { invalidArgument, SqlError } from '../../shared/errors.ts';
+import { invalidArgument } from '../../shared/errors.ts';
 import {
   compileExpression,
   expressionType,
@@ -17,9 +17,12 @@ import {
   valueType,
 } from '../../values/values.ts';
 import type { SqlRow, SqlType, SqlValue } from '../../values/values.ts';
-import { interval } from '../../values/interval.ts';
+import {
+  interval,
+  isCalendarInterval,
+  makeCalendarInterval,
+} from '../../values/interval.ts';
 import type { SqlInterval } from '../../values/interval.ts';
-import { requireValue } from '../../shared/require-value.ts';
 
 type Bound = {
   type: WindowBound['type'];
@@ -83,14 +86,16 @@ export function compileFrame(
     if (
       order.length !== 1 ||
       offset === undefined ||
-      (isInterval(offset) ? offset.value < 0n : compare(offset, 0) < 0)
+      (isInterval(offset)
+        ? intervalSign(offset) < 0
+        : compare(offset, 0) < 0)
     ) {
       throw invalidArgument(
         'A RANGE offset requires one ORDER BY key and a nonnegative ' +
           'number or interval',
       );
     }
-    const key = requireValue(spec.orderBy?.[0], 'Missing RANGE order key');
+    const key = spec.orderBy![0]!;
     const keyType = expressionType(key.by, context);
     if (keyType === 'date' && !isInterval(offset)) {
       integer(offset, 'Date RANGE offset', 0);
@@ -104,22 +109,34 @@ export function compileFrame(
   const last = compile(end);
   const boundary = (bound: Bound, other: Bound) => {
     if (bound.offset === undefined) {
-      return other.offset !== undefined && isInterval(other.offset)
-        ? interval(0n, other.offset.type)
-        : 0;
+      if (other.offset === undefined || !isInterval(other.offset)) {
+        return 0;
+      }
+      if (isCalendarInterval(other.offset)) {
+        return makeCalendarInterval(0n, 0n, 0n);
+      }
+      return interval(0n, other.offset.type);
     }
     if (bound.type !== 'preceding') {
       return bound.offset;
     }
-    const value = isInterval(bound.offset)
-      ? interval(-bound.offset.value, bound.offset.type)
-      : arithmetic(
-          '-', 0, bound.offset, bound.offsetType ?? valueType(bound.offset),
+    let value: SqlValue;
+    if (isInterval(bound.offset)) {
+      if (isCalendarInterval(bound.offset)) {
+        value = makeCalendarInterval(
+          -bound.offset.months,
+          -bound.offset.days,
+          -bound.offset.microseconds,
         );
-    if (value === null) {
-      throw new SqlError('INTERNAL_ERROR', 'Missing window frame offset');
+      } else {
+        value = interval(-bound.offset.value, bound.offset.type);
+      }
+    } else {
+      value = arithmetic(
+        '-', 0, bound.offset, bound.offsetType ?? valueType(bound.offset),
+      );
     }
-    return value;
+    return value!;
   };
   if (
     first.type === 'unbounded-following' ||
@@ -131,6 +148,18 @@ export function compileFrame(
     throw invalidArgument('Invalid window frame bounds');
   }
   return { unit, start: first, end: last };
+}
+
+function intervalSign(value: SqlInterval): number {
+  if (isCalendarInterval(value)) {
+    const component = value.months || value.days || value.microseconds;
+    if (component < 0n) {return -1;}
+    if (component > 0n) {return 1;}
+    return 0;
+  }
+  if (value.value < 0n) {return -1;}
+  if (value.value > 0n) {return 1;}
+  return 0;
 }
 
 export function search(
@@ -177,21 +206,20 @@ export function frameEdge(
     return peers[start ? 0 : 1];
   }
   const ordered = (index: number) => {
-    const row = requireValue(rows[index], 'Missing RANGE row');
-    return requireValue(row.order[0], 'Missing RANGE order value');
+    return rows[index]!.order[0]!;
   };
   const value = ordered(position);
   if (value === null) {
     return peers[start ? 0 : 1];
   }
-  const key = requireValue(order[0], 'Missing RANGE order');
+  const key = order[0]!;
   const op = before === (key.direction === 1) ? '-' : '+';
-  const offset = requireValue(bound.offset, 'Missing RANGE offset');
+  const offset = bound.offset!;
   const target = arithmetic(
     op,
     value,
     offset,
-    requireValue(bound.resultType, 'Missing RANGE arithmetic type'),
+    bound.resultType!,
   );
   return search(rows.length, (index) => {
     const result = compareKey(ordered(index), target, key);

@@ -1,4 +1,5 @@
 import { invalidArgument } from '../shared/errors.ts';
+import { requireValue } from '../shared/require-value.ts';
 
 export const maxVariantDepth = 100;
 
@@ -40,7 +41,9 @@ export function readUnsigned(
   }
   let value = 0;
   for (let index = width - 1; index >= 0; index--) {
-    value = value * 256 + (bytes[offset + index] ?? 0);
+    value = value * 256 + requireValue(
+      bytes[offset + index], 'Missing Iceberg Variant byte',
+    );
   }
   return value;
 }
@@ -55,7 +58,9 @@ export function readSigned(
   }
   let value = 0n;
   for (let index = width - 1; index >= 0; index--) {
-    value = (value << 8n) | BigInt(bytes[offset + index] ?? 0);
+    value = (value << 8n) | BigInt(requireValue(
+      bytes[offset + index], 'Missing Iceberg Variant byte',
+    ));
   }
   const sign = 1n << BigInt(width * 8 - 1);
   return value & sign ? value - (1n << BigInt(width * 8)) : value;

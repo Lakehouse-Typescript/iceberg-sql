@@ -39,7 +39,7 @@ import {
   mergeDecimalTypes,
 } from '../values/decimal-type.ts';
 import type { DecimalType } from '../values/decimal-type.ts';
-import { isIntervalType } from '../values/interval.ts';
+import { isIntervalSqlType } from '../values/interval.ts';
 
 type EvaluateConstant = (expression: Expr) => SqlValue;
 
@@ -81,7 +81,7 @@ function decimalExtractType(
   if (expression.field.name !== 'second') {
     return;
   }
-  return isIntervalType(expressionType(expression.from, context))
+  return isIntervalSqlType(expressionType(expression.from, context))
     ? { precision: 8, scale: microsecondPrecision }
     : { precision: 11, scale: maximumTimestampPrecision };
 }
@@ -143,7 +143,7 @@ export function inferDecimalType(
       return decimalCallType(expression, context, evaluateConstant);
     case 'case':
       return decimalChoices(
-        caseBranches(expression), context, evaluateConstant,
+        caseBranches(expression), context, evaluateConstant, true,
       );
     case 'extract': {
       const extracted = decimalExtractType(expression, context);
@@ -214,6 +214,27 @@ function decimalAggregateCallType(
   return defaultDecimalType(expression, context);
 }
 
+const unhandledDecimalWindow = Symbol('unhandled decimal window');
+
+function decimalWindowCallType(
+  expression: ExprCall,
+  context: ExpressionContext,
+  evaluateConstant: EvaluateConstant,
+): DecimalType | undefined | typeof unhandledDecimalWindow {
+  const { name: label } = expression.function;
+  const argument = expression.args[0];
+  if (
+    argument && ['lag', 'lead', 'nth_value'].includes(label) &&
+    expressionType(expression, context) === 'decimal'
+  ) {
+    const choices = label === 'nth_value' || !expression.args[2]
+      ? [argument]
+      : [argument, expression.args[2]];
+    return decimalChoices(choices, context, evaluateConstant, true);
+  }
+  return unhandledDecimalWindow;
+}
+
 function decimalCallType(
   expression: ExprCall,
   context: ExpressionContext,
@@ -222,6 +243,12 @@ function decimalCallType(
   const label = expression.function.name;
   const name = aggregateName(label);
   const argument = expression.args[0];
+  const windowCall = decimalWindowCallType(
+    expression, context, evaluateConstant,
+  );
+  if (windowCall !== unhandledDecimalWindow) {
+    return windowCall;
+  }
   const choices = conditionalArguments(expression) ??
     (label === 'greatest' || label === 'least'
       ? expression.args
@@ -231,13 +258,10 @@ function decimalCallType(
       choices,
       context,
       evaluateConstant,
-      label === 'greatest' || label === 'least',
+      label === 'if' || label === 'greatest' || label === 'least',
     );
   }
-  if (argument && label === 'nullif') {
-    return inferDecimalType(argument, context, evaluateConstant);
-  }
-  if (argument && label === 'abs') {
+  if (argument && (label === 'nullif' || label === 'abs')) {
     return inferDecimalType(argument, context, evaluateConstant);
   }
   if (

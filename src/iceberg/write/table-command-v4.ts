@@ -1,4 +1,5 @@
 import { invalidArgument, SqlError } from '../../shared/errors.ts';
+import { requireValue } from '../../shared/require-value.ts';
 import {
   icebergConstraintInput,
   icebergDefaultValue,
@@ -8,6 +9,7 @@ import type {
   SqlConstraintEdit, SqlConstraintInput,
   SqlOperationOptions,
 } from '../catalog/catalog.ts';
+import type { IcebergSqlPrimitive } from '../catalog/catalog-primitives.ts';
 import { sameIdentifier } from '../../parser/identifiers.ts';
 import type {
   IcebergField,
@@ -38,7 +40,10 @@ type SchemaAction = Extract<
   }
 >;
 
-type TableSchema = Pick<IcebergScanTable, 'metadata' | 'schema'>;
+type TableSchema = Pick<
+  IcebergScanTable,
+  'metadata' | 'schema' | 'scanColumns'
+>;
 
 export interface V4ActionResult<T> {
   handled: boolean;
@@ -289,7 +294,124 @@ function runConstraintAction<T>(
   return table.validateConstraints?.({ names: [action.name], signal });
 }
 
+function runColumnTypeOrNullability<T>(
+  table: IcebergTableAdmin<T> & TableSchema,
+  action: TableAction,
+  options: SqlOperationOptions,
+): Promise<T> | undefined {
+  if (
+    action.type === 'update-column-type' ||
+    action.type === 'set-column-nullability'
+  ) {
+    const fields = schemaFields(table);
+    if (!fields) {
+      throw new SqlError(
+        'INVALID_OPERATION',
+        'Table schema is required to alter a column',
+      );
+    }
+    const field = resolveSchemaField(fields, action.column);
+    if (!field) {
+      throw new SqlError(
+        'COLUMN_NOT_FOUND', `Unknown column: ${action.column}`,
+      );
+    }
+    const updateSchema = requireValue(
+      table.updateSchema,
+      'This Iceberg table does not support schema updates',
+      'UNSUPPORTED_FEATURE',
+    ).bind(table);
+    if (action.type === 'update-column-type') {
+      const type = icebergType(action.dataType);
+      if (typeof type !== 'string') {
+        throw new SqlError(
+          'UNSUPPORTED_FEATURE',
+          'ALTER COLUMN TYPE requires a primitive Iceberg type',
+        );
+      }
+      return updateSchema((edit) => {
+        if (!edit.updateColumn) {
+          throw new SqlError(
+            'UNSUPPORTED_FEATURE',
+            'This Iceberg table does not support column type promotion',
+          );
+        }
+        edit.updateColumn(field.name, type as IcebergSqlPrimitive);
+      }, options);
+    }
+    if (!action.required) {
+      return updateSchema((edit) => {
+        if (!edit.makeColumnOptional) {
+          throw new SqlError(
+            'UNSUPPORTED_FEATURE',
+            'This Iceberg table does not support optional columns',
+          );
+        }
+        edit.makeColumnOptional(field.name);
+      }, options);
+    }
+    if (field.required !== true) {
+      return (async () => {
+        for await (const batch of table.scanColumns({
+          columns: [field.name], signal: options.signal,
+        })) {
+          options.signal?.throwIfAborted();
+          const values = batch.columns[field.name];
+          if (!values || values.length < batch.rowCount) {
+            throw new SqlError(
+              'INVALID_RESPONSE',
+              `Missing values while validating column ${field.name}`,
+            );
+          }
+          for (let index = 0; index < batch.rowCount; index++) {
+            if (values[index] === null || values[index] === undefined) {
+              throw invalidArgument(
+                `Column ${field.name} contains NULL values`,
+              );
+            }
+          }
+        }
+        options.signal?.throwIfAborted();
+        return await updateSchema((edit) => {
+          if (!edit.allowIncompatibleChanges || !edit.requireColumn) {
+            throw new SqlError(
+              'UNSUPPORTED_FEATURE',
+              'This Iceberg table does not support required columns',
+            );
+          }
+          edit.allowIncompatibleChanges();
+          edit.requireColumn(field.name);
+        }, options);
+      })();
+    }
+    return updateSchema((edit) => {
+      if (!edit.allowIncompatibleChanges || !edit.requireColumn) {
+        throw new SqlError(
+          'UNSUPPORTED_FEATURE',
+          'This Iceberg table does not support required columns',
+        );
+      }
+      edit.allowIncompatibleChanges();
+      edit.requireColumn(field.name);
+    }, options);
+  }
+}
+
 function runSchemaAction<T>(
+  table: IcebergTableAdmin<T> & TableSchema,
+  action: TableAction,
+  options: SqlOperationOptions,
+): Promise<T> | undefined {
+  if (
+    action.type === 'update-column-type' ||
+    action.type === 'set-column-nullability'
+  ) {
+    return runColumnTypeOrNullability(table, action, options);
+  }
+  return runRemainingSchemaAction(table, action, options);
+}
+
+function runRemainingSchemaAction<T>(
   table: IcebergTableAdmin<T> & TableSchema,
   action: TableAction,
   options: SqlOperationOptions,
@@ -368,6 +490,8 @@ export function runV4TableAction<T>(
   }
   if (
     action.type === 'update-column-default' ||
+    action.type === 'update-column-type' ||
+    action.type === 'set-column-nullability' ||
     action.type === 'add-column' ||
     action.type === 'rename-column' ||
     action.type === 'drop-column' ||

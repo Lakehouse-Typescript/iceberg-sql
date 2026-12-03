@@ -1,4 +1,5 @@
 import { invalidArgument } from '../shared/errors.ts';
+import { requireValue } from '../shared/require-value.ts';
 import type { DataType, Statement } from '../parser/ast.ts';
 import { parseSql } from '../parser/parse.ts';
 import type { IcebergField, IcebergFieldType } from '../table-source/source.ts';
@@ -37,9 +38,10 @@ const schemaCache = new Map<string, ParsedJsonSchema>();
 const typeCache = new Map<string, ParsedJsonSchema>();
 
 function selectCastType(statement: Statement): DataType | undefined {
-  if (statement.type !== 'select' || statement.columns.length !== 1) {return;}
-  const expression = statement.columns[0]?.expr;
-  return expression?.type === 'cast' ? expression.to : undefined;
+  const select = statement as Extract<Statement, { type: 'select' }>;
+  if (select.columns.length !== 1) {return;}
+  const expression = select.columns[0]!.expr;
+  return expression.type === 'cast' ? expression.to : undefined;
 }
 
 function parseDataType(value: string): DataType {
@@ -97,20 +99,14 @@ function fieldType(dataType: DataType): IcebergFieldType {
     };
   }
   if (dataType.name === 'array' || dataType.name === 'list') {
-    if (!dataType.element) {
-      throw invalidArgument('ARRAY schema needs an element type');
-    }
     return {
       type: 'list',
-      element: fieldType(dataType.element),
+      element: fieldType(dataType.element!),
       'element-required': false,
     };
   }
   if (dataType.name === 'map') {
-    const [key, value] = dataType.entries ?? [];
-    if (!key || !value) {
-      throw invalidArgument('MAP schema needs key and value types');
-    }
+    const [key, value] = dataType.entries as readonly [DataType, DataType];
     return {
       type: 'map',
       key: fieldType(key),
@@ -181,10 +177,9 @@ export function parseJsonSchema(schema: string): ParsedJsonSchema {
     if (/^(struct|array|list|map)\s*</i.test(schema.trim())) {
       dataType = parseDataType(schema);
     } else {
-      const statement = parseSql(`CREATE TABLE _json_schema (${schema})`);
-      if (statement.type !== 'create-table') {
-        throw invalidArgument('Expected a JSON schema');
-      }
+      const statement = parseSql(
+        `CREATE TABLE _json_schema (${schema})`,
+      ) as Extract<Statement, { type: 'create-table' }>;
       dataType = { name: 'struct', fields: statement.columns };
     }
     const parsed = parsedSchema(dataType);
@@ -230,7 +225,6 @@ function decodeBase64(value: string): Uint8Array {
   let bits = 0;
   for (const character of content) {
     const digit = alphabet.indexOf(character);
-    if (digit < 0) {throw invalidArgument('Invalid base64 JSON value');}
     buffer = (buffer << 6) | digit;
     bits += 6;
     if (bits >= 8) {
@@ -324,7 +318,7 @@ function jsonScalarToSql(value: unknown, dataType: DataType): SqlValue {
     const minute = Number(match[2]);
     const second = Number(match[3]);
     if (hour > 23 || minute > 59 || second > 59) {return null;}
-    const fraction = BigInt((match[4] ?? '').padEnd(6, '0') || '0');
+    const fraction = BigInt((match[4] ?? '').padEnd(6, '0'));
     return time(
       BigInt(hour * 3600 + minute * 60 + second) * 1_000_000n + fraction,
     );
@@ -375,14 +369,23 @@ function base64(bytes: Uint8Array): string {
     'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
   let result = '';
   for (let index = 0; index < bytes.length; index += 3) {
-    const first = bytes[index] ?? 0;
+    const first = requireValue(bytes[index], 'Missing JSON byte');
     const second = bytes[index + 1];
     const third = bytes[index + 2];
     const triple = (first << 16) | ((second ?? 0) << 8) | (third ?? 0);
-    result += (alphabet[(triple >>> 18) & 63] ?? '') +
-      (alphabet[(triple >>> 12) & 63] ?? '') +
-      (second === undefined ? '=' : alphabet[(triple >>> 6) & 63] ?? '') +
-      (third === undefined ? '=' : alphabet[triple & 63] ?? '');
+    result += requireValue(
+      alphabet[(triple >>> 18) & 63], 'Missing base64 alphabet character',
+    ) + requireValue(
+      alphabet[(triple >>> 12) & 63], 'Missing base64 alphabet character',
+    ) + (second === undefined
+      ? '='
+      : requireValue(
+        alphabet[(triple >>> 6) & 63], 'Missing base64 alphabet character',
+      )) + (third === undefined
+      ? '='
+      : requireValue(
+        alphabet[triple & 63], 'Missing base64 alphabet character',
+      ));
   }
   return result;
 }

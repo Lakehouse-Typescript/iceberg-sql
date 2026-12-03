@@ -35,16 +35,14 @@ export class Compiler {
 
   private patch(patches: readonly Patch[], target: number): void {
     for (const { instruction, field } of patches) {
-      const current = this.instructions[instruction];
-      if (!current || current.op === 'match') {
-        syntax('Invalid compiled regular expression');
-      }
+      const current = this.instructions[instruction] as Exclude<
+        Instruction,
+        { op: 'match' }
+      >;
       if (field === 'out') {
         current.out = target;
-      } else if (current.op === 'split') {
-        current.alternate = target;
       } else {
-        syntax('Invalid regular expression branch');
+        (current as Extract<Instruction, { op: 'split' }>).alternate = target;
       }
     }
   }
@@ -77,7 +75,7 @@ export class Compiler {
       }
       case 'alternate': {
         const [first, ...rest] = node.nodes;
-        let result = this.node(first ?? { kind: 'empty' });
+        let result = this.node(first!);
         for (const child of rest) {
           const next = this.node(child);
           const start = this.emit({

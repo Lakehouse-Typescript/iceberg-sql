@@ -30,6 +30,7 @@ import {
 import {
   calendarInterval,
   convertInterval,
+  isCalendarInterval,
   interval,
   intervalEndUnit,
   isIntervalType,
@@ -44,7 +45,24 @@ import {
 
 export { sparkDoubleString, sparkFloatString };
 
-const castTypes: Partial<Record<string, SqlType>> = {
+type CastName =
+  | 'date'
+  | 'boolean'
+  | 'timestamp'
+  | 'timestamptz'
+  | 'int'
+  | 'integer'
+  | 'bigint'
+  | 'float'
+  | 'double'
+  | 'double precision'
+  | 'decimal'
+  | 'numeric'
+  | 'string'
+  | 'text'
+  | 'varchar';
+
+const castTypes: Readonly<Record<CastName, SqlType>> = {
   date: 'date',
   boolean: 'boolean',
   timestamp: 'timestamp',
@@ -67,7 +85,7 @@ export function castType(name: string): SqlType {
     return name;
   }
   return Object.hasOwn(castTypes, name)
-    ? castTypes[name] ?? 'unknown'
+    ? castTypes[name as CastName]
     : 'unknown';
 }
 
@@ -128,7 +146,7 @@ function canCast(input: SqlType, target: SqlType): boolean {
         calendarInterval(input) === calendarInterval(target))
     );
   }
-  return castPredicates[target]?.(input) ?? false;
+  return castPredicates[target]!(input);
 }
 
 function checkCastInput(input: SqlType, target: SqlType): void {
@@ -171,9 +189,12 @@ export function bindTryCast(
 function castInterval(
   name: SqlIntervalType,
   value: Exclude<SqlValue, null>,
-  input?: SqlType,
+  input: SqlType,
 ): SqlValue {
   if (isInterval(value)) {
+    if (isCalendarInterval(value)) {
+      throw invalidArgument(`Cannot cast calendar_interval to ${name}`);
+    }
     return convertInterval(value, name);
   }
   if (typeof value === 'string') {
@@ -195,7 +216,7 @@ function castInterval(
   ) {
     return interval(exactInteger(value) * unit, name);
   }
-  throw invalidArgument(`Cannot cast ${input ?? valueType(value)} to ${name}`);
+  throw invalidArgument(`Cannot cast ${input} to ${name}`);
 }
 
 function castToDate(value: Exclude<SqlValue, null>): SqlValue {
@@ -285,6 +306,9 @@ function castIntegerTarget(
     return value ? 1n : 0n;
   }
   if (isInterval(value)) {
+    if (isCalendarInterval(value)) {
+      throw invalidArgument('Cannot cast calendar_interval to an integer');
+    }
     const integer = value.value / intervalEndUnit(value.type);
     return asNumber ? Number(signedInteger(integer, bits)) : integer;
   }
@@ -315,14 +339,15 @@ export function cast(
   const source = input && input !== 'unknown' ? input : valueType(value);
   checkCastInput(source, target);
   if (isIntervalType(name)) {
-    return castInterval(name, value, input);
+    return castInterval(name, value, source);
   }
-  switch (name) {
+  const castName = name as CastName;
+  switch (castName) {
     case 'date':
       return castToDate(value);
     case 'timestamp':
     case 'timestamptz':
-      return castTimestampTarget(value, name, modifiers);
+      return castTimestampTarget(value, castName, modifiers);
     case 'decimal':
     case 'numeric':
       return castDecimal(value, modifiers);
@@ -330,7 +355,7 @@ export function cast(
     case 'int':
     case 'integer':
       return castIntegerTarget(
-        value, name === 'bigint' ? signed64Bits : signed32Bits,
+        value, castName === 'bigint' ? signed64Bits : signed32Bits,
       );
     case 'double':
     case 'double precision':
@@ -343,8 +368,6 @@ export function cast(
       return castTextTarget(value, input, stringType);
     case 'boolean':
       return castBoolean(value);
-    default:
-      throw unsupportedCast(name);
   }
 }
 
@@ -423,6 +446,9 @@ function castDecimal(
 ): SqlValue {
   let result: Decimal;
   if (isInterval(value)) {
+    if (isCalendarInterval(value)) {
+      throw invalidArgument('Cannot cast calendar_interval to decimal');
+    }
     result = value.type.endsWith('second')
       ? decimal(value.value, microsecondPrecision)
       : decimal(value.value / intervalEndUnit(value.type));

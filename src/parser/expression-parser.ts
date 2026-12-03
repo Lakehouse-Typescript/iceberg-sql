@@ -9,6 +9,7 @@ import type { Token } from './tokenize.ts';
 import { TokenParser } from './token-parser.ts';
 import { expressionPrecedence } from './expression-precedence.ts';
 import { maximumSqlExpressionChainLength } from './parser-limits.ts';
+import { expressionChildren } from './expression-parser-children.ts';
 
 const precedence = {
   OR: expressionPrecedence.or,
@@ -60,64 +61,6 @@ const truthTests: readonly (keyof typeof affirmativeTests)[] = [
   'false',
 ];
 
-function caseExpressionChildren(
-  expression: Extract<Expr, { type: 'case' }>,
-): readonly Expr[] {
-  return [
-    ...(expression.value ? [expression.value] : []),
-    ...expression.whens.flatMap(({ when, value }) => [when, value]),
-    ...(expression.else ? [expression.else] : []),
-  ];
-}
-
-function callExpressionChildren(expression: ExprCall): readonly Expr[] {
-  const frame = expression.over?.frame;
-  return [
-    ...expression.args,
-    ...(expression.filter ? [expression.filter] : []),
-    ...(expression.over?.partitionBy ?? []),
-    ...(expression.over?.orderBy ?? []).map(({ by }) => by),
-    ...(frame?.start && 'offset' in frame.start
-      ? [frame.start.offset]
-      : []),
-    ...(frame?.end && 'offset' in frame.end
-      ? [frame.end.offset]
-      : []),
-  ];
-}
-
-function expressionChildren(expression: Expr): readonly Expr[] {
-  switch (expression.type) {
-    case 'binary':
-      return [expression.left, expression.right];
-    case 'subscript':
-      return [expression.value, expression.index];
-    case 'field':
-      return [expression.value];
-    case 'unary':
-    case 'cast':
-      return [expression.operand];
-    case 'ternary':
-      return [expression.value, expression.lo, expression.hi];
-    case 'list':
-      return expression.expressions;
-    case 'case':
-      return caseExpressionChildren(expression);
-    case 'extract':
-      return [expression.from];
-    case 'substring':
-      return [
-        expression.value,
-        ...(expression.from ? [expression.from] : []),
-        ...(expression.for ? [expression.for] : []),
-      ];
-    case 'call':
-      return callExpressionChildren(expression);
-    default:
-      return [];
-  }
-}
-
 export abstract class ExpressionParser extends TokenParser {
   #expressionDepths = new WeakMap<Expr, number>();
 
@@ -130,10 +73,7 @@ export abstract class ExpressionParser extends TokenParser {
       { expression, visited: false },
     ];
     while (pending.length) {
-      const current = pending.pop();
-      if (!current || this.#expressionDepths.has(current.expression)) {
-        continue;
-      }
+      const current = pending.pop()!;
       const children = expressionChildren(current.expression);
       if (!current.visited) {
         pending.push({ expression: current.expression, visited: true });
@@ -147,7 +87,7 @@ export abstract class ExpressionParser extends TokenParser {
       const depth = children.reduce(
         (maximum, child) => Math.max(
           maximum,
-          this.#expressionDepths.get(child) ?? 0,
+          this.#expressionDepths.get(child)!,
         ),
         0,
       );
@@ -156,7 +96,7 @@ export abstract class ExpressionParser extends TokenParser {
         children.length ? depth + 1 : 0,
       );
     }
-    return this.#expressionDepths.get(expression) ?? 0;
+    return this.#expressionDepths.get(expression)!;
   }
 
   #checkExpressionDepth(expression: Expr): Expr {
@@ -195,87 +135,127 @@ export abstract class ExpressionParser extends TokenParser {
     return this.nested(() => {
       let left = this.#checkExpressionDepth(this.#prefix());
       for (;;) {
-        if (this.take('::')) {
-          left = this.#checkExpressionDepth({
-            type: 'cast', operand: left, to: this.type(),
-          });
-        } else if (this.take('[')) {
-          left = this.#checkExpressionDepth({
-            type: 'subscript',
-            value: left,
-            index: this.expression(),
-          });
-          this.expect(']');
-        } else if (this.take('.')) {
-          left = this.#checkExpressionDepth({
-            type: 'field', value: left, name: this.name().name,
-          });
-        } else {
-          break;
+        const postfix = this.#postfix(left);
+        if (postfix) {
+          left = this.#checkExpressionDepth(postfix);
+          continue;
         }
-      }
-      for (;;) {
         const infix = this.#infix();
         if (!infix || precedence[infix.op] < minimum) {
           return left;
         }
-        const { op, length } = infix;
-        const higher = precedence[op] + 1;
-        this.position += length;
-        if (op === 'IS') {
-          const negated = this.take('not');
-          if (this.take('distinct')) {
-            this.expect('from');
-            left = this.#checkExpressionDepth({
-              type: 'binary',
-              op: negated ? 'IS NOT DISTINCT FROM' : 'IS DISTINCT FROM',
-              left,
-              right: this.expression(higher),
-            });
-          } else {
-            const test = truthTests.find((word) => this.take(word));
-            if (!test) {
-              this.error(
-                'Expected NULL, TRUE, FALSE, or DISTINCT FROM after IS',
-              );
-            }
-            left = this.#checkExpressionDepth({
-              type: 'unary',
-              op: (negated ? negativeTests : affirmativeTests)[test],
-              operand: left,
-            });
-          }
-        } else if (op === 'BETWEEN' || op === 'NOT BETWEEN') {
-          const lo = this.expression(higher);
-          this.expect('and');
-          left = this.#checkExpressionDepth({
-            type: 'ternary',
-            op,
-            value: left,
-            lo,
-            hi: this.expression(higher),
-          });
-        } else {
-          const right =
-            op === 'IN' || op === 'NOT IN'
-              ? this.#membership()
-              : this.expression(higher);
-          let escape: string | undefined;
-          if (op.endsWith('LIKE') && this.take('escape')) {
-            escape = this.string();
-            if (escape.length !== 1) {
-              this.error('LIKE ESCAPE requires a single character');
-            }
-          }
-          left = this.#checkExpressionDepth({
-            type: 'binary',
-            op: op === '<=>' ? 'IS NOT DISTINCT FROM' : op,
-            left,
-            right,
-            ...(escape !== undefined && { escape }),
-          });
-        }
+        left = this.#parseInfix(left, infix);
       }
+    });
+  }
+
+  #postfix(left: Expr): Expr | undefined {
+    if (this.take('::')) {
+      return { type: 'cast', operand: left, to: this.type() };
+    }
+    if (this.take('[')) {
+      const expression: Expr = {
+        type: 'subscript', value: left, index: this.expression(),
+      };
+      this.expect(']');
+      return expression;
+    }
+    if (this.take('.')) {
+      return { type: 'field', value: left, name: this.name().name };
+    }
+    return;
+  }
+
+  #parseInfix(
+    left: Expr,
+    infix: { op: Infix; length: number },
+  ): Expr {
+    const { op, length } = infix;
+    const higher = precedence[op] + 1;
+    this.position += length;
+    if (op === 'IS') {
+      return this.#parseIs(left, higher);
+    }
+    if (op === 'BETWEEN' || op === 'NOT BETWEEN') {
+      const lo = this.expression(higher);
+      this.expect('and');
+      return this.#checkExpressionDepth({
+        type: 'ternary',
+        op,
+        value: left,
+        lo,
+        hi: this.expression(higher),
+      });
+    }
+    return this.#parseOtherBinary(left, op, higher);
+  }
+
+  #parseIs(left: Expr, higher: number): Expr {
+    const negated = this.take('not');
+    if (this.take('distinct')) {
+      this.expect('from');
+      return this.#checkExpressionDepth({
+        type: 'binary',
+        op: negated ? 'IS NOT DISTINCT FROM' : 'IS DISTINCT FROM',
+        left,
+        right: this.expression(higher),
+      });
+    }
+    const test = truthTests.find((word) => this.take(word));
+    if (!test) {
+      this.error('Expected NULL, TRUE, FALSE, or DISTINCT FROM after IS');
+    }
+    return this.#checkExpressionDepth({
+      type: 'unary',
+      op: (negated ? negativeTests : affirmativeTests)[test],
+      operand: left,
+    });
+  }
+
+  #comparisonQuantifier(op: Infix): 'ALL' | 'ANY' | undefined {
+    if (
+      !['=', '!=', '<', '<=', '>', '>='].includes(op) ||
+      !(this.has('all') || this.has('any') || this.has('some')) ||
+      !this.has('(', 1) ||
+      !(this.has('select', 2) || this.has('with', 2) ||
+        this.has('values', 2))
+    ) {
+      return;
+    }
+    if (this.take('all')) {
+      return 'ALL';
+    }
+    if (!this.take('any')) {
+      this.take('some');
+    }
+    return 'ANY';
+  }
+
+  #parseOtherBinary(
+    left: Expr,
+    op: Exclude<Infix, 'IS' | 'BETWEEN' | 'NOT BETWEEN'>,
+    higher: number,
+  ): Expr {
+    const quantifier = this.#comparisonQuantifier(op);
+    const right = op === 'IN' || op === 'NOT IN' || quantifier
+      ? this.#membership()
+      : this.expression(higher);
+    let escape: Expr | undefined;
+    if (op.endsWith('LIKE') && this.take('escape')) {
+      escape = this.expression(expressionPrecedence.predicate + 1);
+      if (
+        escape.type === 'string' && Array.from(escape.value).length !== 1
+      ) {
+        this.error('LIKE ESCAPE requires a single character');
+      }
+    }
+    return this.#checkExpressionDepth({
+      type: 'binary',
+      op: op === '<=>' ? 'IS NOT DISTINCT FROM' : op,
+      left,
+      right,
+      ...(quantifier && { quantifier }),
+      ...(escape !== undefined && { escape }),
     });
   }
 

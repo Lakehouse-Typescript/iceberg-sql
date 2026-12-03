@@ -6,7 +6,6 @@ import {
   isDate,
   isDecimal,
   isList,
-  isMap,
   isStruct,
   isTimestamp,
   sqlString,
@@ -54,23 +53,16 @@ function decodedJsonValue(value: SqlValue): unknown {
     return Object.fromEntries(
       Object.entries(value.fields).map(([name, entry]) => [
         name,
-        decodedJsonValue(entry ?? null),
+        decodedJsonValue(entry),
       ]),
     );
   }
   if (isList(value)) {return value.elements.map(decodedJsonValue);}
-  if (isMap(value)) {
-    return Object.fromEntries(value.entries.map(([key, entry]) => [
-      key === null ? 'null' : sqlString(key),
-      decodedJsonValue(entry),
-    ]));
-  }
   if (isDecimal(value)) {return formatDecimal(value);}
   if (isDate(value) || isTimestamp(value) || value.kind === 'time') {
     return sqlString(value);
   }
   if (value.kind === 'binary') {return value.bytes;}
-  return sqlString(value);
 }
 
 export function jsonScalarCall(
@@ -104,7 +96,7 @@ export function jsonScalarCall(
       const target = targetFromLiteral(literalArgs);
       return strict(
         target?.sqlType ?? 'variant',
-        ([input, path, targetName]) => {
+        ([input, path]) => {
           if (
             input === null || typeof input !== 'object' ||
             input.kind !== 'variant' || typeof path !== 'string'
@@ -113,11 +105,7 @@ export function jsonScalarCall(
           }
           const subvariant = variantAtPath(input, parseJsonPath(path));
           if (!subvariant) {return null;}
-          const targetType = target ?? (
-            typeof targetName === 'string'
-              ? parseJsonType(targetName)
-              : undefined
-          );
+          const targetType = target;
           if (!targetType || targetType.sqlType === 'variant') {
             return subvariant;
           }
@@ -152,21 +140,18 @@ export function jsonScalarCall(
       if (schemaLiteral === undefined) {
         throw invalidArgument('FROM_JSON schema must be a string literal');
       }
-      const schema = schemaLiteral === undefined
-        ? undefined
-        : parseJsonSchema(schemaLiteral);
-      return strict(schema?.sqlType ?? 'struct', ([json, schemaText]) => {
+      const schema = parseJsonSchema(schemaLiteral);
+      return strict(schema.sqlType, ([json, schemaText]) => {
         if (typeof json !== 'string' || typeof schemaText !== 'string') {
           return null;
         }
-        const parsedSchema = schema ?? parseJsonSchema(schemaText);
         let value: unknown;
         try {
           value = parseJsonDocument(json);
         } catch {
           return null;
         }
-        return fromJsonValue(value, parsedSchema);
+        return fromJsonValue(value, schema);
       });
     }
     case 'to_json':
@@ -178,9 +163,8 @@ export function jsonScalarCall(
         'struct, array, map, or VARIANT',
       );
       return strict('string', ([value]) => {
-        if (value === undefined) {return null;}
         try {
-          return toJson(value);
+          return toJson(value!);
         } catch (error) {
           if (error instanceof Error) {throw error;}
           throw invalidArgument('TO_JSON could not serialize its value');

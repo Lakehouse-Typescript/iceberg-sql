@@ -231,18 +231,20 @@ export function setRelation(
     detail: all ? 'ALL' : 'DISTINCT',
     inputs: [left.plan, right.plan],
   };
+  const leftColumnBatches = left.columnBatches;
+  const rightColumnBatches = right.columnBatches;
   const columnBatches =
-    operation === 'union' && all && left.columnBatches && right.columnBatches
+    operation === 'union' && all &&
+      leftColumnBatches && rightColumnBatches
       ? (signal?: AbortSignal) => {
           async function* concatenate(): AsyncGenerator<
             ColumnBatch, void, unknown
           > {
-            for (const input of [left, right]) {
-              const read = input.columnBatches;
-              if (!read) {
-                continue;
-              }
-              for await (const { rowCount, vectors } of read.call(
+            for (const [input, read] of [
+              [left, leftColumnBatches],
+              [right, rightColumnBatches],
+            ] as const) {
+              for await (const { rowCount, vectors } of read!.call(
                 input,
                 signal,
               )) {

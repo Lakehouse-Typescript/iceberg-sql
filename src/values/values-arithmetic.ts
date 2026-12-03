@@ -11,12 +11,19 @@ import { nanosPerDay, shiftMonths, timestamp } from './timestamp.ts';
 import type { SqlTimestamp } from './timestamp.ts';
 import {
   calendarInterval,
+  isCalendarInterval,
+  isIntervalSqlType,
+  makeCalendarInterval,
+  toCalendarInterval,
   convertInterval,
   interval,
-  isIntervalType,
   microsPerDay,
 } from './interval.ts';
-import type { SqlInterval, SqlIntervalType } from './interval.ts';
+import type {
+  SqlInterval,
+  SqlIntervalSqlType,
+  SqlIntervalType,
+} from './interval.ts';
 import type { Decimal, SqlDate, SqlValue, SqlType } from './values-core.ts';
 import {
   numericTypes,
@@ -36,6 +43,7 @@ import {
   asDecimal,
 } from './values-core.ts';
 import { valueType } from './values-type.ts';
+import { temporalResult, temporalType } from './values-arithmetic-temporal.ts';
 
 import {
   decimalAggregateType,
@@ -80,15 +88,10 @@ export function align(
   ];
 }
 
-function temporalType(
-  value: SqlType,
-): value is 'date' | 'timestamp' | 'timestamptz' {
-  return (
-    value === 'date' || value === 'timestamp' || value === 'timestamptz'
-  );
-}
-
-function scaledIntervalType(type: SqlIntervalType): SqlIntervalType {
+function scaledIntervalType(type: SqlIntervalSqlType): SqlIntervalSqlType {
+  if (type === 'calendar_interval') {
+    return type;
+  }
   return calendarInterval(type)
     ? 'interval year to month'
     : 'interval day to second';
@@ -99,10 +102,13 @@ function intervalResult(
   left: SqlType,
   right: SqlType,
 ): SqlType | undefined {
-  const leftInterval = isIntervalType(left);
-  const rightInterval = isIntervalType(right);
+  const leftInterval = isIntervalSqlType(left);
+  const rightInterval = isIntervalSqlType(right);
   const additive = op === '+' || op === '-';
   if (additive && leftInterval && rightInterval) {
+    if (left === 'calendar_interval' || right === 'calendar_interval') {
+      return 'calendar_interval';
+    }
     return mergeTypes(left, right);
   }
   if (leftInterval && additive && right === 'unknown') {
@@ -127,61 +133,14 @@ function intervalResult(
   }
 }
 
-function dateOffset(
-  op: Arithmetic,
-  left: SqlType,
-  right: SqlType,
-): boolean {
-  const integral = (type: SqlType) =>
-    type === 'integer' || type === 'bigint' || type === 'unknown';
-  if (left === 'date' && integral(right)) {
-    return op === '+' || op === '-';
-  }
-  return right === 'date' && integral(left) && op === '+';
-}
-
-function temporalResult(
-  op: Arithmetic,
-  left: SqlType,
-  right: SqlType,
-): SqlType | undefined {
-  const leftTime = temporalType(left);
-  const rightTime = temporalType(right);
-  const additive = op === '+' || op === '-';
-  if (leftTime && additive && isIntervalType(right)) {
-    const dateWithTime =
-      left === 'date' &&
-      right !== 'interval day' &&
-      !calendarInterval(right);
-    return dateWithTime ? 'timestamp' : left;
-  }
-  if (isIntervalType(left) && rightTime && op === '+') {
-    return temporalResult(op, right, left);
-  }
-  if (leftTime && rightTime && op === '-') {
-    if (left === 'date' && right === 'date') {
-      return 'interval day';
-    }
-    if (left === right || left === 'date' || right === 'date') {
-      return 'interval day to second';
-    }
-  }
-  if (dateOffset(op, left, right)) {
-    return 'date';
-  }
-  if (leftTime && right === 'unknown' && additive) {
-    return left;
-  }
-}
-
 export function arithmeticType(
   op: Arithmetic,
   left: SqlType,
   right: SqlType,
 ): SqlType {
   if (
-    !isIntervalType(left) &&
-    !isIntervalType(right) &&
+    !isIntervalSqlType(left) &&
+    !isIntervalSqlType(right) &&
     !temporalType(left) &&
     !temporalType(right)
   ) {
@@ -268,6 +227,23 @@ function shiftTime(
   subtract: boolean,
   type: SqlType,
 ): SqlDate | SqlTimestamp {
+  if (isCalendarInterval(by)) {
+    const direction = subtract ? -1n : 1n;
+    let result = instant(value);
+    if (by.months) {
+      result = shiftMonths(result, direction * by.months);
+    }
+    result += direction * (
+      by.days * nanosPerDay + by.microseconds * nanosecondsPerMicrosecond
+    );
+    if (type === 'date') {
+      return date(Number(signedInteger(
+        floorDivideBigInt(result, nanosPerDay), signed32Bits,
+      )));
+    }
+    signedInteger(result / nanosecondsPerMicrosecond, signed64Bits);
+    return timestamp(result, type === 'timestamptz');
+  }
   const step = subtract ? -by.value : by.value;
   if (isDate(value) && by.type === 'interval day') {
     return date(
@@ -290,6 +266,11 @@ function shiftTime(
   return timestamp(result, type === 'timestamptz');
 }
 
+function floorDivideBigInt(value: bigint, divisor: bigint): bigint {
+  const quotient = value / divisor;
+  return value % divisor < 0n ? quotient - 1n : quotient;
+}
+
 function temporalArithmetic(
   op: Arithmetic,
   left: Exclude<SqlValue, null>,
@@ -297,7 +278,17 @@ function temporalArithmetic(
 ): SqlValue {
   const type = arithmeticType(op, valueType(left), valueType(right));
   if (isInterval(left) && isInterval(right)) {
-    const target = intervalResultType(type);
+    if (isCalendarInterval(left) || isCalendarInterval(right)) {
+      const leftParts = intervalParts(left);
+      const rightParts = intervalParts(right);
+      const sign = op === '+' ? 1n : -1n;
+      return makeCalendarInterval(
+        leftParts.months + sign * rightParts.months,
+        leftParts.days + sign * rightParts.days,
+        leftParts.microseconds + sign * rightParts.microseconds,
+      );
+    }
+    const target = standardIntervalResultType(type);
     const leftIntervalValue = convertInterval(left, target).value;
     const rightIntervalValue = convertInterval(right, target).value;
     return interval(
@@ -314,7 +305,7 @@ function temporalArithmetic(
     if (isDate(right) || isTimestamp(right)) {
       return interval(
         (instant(left) - instant(right)) / nanosecondsPerMicrosecond,
-        intervalResultType(type),
+        standardIntervalResultType(type),
       );
     }
     if (isDate(left)) {
@@ -345,9 +336,15 @@ function temporalArithmetic(
     }
   }
   const leftInterval = isInterval(left);
-  const value = leftInterval ? left : right;
-  if (!isInterval(value)) {
-    throw invalidArgument(`Cannot apply ${op} to temporal values`);
+  const value = (leftInterval ? left : right) as SqlInterval;
+  if (isCalendarInterval(value)) {
+    const factor = asDecimal(leftInterval ? right : left);
+    const unit = power10(factor.scale);
+    return makeCalendarInterval(
+      scaleIntervalComponent(value.months, factor, unit, op),
+      scaleIntervalComponent(value.days, factor, unit, op),
+      scaleIntervalComponent(value.microseconds, factor, unit, op),
+    );
   }
   const factor = asDecimal(leftInterval ? right : left);
   const unit = power10(factor.scale);
@@ -355,17 +352,30 @@ function temporalArithmetic(
     op === '/'
       ? roundedQuotient(value.value * unit, factor.coefficient)
       : roundedQuotient(value.value * factor.coefficient, unit);
-  return interval(total, intervalResultType(type));
+  return interval(total, standardIntervalResultType(type));
 }
 
-function intervalResultType(type: SqlType): SqlIntervalType {
-  if (!isIntervalType(type)) {
-    throw new SqlError(
-      'INTERNAL_ERROR',
-      `Expected an interval result, received ${type}`,
-    );
-  }
-  return type;
+function intervalResultType(type: SqlType): SqlIntervalSqlType {
+  return type as SqlIntervalSqlType;
+}
+
+function standardIntervalResultType(type: SqlType): SqlIntervalType {
+  return intervalResultType(type) as SqlIntervalType;
+}
+
+function intervalParts(value: SqlInterval) {
+  return toCalendarInterval(value);
+}
+
+function scaleIntervalComponent(
+  value: bigint,
+  factor: Decimal,
+  unit: bigint,
+  op: Arithmetic,
+): bigint {
+  return op === '/'
+    ? roundedQuotient(value * unit, factor.coefficient)
+    : roundedQuotient(value * factor.coefficient, unit);
 }
 
 function temporalValue(value: SqlValue): boolean {
@@ -392,7 +402,7 @@ export function arithmetic(
     return null;
   }
   if (
-    (type === 'unknown' || temporalType(type) || isIntervalType(type)) &&
+    (type === 'unknown' || temporalType(type) || isIntervalSqlType(type)) &&
     (temporalValue(left) || temporalValue(right))
   ) {
     return temporalArithmetic(op, left, right);

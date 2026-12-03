@@ -2,6 +2,7 @@ import { columnAccess } from '../../expression/expression.ts';
 import type { PreparedSelect } from './select-planner.ts';
 import type { SqlRow } from '../../values/values.ts';
 import { aggregateName } from '../aggregate/aggregate-functions.ts';
+import { requireValue } from '../../shared/require-value.ts';
 
 export function puffinDistinctAggregateRow(
   selection: PreparedSelect,
@@ -20,11 +21,12 @@ export function puffinDistinctAggregateRow(
     return;
   }
   for (const call of calls) {
-    const argument = call.args[0];
+    const argument = requireValue(
+      call.args[0], 'Missing approximate distinct argument',
+    );
     if (
       aggregateName(call.function.name) !== 'approx_count_distinct' ||
       call.filter ||
-      !argument ||
       argument.type !== 'ref'
     ) {
       return;

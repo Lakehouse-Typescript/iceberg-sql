@@ -71,6 +71,7 @@ interface FactorizedResult {
 function factorizedPlan(plan: JoinExecutionPlan): boolean {
   return Boolean(
     plan.keys.length &&
+      !plan.leftKeyExpressions &&
       !plan.named &&
       !plan.predicates.length &&
       !plan.preserveLeft &&

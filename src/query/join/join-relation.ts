@@ -1,10 +1,12 @@
 import type { Expr, Join, JoinType } from '../../parser/ast.ts';
 import {
+  compileExpression,
   compilePredicate,
   expressionChildren,
+  expressionType,
   findColumnIndex,
 } from '../../expression/expression.ts';
-import type { ScopeColumn } from '../../expression/expression.ts';
+import type { Evaluate, ScopeColumn } from '../../expression/expression.ts';
 import { comparisonCoercion } from '../../values/values.ts';
 import type { SqlRow } from '../../values/values.ts';
 import type { Relation } from '../../query-plan/plan.ts';
@@ -14,6 +16,7 @@ import {
   estimateJoin,
   joinColumn,
   joinValue,
+  keyExpressionsFor,
   keysFor,
   rowsFor,
 } from './join-keys.ts';
@@ -64,12 +67,40 @@ function joinConditions(
           joinColumn(right.columns, b).type !== 'unknown',
       )
     : keysFor(left, right, conditions);
+  const leftContext = {
+    columns: left.columns, parameters, maxStringLength,
+  };
+  const rightContext = {
+    columns: right.columns, parameters, maxStringLength,
+  };
+  const keyExpressions = named
+    ? []
+    : keyExpressionsFor(left, right, conditions).flatMap((key) => {
+        const leftType = expressionType(key.left, leftContext);
+        const rightType = expressionType(key.right, rightContext);
+        return leftType === 'unknown' || rightType === 'unknown'
+          ? []
+          : [{
+              ...key,
+              coercion: comparisonCoercion([leftType, rightType]),
+            }];
+      });
+  const hasExpressionKey = keyExpressions.some(
+    ({ left, right }) => left.type !== 'ref' || right.type !== 'ref',
+  );
+  const leftKeyExpressions = hasExpressionKey
+    ? keyExpressions.map(({ left }) => compileExpression(left, leftContext))
+    : undefined;
+  const rightKeyExpressions = hasExpressionKey
+    ? keyExpressions.map(({ right }) => compileExpression(right, rightContext))
+    : undefined;
+  const expressionCoercions = hasExpressionKey
+    ? keyExpressions.map(({ coercion }) => coercion)
+    : undefined;
   const residual: Expr[] = [];
   const predicates = conditions.flatMap((condition) => {
     const evaluate = compilePredicate(condition, {
-      columns: input,
-      parameters,
-      maxStringLength,
+      columns: input, parameters, maxStringLength,
     });
     const [pair] = named ? [] : keysFor(left, right, [condition]);
     if (pair) {
@@ -96,6 +127,9 @@ function joinConditions(
     keys,
     residual,
     predicates,
+    leftKeyExpressions,
+    rightKeyExpressions,
+    expressionCoercions,
     coercions: types.some(Boolean) ? types : undefined,
   };
 }
@@ -187,6 +221,47 @@ function preferRightBuild(
   return right <= left;
 }
 
+function supportsRuntimeJoinFilters(
+  type: JoinType,
+  named: NamedJoinColumns | undefined,
+  expressionKeys: readonly Evaluate[] | undefined,
+  left: Relation,
+  right: Relation,
+): boolean {
+  return (
+    (type === 'INNER JOIN' || type === 'CROSS JOIN') &&
+    !named &&
+    !expressionKeys &&
+    Boolean(left.supportsRuntimeFilter || right.supportsRuntimeFilter)
+  );
+}
+
+function leftJoinCount(
+  type: JoinType,
+  named: NamedJoinColumns | undefined,
+  expressionKeys: readonly Evaluate[] | undefined,
+  key: readonly [number, number] | undefined,
+  keys: readonly [number, number][],
+  left: Relation,
+  right: Relation,
+  residual: readonly Expr[],
+  parameters: SqlRow,
+  maxStringLength?: number,
+) {
+  if (type !== 'LEFT JOIN' || named || expressionKeys || !key ||
+    keys.length !== 1) {
+    return;
+  }
+  return countLeftJoin(
+    left,
+    right,
+    [key[0], key[1]],
+    residual,
+    parameters,
+    maxStringLength,
+  );
+}
+
 export function joinRelations(
   left: Relation,
   right: Relation,
@@ -198,7 +273,15 @@ export function joinRelations(
   maxStringLength?: number,
 ): Relation {
   const input = [...left.columns, ...right.columns];
-  const { keys, residual, predicates, coercions } = joinConditions(
+  const {
+    keys,
+    residual,
+    predicates,
+    coercions,
+    leftKeyExpressions,
+    rightKeyExpressions,
+    expressionCoercions,
+  } = joinConditions(
     left,
     right,
     named,
@@ -231,17 +314,22 @@ export function joinRelations(
     (kept.some((slot) => slot < left.columns.length) &&
       kept.some((slot) => slot >= left.columns.length))
   );
-  const canPropagate =
-    (type === 'INNER JOIN' || type === 'CROSS JOIN') &&
-    !named &&
-    (left.supportsRuntimeFilter || right.supportsRuntimeFilter);
+  const canPropagate = supportsRuntimeJoinFilters(
+    type, named, leftKeyExpressions, left, right,
+  );
   const [key] = keys;
-  const leftJoinCounts =
-    type === 'LEFT JOIN' && !named && key && keys.length === 1
-      ? countLeftJoin(
-          left, right, key, residual, parameters, maxStringLength,
-        )
-      : undefined;
+  const leftJoinCounts = leftJoinCount(
+    type,
+    named,
+    leftKeyExpressions,
+    key,
+    keys,
+    left,
+    right,
+    residual,
+    parameters,
+    maxStringLength,
+  );
   const execution = executeJoin({
     left,
     right,
@@ -250,6 +338,9 @@ export function joinRelations(
     leftKeys: keys.map(([index]) => index),
     rightKeys: keys.map(([, index]) => index),
     coercions,
+    leftKeyExpressions,
+    rightKeyExpressions,
+    expressionCoercions,
     predicates,
     predicateSlots: predicateInputSlots(residual, input),
     named,
@@ -275,7 +366,9 @@ export function joinRelations(
     supportsRuntimeFilter: canPropagate,
     ...(leftJoinCounts && { leftJoinCounts }),
     plan: {
-      operator: keys.length ? 'HashJoin' : 'NestedLoopJoin',
+      operator: keys.length || leftKeyExpressions?.length
+        ? 'HashJoin'
+        : 'NestedLoopJoin',
       detail: named ? `${type} USING (${named.names.join(', ')})` : type,
       inputs: [left.plan, right.plan],
     },

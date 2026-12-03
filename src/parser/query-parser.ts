@@ -9,6 +9,7 @@ import type {
   SnapshotClause,
   WithStatement,
   QueryTail,
+  SelectedColumn,
   SetStatement,
   ValuesStatement,
   SnapshotRangeClause,
@@ -18,6 +19,7 @@ import type {
 } from './ast.ts';
 import { groupingExpressions, isGroupingClause } from './ast.ts';
 import { LiteralParser } from './literal-parser.ts';
+import { writeTarget } from './statement-write-target.ts';
 
 export abstract class QueryParser extends LiteralParser {
   protected startsQuery(): boolean {
@@ -165,10 +167,7 @@ export abstract class QueryParser extends LiteralParser {
     if (!distinct) {
       this.take('all');
     }
-    const columns = this.list(() => ({
-      expr: this.expression(),
-      alias: this.alias(),
-    }));
+    const columns = this.list(() => this.#selectedColumn());
     const from = this.take('from') ? this.#from() : undefined;
     const where = this.take('where') ? this.expression() : undefined;
     let groupBy: GroupBy | undefined;
@@ -194,6 +193,17 @@ export abstract class QueryParser extends LiteralParser {
       windows,
       distinct,
     };
+  }
+
+  #selectedColumn(): SelectedColumn {
+    const expr = this.expression();
+    if (this.take('as')) {
+      const aliases = this.columnNames();
+      return aliases
+        ? { expr, aliases }
+        : { expr, alias: this.name() };
+    }
+    return { expr, alias: this.canName() ? this.name() : undefined };
   }
 
   #groupBy(): GroupBy {
@@ -377,65 +387,92 @@ export abstract class QueryParser extends LiteralParser {
       return this.#derivedSource(statement);
     }
     const lateral = this.take('lateral');
-    if (this.has('unnest') && this.has('(', 1)) {
-      this.position += 2;
-      const value = this.expression();
-      this.expect(')');
-      const ordinality = this.take('with');
-      if (ordinality) {
-        this.expect('ordinality');
-      }
-      const alias = this.sourceAlias()?.name;
-      return {
-        type: 'unnest',
-        value,
-        alias: alias ?? 'unnest',
-        columnNames: alias ? this.columnNames() : undefined,
-        ordinality,
-      };
+    if (this.#startsUnnest()) {
+      return this.#unnestSource();
     }
     if (lateral) {
       this.error('Expected UNNEST after LATERAL');
     }
+    return this.#tableSource();
+  }
+
+  #startsUnnest(): boolean {
+    return (this.has('unnest') || this.has('explode')) && this.has('(', 1);
+  }
+
+  #unnestSource(): From {
+    const explode = this.has('explode');
+    this.position += 2;
+    const value = this.expression();
+    this.expect(')');
+    const ordinality = this.take('with');
+    if (ordinality) {
+      this.expect('ordinality');
+    }
+    const alias = this.sourceAlias()?.name;
+    return {
+      type: 'unnest',
+      value,
+      alias: alias ?? (explode ? 'explode' : 'unnest'),
+      columnNames: alias ? this.columnNames() : undefined,
+      ordinality,
+    };
+  }
+
+  #tableSource(): From {
     const wrapped = this.has('table') && this.has('(', 1);
     if (wrapped) {
       this.position += 2;
     }
-    let range: SnapshotRangeClause | undefined;
-    let name: QName;
+    const source = this.#tableRange(wrapped);
+    if (wrapped) {
+      this.expect(')');
+    }
+    const explicitSnapshot = source.range ? undefined : this.#snapshot();
+    const { target, branch } = source.range
+      ? { target: source.name, branch: undefined }
+      : writeTarget(source.name);
+    if (branch && explicitSnapshot) {
+      this.error('Use either a branch suffix or an explicit snapshot clause');
+    }
+    const alias = this.sourceAlias()?.name;
+    const columnNames = alias === undefined ? undefined : this.columnNames();
+    return {
+      type: 'table',
+      name: { ...target, alias, columnNames },
+      snapshot: explicitSnapshot ?? (branch
+        ? { kind: 'version', value: { type: 'string', value: branch } }
+        : undefined),
+      range: source.range,
+    };
+  }
+
+  #tableRange(wrapped: boolean): {
+    name: QName;
+    range?: SnapshotRangeClause;
+  } {
     if (
       (this.has('table_changes') || this.has('table_appends')) &&
       this.has('(', 1)
     ) {
-      const kind = this.has('table_changes') ? 'changes' : 'appends';
+      const kind: SnapshotRangeClause['kind'] =
+        this.has('table_changes') ? 'changes' : 'appends';
       this.position += 2;
-      name = this.qname();
+      const name = this.qname();
       this.expect(',');
       const start = this.expression();
       this.expect(',');
       const end = this.expression();
       const computeUpdates =
         kind === 'changes' && this.take(',') ? this.expression() : undefined;
-      range = { kind, start, end, computeUpdates };
+      const range = { kind, start, end, computeUpdates };
       this.expect(')');
-    } else {
-      if (wrapped) {
-        this.error('Expected TABLE_CHANGES or TABLE_APPENDS');
-      }
-      name = this.qname();
+      return { name, range };
     }
     if (wrapped) {
-      this.expect(')');
+      this.error('Expected TABLE_CHANGES or TABLE_APPENDS');
     }
-    const snapshot = range ? undefined : this.#snapshot();
-    const alias = this.sourceAlias()?.name;
-    const columnNames = alias === undefined ? undefined : this.columnNames();
-    return {
-      type: 'table',
-      name: { ...name, alias, columnNames },
-      snapshot,
-      range,
-    };
+    return { name: this.qname() };
   }
 
   #derivedSource(statement: SelectStatement, width?: number): From {

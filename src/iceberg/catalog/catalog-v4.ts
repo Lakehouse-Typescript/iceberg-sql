@@ -1,7 +1,10 @@
 import { invalidArgument, SqlError } from '../../shared/errors.ts';
-import { icebergColumn, icebergNestedType } from '../scan/read-values.ts';
+import { icebergColumn } from '../scan/read-values.ts';
 import { translatePredicate } from '../../table-source/scan-predicate.ts';
-import type { ScanPredicate } from '../../table-source/scan-predicate.ts';
+import type {
+  TranslatedPredicate,
+} from '../../table-source/scan-predicate.ts';
+import type { Comparison } from '../../table-source/scan-literal.ts';
 import type { Expr, TableConstraintDefinition } from '../../parser/ast.ts';
 import { sameIdentifier } from '../../parser/identifiers.ts';
 import type {
@@ -62,41 +65,23 @@ function constraintField(
   return field;
 }
 
-function constraintPath(
-  fields: readonly ConstraintField[],
-  path: readonly string[],
-): ConstraintField {
-  let field = constraintField(fields, path[0] ?? '');
-  for (const name of path.slice(1)) {
-    const type = field.type;
-    const nested = icebergNestedType(type);
-    const children = nested?.type === 'struct'
-      ? nested.fields
-      : [];
-    field = constraintField(children, name);
-  }
-  return field;
-}
-
 function storedPredicate(
-  predicate: ScanPredicate,
+  predicate: TranslatedPredicate,
   fields: readonly ConstraintField[],
 ): Record<string, unknown> {
-  if (predicate.op === 'runtime') {
-    throw invalidArgument('Runtime predicates cannot define CHECK constraints');
-  }
   if ('predicates' in predicate) {
-    const [first, ...rest] = predicate.predicates;
-    if (!first) {
-      throw invalidArgument('Empty CHECK expression');
-    }
-    return rest.reduce<Record<string, unknown>>((left, item) => ({
-      type: predicate.op,
-      left,
-      right: storedPredicate(item, fields),
-    }), storedPredicate(first, fields));
+    return predicate.predicates
+      .map((item) => storedPredicate(item, fields))
+      .reduce((left, right) => ({
+        type: predicate.op,
+        left,
+        right,
+      }));
   }
-  const field = constraintPath(fields, predicate.column);
+  const field = constraintField(
+    fields,
+    predicate.column[0],
+  );
   if (!field.id) {
     throw invalidArgument(
       `Constraint column has no Iceberg field ID: ${field.name}`,
@@ -115,13 +100,10 @@ function storedPredicate(
       })),
     };
   }
-  const operations: Record<string, string> = {
+  const operations: Record<Comparison, string> = {
     eq: 'eq', neq: 'not-eq', lt: 'lt', lte: 'lt-eq', gt: 'gt', gte: 'gt-eq',
   };
   const operation = operations[predicate.op];
-  if (!operation || !('value' in predicate)) {
-    throw invalidArgument(`Unsupported CHECK predicate: ${predicate.op}`);
-  }
   return {
     type: operation,
     left: reference,

@@ -26,9 +26,6 @@ function quotedSegment(
   cursor: PathCursor,
 ): string {
   const quote = path[cursor.index++];
-  if (quote !== '"' && quote !== "'") {
-    throw invalidArgument('Invalid JSON path');
-  }
   let name = '';
   while (cursor.index < path.length && path[cursor.index] !== quote) {
     if (path[cursor.index] === '\\') {
@@ -49,7 +46,7 @@ function arraySegment(
   cursor: PathCursor,
 ): number {
   const start = cursor.index;
-  while (cursor.index < path.length && /\d/.test(path[cursor.index] ?? '')) {
+  while (cursor.index < path.length && /\d/.test(path[cursor.index]!)) {
     cursor.index++;
   }
   if (start === cursor.index || path[cursor.index++] !== ']') {

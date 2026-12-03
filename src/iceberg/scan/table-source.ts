@@ -8,7 +8,6 @@ import {
 import {
   requireIcebergPredicate,
 } from '../../table-source/scan-predicate.ts';
-import type { ScanPredicate } from '../../table-source/scan-predicate.ts';
 import {
   convertIcebergField,
   convertIcebergValue,
@@ -84,7 +83,7 @@ export function icebergSourceOptions(
 
 function collectorProgram(): URL | undefined {
   const url = import.meta.url;
-  if (!url?.startsWith('file:')) {
+  if (!url.startsWith('file:')) {
     return;
   }
   const name = url.endsWith('.ts')
@@ -96,12 +95,9 @@ function collectorProgram(): URL | undefined {
 const partitionCollector = collectorProgram();
 
 function estimatedFraction(
-  predicate: ScanPredicate,
+  predicate: ReturnType<typeof requireIcebergPredicate>,
   distinct: ReadonlyMap<string, number>,
 ): number {
-  if (predicate.op === 'runtime') {
-    return scanEstimate.maxSelectivity;
-  }
   if ('predicates' in predicate) {
     const estimates = predicate.predicates.map((child) =>
       estimatedFraction(child, distinct),
@@ -169,7 +165,9 @@ interface IcebergProjection {
 function scanOptions(
   { columns: requested, where, signal }: ScanRequest,
   { snapshot, decimalScales }: IcebergProjection,
-): IcebergScanOptions {
+): Omit<IcebergScanOptions, 'where'> & {
+  readonly where?: ReturnType<typeof requireIcebergPredicate>;
+} {
   const columns = requested.map(({ name }) => name);
   const decimalRepresentation = columns.some((name) =>
     decimalScales.has(name),
@@ -238,10 +236,11 @@ function countReader(
 function collectBatches(
   table: IcebergScanTable,
   request: ScanRequest,
-  options: IcebergScanOptions,
+  options: ReturnType<typeof scanOptions>,
   { estimatedRows, distinct }: IcebergProjection,
 ): Promise<readonly IcebergColumnBatch[] | undefined> | undefined {
-  const { columns, where, collectPartitions, telemetry } = request;
+  const { columns, collectPartitions, telemetry } = request;
+  const { where } = options;
   if (
     !collectPartitions ||
     !partitionCollector ||
@@ -452,7 +451,7 @@ export function icebergSource(
         };
       },
     }),
-    ...(table.scanMetadata && {
+    ...((table.scanMetadata || table.metadata) && {
       metadataTable: (name: IcebergMetadataTable) =>
         metadataSource(table, name),
     }),

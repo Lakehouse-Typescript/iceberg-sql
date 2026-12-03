@@ -46,7 +46,7 @@ import {
 } from './subquery-correlated-groups.ts';
 import {
   queryBound,
-  resolveAliasReferences,
+  resolveHavingAliasReferences,
 } from '../select/select-shaping.ts';
 
 function normalizeMatches(
@@ -214,7 +214,12 @@ function checkClauses(
     );
   }
   if (subquery.kind !== 'exists' && statement.columns.length !== 1) {
-    const name = subquery.kind === 'scalar' ? 'Scalar' : 'IN';
+    let name = 'IN';
+    if (subquery.kind === 'scalar') {
+      name = 'Scalar';
+    } else if (subquery.kind === 'ALL' || subquery.kind === 'ANY') {
+      name = 'Quantified';
+    }
     throw invalidArgument(`${name} subquery must return exactly one column`);
   }
 }
@@ -375,7 +380,7 @@ function planCorrelated(
     ? []
     : statement.columns;
   const havingExpression = statement.having
-    ? resolveAliasReferences(statement.having, statement.columns)
+    ? resolveHavingAliasReferences(statement.having, statement.columns)
     : undefined;
   const { columns, havingSlot } = projectedColumns(
     keys, actual, projectedRefs, havingExpression,
@@ -430,6 +435,7 @@ function planCorrelated(
     predicate,
     project,
     comparison: membershipCoercion(operandType, type),
+    comparisonOperator: subquery.comparison,
     differing,
     hasAggregate,
     grouped,

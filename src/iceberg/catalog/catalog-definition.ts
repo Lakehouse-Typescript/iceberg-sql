@@ -1,7 +1,6 @@
 import { invalidArgument, SqlError } from '../../shared/errors.ts';
 import { maximumTimestampPrecision } from '../../values/constants.ts';
 import {
-  columnDefaultsFormatVersion,
   defaultIcebergFormatVersion,
   fileAndConstraintsFormatVersion,
   isSupportedIcebergFormatVersion,
@@ -303,17 +302,6 @@ function containsFile(type: IcebergSqlColumnType): boolean {
   return containsFile(type.key) || containsFile(type.value);
 }
 
-function typeHasDefault(type: DataType): boolean {
-  return type.fields?.some(columnHasDefault) === true ||
-    (type.element !== undefined && typeHasDefault(type.element)) ||
-    type.entries?.some(typeHasDefault) === true;
-}
-
-function columnHasDefault(column: ColumnDefinition): boolean {
-  return column.defaultExpression !== undefined ||
-    typeHasDefault(column.dataType);
-}
-
 export function tableDefinition(
   statement: CreateTableStatement,
   source?: readonly Column[],
@@ -325,7 +313,7 @@ export function tableDefinition(
   if (!isSupportedIcebergFormatVersion(formatVersion)) {
     throw invalidArgument(
       `Invalid Iceberg format version: ` +
-        `${statement.properties?.['format-version'] ?? formatVersion}`,
+        `${statement.properties?.['format-version']}`,
     );
   }
   const fields = statement.columns.map((field) =>
@@ -348,7 +336,6 @@ export function tableDefinition(
   }
   validateFieldNames(fields);
   const hasFile = fields.some(({ type }) => containsFile(type));
-  const hasDefault = statement.columns.some(columnHasDefault);
   if (formatVersion < fileAndConstraintsFormatVersion && hasFile) {
     throw invalidArgument('FILE columns require Iceberg format version 4');
   }
@@ -357,11 +344,6 @@ export function tableDefinition(
     statement.constraints?.length
   ) {
     throw invalidArgument('Table constraints require Iceberg format version 4');
-  }
-  if (formatVersion < columnDefaultsFormatVersion && hasDefault) {
-    throw invalidArgument(
-      'Column defaults require Iceberg format version 3 or later',
-    );
   }
   const primaryKeyColumns = new Set<string>();
   for (const constraint of statement.constraints ?? []) {

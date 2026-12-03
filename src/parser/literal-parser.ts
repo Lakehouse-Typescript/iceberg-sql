@@ -18,7 +18,7 @@ import {
 } from '../values/interval.ts';
 import type {
   IntervalPart,
-  SqlInterval,
+  SqlStandardInterval,
   SqlIntervalType,
 } from '../values/interval.ts';
 import { ExpressionParser } from './expression-parser.ts';
@@ -60,7 +60,7 @@ export abstract class LiteralParser extends ExpressionParser {
   protected interval(): Expr {
     const offset = this.peek().offset;
     const parts: IntervalPart[] = [];
-    let value: SqlInterval | undefined;
+    let value: SqlStandardInterval | undefined;
     try {
       for (;;) {
         const negative = this.take('-');
@@ -74,11 +74,7 @@ export abstract class LiteralParser extends ExpressionParser {
         const unit =
           unitToken.kind === 'word' ? intervalUnit(unitToken.text) : undefined;
         if (!unit) {
-          if (!parts.length && token.kind === 'string') {
-            value = intervalText(token.text, sign);
-          } else {
-            throw invalidArgument('Expected an interval unit');
-          }
+          value = intervalText(token.text, sign);
           break;
         }
         this.position++;
@@ -181,24 +177,28 @@ export abstract class LiteralParser extends ExpressionParser {
   }
 
   protected referenceOrCall(): Expr {
-    const parts = [this.name().name];
+    let name = this.name().name;
+    const parts = [name];
     while (this.take('.')) {
       if (this.take('*')) {
         return { type: 'ref', table: qualified(parts), name: '*' };
       }
-      parts.push(this.name().name);
+      name = this.name().name;
+      parts.push(name);
+    }
+    const functionName = qualified(parts.map((part) => part.toLowerCase()));
+    if (name.toLowerCase() === 'array' && this.take('[')) {
+      const args = this.has(']') ? [] : this.list(() => this.expression());
+      this.expect(']');
+      return { type: 'call', function: functionName, args };
     }
     if (this.take('(')) {
-      return this.#call(qualified(parts.map((part) => part.toLowerCase())));
-    }
-    const name = parts.pop();
-    if (name === undefined) {
-      this.error('Expected an identifier');
+      return this.#call(functionName);
     }
     return {
       type: 'ref',
       name,
-      ...(parts.length && { table: qualified(parts) }),
+      ...(parts.length > 1 && { table: qualified(parts.slice(0, -1)) }),
     };
   }
 
@@ -207,7 +207,23 @@ export abstract class LiteralParser extends ExpressionParser {
     if (!distinct) {
       this.take('all');
     }
-    const args = this.has(')') ? [] : this.list(() => this.expression());
+    let args: Expr[];
+    if (name.name === 'position' && !this.has(')')) {
+      const first = this.expression(expressionPrecedence.predicate + 1);
+      if (this.take('in')) {
+        args = [first, this.expression()];
+      } else {
+        args = [first];
+        if (this.take(',')) {
+          args.push(this.expression());
+          while (this.take(',')) {
+            args.push(this.expression());
+          }
+        }
+      }
+    } else {
+      args = this.has(')') ? [] : this.list(() => this.expression());
+    }
     this.expect(')');
     let filter: Expr | undefined;
     if (this.take('filter')) {

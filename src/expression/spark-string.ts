@@ -78,7 +78,7 @@ function concatWithSeparator(
       const parts: string[] = [];
       let length = 0;
       for (const [index, item] of values.entries()) {
-        const type = inputs[index] ?? 'unknown';
+        const type = inputs[index]!;
         for (const value of isList(item) ? item.elements : [item]) {
           if (value !== null) {
             const part = text(
@@ -176,10 +176,6 @@ function pad(
   }
   const needed = target - sourceSize.count;
   const paddingSize = codePointSize(fill, needed);
-  if (!paddingSize.count) {
-    checkStringLength(input.length, maximum, operator);
-    return input;
-  }
   let padText: string;
   if (!paddingSize.exhausted || paddingSize.count === needed) {
     const paddingLength = prefixLength(fill, needed);
@@ -233,10 +229,32 @@ function translate(
   return output.join('');
 }
 
-export function stringCall(
+function locate(input: string, needle: string, start = 1): number {
+  if (start < 1) {
+    return 0;
+  }
+  const offset = input.indexOf(needle, start - 1);
+  if (offset < 0) {
+    return 0;
+  }
+  let position = 1;
+  for (const _ of input.slice(0, offset)) {
+    position++;
+  }
+  return position;
+}
+
+function takeSide(input: string, count: number, left: boolean): string {
+  if (count <= 0) {
+    return '';
+  }
+  const points = Array.from(input);
+  return left ? points.slice(0, count).join('') : points.slice(-count).join('');
+}
+
+function stringSearchCall(
   name: string,
   args: readonly SqlType[],
-  maximum = defaultMaxStringLength,
   floatArguments?: readonly boolean[],
 ): ScalarCall | undefined {
   switch (name) {
@@ -262,8 +280,94 @@ export function stringCall(
         ),
       );
     }
-    case 'concat_ws':
-      return concatWithSeparator(args, maximum, floatArguments);
+    case 'locate':
+    case 'position':
+      arity(name, args, 2, name === 'locate' ? 3 : 2);
+      requireType(name, args.slice(0, 2), textTypes, 'string');
+      requireType(name, args.slice(2), integerTypes, 'integer start position');
+      return strict('integer', ([needle, input, start = 1]) =>
+        locate(
+          text(input, args[1], floatArguments?.[1]),
+          text(needle, args[0], floatArguments?.[0]),
+          integer(start),
+        ),
+      );
+    default:
+      return undefined;
+  }
+}
+
+function stringCharacterCall(
+  name: string,
+  args: readonly SqlType[],
+  maximum: number,
+  floatArguments?: readonly boolean[],
+): ScalarCall | undefined {
+  switch (name) {
+    case 'left':
+    case 'right':
+      arity(name, args, 2);
+      requireType(name, args.slice(0, 1), textTypes, 'string');
+      requireType(name, args.slice(1), integerTypes, 'integer length');
+      return strict('string', ([input, count]) => {
+        const result = takeSide(
+          text(input, args[0], floatArguments?.[0]),
+          integer(count),
+          name === 'left',
+        );
+        checkStringLength(result.length, maximum, name);
+        return result;
+      });
+    case 'initcap':
+      arity(name, args, 1);
+      requireType(name, args, textTypes, 'string');
+      return strict('string', ([value]) => {
+        const input = text(value, args[0], floatArguments?.[0]).toLowerCase();
+        const result = input.replace(
+          /(^|\s)(\p{L})/gu,
+          (_match, space: string, letter: string) =>
+            space + letter.toUpperCase(),
+        );
+        checkStringLength(result.length, maximum, name);
+        return result;
+      });
+    case 'ascii':
+      arity(name, args, 1);
+      requireType(name, args, textTypes, 'string');
+      return strict('integer', ([value]) => {
+        const input = text(value, args[0], floatArguments?.[0]);
+        return new TextEncoder().encode(input)[0] ?? 0;
+      });
+    case 'chr':
+      arity(name, args, 1);
+      requireType(name, args, integerTypes, 'integer');
+      return strict('string', ([value]) => {
+        const point = integer(value);
+        if (point < 0 || point > 0x10ffff) {
+          return '';
+        }
+        return String.fromCodePoint(point);
+      });
+    case 'octet_length':
+      arity(name, args, 1);
+      requireType(name, args, textTypes, 'string');
+      return strict('integer', ([value]) =>
+        new TextEncoder().encode(
+          text(value, args[0], floatArguments?.[0]),
+        ).length,
+      );
+    default:
+      return undefined;
+  }
+}
+
+function stringTransformCall(
+  name: string,
+  args: readonly SqlType[],
+  maximum: number,
+  floatArguments?: readonly boolean[],
+): ScalarCall | undefined {
+  switch (name) {
     case 'lpad':
     case 'rpad':
       arity(name, args, 2, 3);
@@ -312,7 +416,7 @@ export function stringCall(
         checkStringLength(value.length * repeat, maximum, name);
         return value.repeat(repeat);
       });
-    case 'substr': {
+    case 'substr':
       arity(name, args, 2, 3);
       requireType(name, args.slice(0, 1), textTypes, 'string');
       requireType(name, args.slice(1, 3), integerTypes, 'integer');
@@ -325,12 +429,36 @@ export function stringCall(
           ? characters.length + position
           : Math.max(0, position - 1);
         const first = Math.max(0, offset);
-        const end = count === undefined
-          ? undefined
+        const end = count === undefined ? undefined
           : Math.max(first, offset + integer(count));
         return characters.slice(first, end).join('');
       });
-    }
+    default:
+      return undefined;
+  }
+}
+
+export function stringCall(
+  name: string,
+  args: readonly SqlType[],
+  maximum = defaultMaxStringLength,
+  floatArguments?: readonly boolean[],
+): ScalarCall | undefined {
+  return stringSearchCall(name, args, floatArguments) ??
+    stringCharacterCall(name, args, maximum, floatArguments) ??
+    stringTransformCall(name, args, maximum, floatArguments) ??
+    finalStringCall(name, args, maximum, floatArguments);
+}
+
+function finalStringCall(
+  name: string,
+  args: readonly SqlType[],
+  maximum: number,
+  floatArguments?: readonly boolean[],
+): ScalarCall | undefined {
+  switch (name) {
+    case 'concat_ws':
+      return concatWithSeparator(args, maximum, floatArguments);
     case 'reverse':
       arity(name, args, 1);
       requireType(name, args, textOrList, 'string or list');
@@ -346,5 +474,7 @@ export function stringCall(
         Array.from(text(input, args[0], floatArguments?.[0]))
           .reverse().join(''),
       );
+    default:
+      return undefined;
   }
 }

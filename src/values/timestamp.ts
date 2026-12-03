@@ -4,6 +4,7 @@ import {
   maximumHourOfDay,
   maximumMinuteOrSecond,
   millisecondPrecision,
+  millisecondsPerDay,
   nanosecondsPerDay,
   nanosecondsPerMillisecond,
   nanosecondsPerSecond,
@@ -137,17 +138,11 @@ export function timestamp(
   if (!match) {
     throw invalidArgument(`Invalid timestamp: ${value}`);
   }
-  const year = match[1];
-  const month = match[2];
-  const day = match[3];
-  const hours = match[4];
-  const minutes = match[5];
-  if (
-    year === undefined || month === undefined || day === undefined ||
-    hours === undefined || minutes === undefined
-  ) {
-    throw invalidArgument(`Invalid timestamp: ${value}`);
-  }
+  const year = match[1]!;
+  const month = match[2]!;
+  const day = match[3]!;
+  const hours = match[4]!;
+  const minutes = match[5]!;
   const [
     , , , , , ,
     seconds = '00',
@@ -201,7 +196,7 @@ export function timestampText(
       throw invalidArgument(`Invalid timestamp: ${value}`);
     }
     try {
-      const zone = namedZone[1] ?? '';
+      const zone = namedZone[1]!;
       const offset = prefixedZoneOffset(zone) ?? zoneOffset(local, zone);
       input = withTimeZone ? local + offset : local;
     } catch {
@@ -219,10 +214,7 @@ export function timestampText(
     input += 'Z';
   }
   const zonedInput = explicitZone.test(input);
-  const parsed = timestamp(input, zonedInput);
-  return withTimeZone || !zonedInput
-    ? parsed
-    : timestamp(parsed.epochNanoseconds, false);
+  return timestamp(input, zonedInput);
 }
 
 function prefixedZoneOffset(zone: string): string | undefined {
@@ -276,24 +268,25 @@ function zoneOffset(localText: string, zone: string): string {
   const localMilliseconds = Number(
     floorDivide(local, nanosecondsPerSecond) * 1_000n,
   );
-  let candidate = localMilliseconds;
-  const visited = new Set<number>();
-  let offset = 0;
-  for (let attempt = 0; attempt < 4; attempt++) {
-    offset = zoneOffsetAt(candidate, zone);
-    const next = localMilliseconds - offset;
-    if (next === candidate) {
-      break;
-    }
-    if (visited.has(next)) {
-      candidate = Math.max(candidate, next);
-      offset = localMilliseconds - candidate;
-      break;
-    }
-    visited.add(candidate);
-    candidate = next;
-  }
-  offset = localMilliseconds - candidate;
+  const offsets = new Set(
+    [-2, -1, 0, 1, 2].map((days) =>
+      zoneOffsetAt(localMilliseconds + days * millisecondsPerDay, zone),
+    ),
+  );
+  const candidates = [...offsets].map((offset) => ({
+    offset,
+    instant: localMilliseconds - offset,
+    actualOffset: zoneOffsetAt(localMilliseconds - offset, zone),
+  }));
+  const valid = candidates.filter(({ offset, actualOffset }) =>
+    offset === actualOffset
+  );
+  // Ambiguous wall times use the earlier instant; gaps use the old offset.
+  const earlier = valid.length
+    ? Math.min(...valid.map(({ instant }) => instant))
+    : candidates.find(({ actualOffset, offset }) => actualOffset > offset)!
+        .instant;
+  const offset = localMilliseconds - earlier;
   const seconds = Math.trunc(offset / 1_000);
   const magnitude = Math.abs(seconds);
   const hours = Math.floor(magnitude / secondsPerHour);

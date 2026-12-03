@@ -13,13 +13,10 @@ import { estimatePageRows } from './select-shaping.ts';
 
 function projectedColumnBatches(
   source: Relation,
+  read: NonNullable<Relation['columnBatches']>,
   projections: PreparedSelect['projections'],
   projectStep: NonNullable<ReturnType<typeof selectStages>['projectStep']>,
 ) {
-  const read = source.columnBatches;
-  if (!read) {
-    return;
-  }
   const readBatches = read.bind(source);
   return (
     signal?: AbortSignal,
@@ -177,8 +174,9 @@ export function selectRelation(
     estimatedRows,
     includeEmptyAggregate,
   );
+  const readColumnBatches = source.columnBatches;
   if (
-    source.columnBatches &&
+    readColumnBatches &&
     !aggregation &&
     !windows &&
     !distinct &&
@@ -190,12 +188,11 @@ export function selectRelation(
   ) {
     const columnBatches = projectedColumnBatches(
       source,
+      readColumnBatches,
       projections,
       stages.projectStep,
     );
-    if (columnBatches) {
-      return { ...relation, columnBatches };
-    }
+    return { ...relation, columnBatches };
   }
   return relation;
 }
