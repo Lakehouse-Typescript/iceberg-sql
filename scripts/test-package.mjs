@@ -82,7 +82,7 @@ try {
 
   const options = { cwd: consumer, stdio: 'inherit' };
   const installArgs = [
-    npm, 'install', '--offline', '--ignore-scripts', '--engine-strict',
+    npm, 'install', '--prefer-offline', '--ignore-scripts', '--engine-strict',
     '--no-audit', '--no-fund', '--no-package-lock',
     candidate ? resolve(candidate) : join(consumer, archive.filename),
   ];
@@ -90,7 +90,7 @@ try {
   const modules = join(consumer, 'node_modules');
   const entries = await readdir(modules);
   const installed = entries.filter((name) => !name.startsWith('.'));
-  assert.deepEqual(installed, ['iceberg-sql']);
+  assert.deepEqual(installed.sort(), ['@noble', 'iceberg-sql']);
   const directory = join(modules, 'iceberg-sql');
   await checkDocumentation(directory, paths);
   assert.equal(
@@ -101,7 +101,9 @@ try {
   const manifestPath = join(directory, 'package.json');
   const metadata = await readFile(manifestPath, 'utf8');
   const manifest = JSON.parse(metadata);
-  assert.deepEqual(manifest.dependencies ?? {}, {});
+  assert.deepEqual(manifest.dependencies ?? {}, {
+    '@noble/hashes': '^2.4.0',
+  });
   assert.deepEqual(manifest.optionalDependencies ?? {}, {});
 
   const tsc = join(root, 'node_modules', 'typescript', 'bin', 'tsc');
@@ -112,7 +114,7 @@ try {
   execFileSync(process.execPath, typeArgs, options);
   execFileSync(process.execPath, ['query.mjs'], options);
   console.log(
-    `Verified ${archive.filename} and its guides with zero dependencies.`,
+    `Verified ${archive.filename} and its guides with declared dependencies.`,
   );
   execFileSync(process.execPath, [
     '--experimental-strip-types',

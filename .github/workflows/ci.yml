@@ -78,7 +78,9 @@ jobs:
           node-version: '24'
           cache: npm
       - run: npm ci --no-audit --no-fund --prefer-offline
-      - run: npx --no-install playwright-core install --with-deps --only-shell $BROWSER_INSTALLS
+      - run: >-
+          npx --no-install playwright-core install --with-deps --only-shell
+          $BROWSER_INSTALLS
         env:
           BROWSER_INSTALLS: >-
             ${{ (github.event_name == 'workflow_dispatch' ||

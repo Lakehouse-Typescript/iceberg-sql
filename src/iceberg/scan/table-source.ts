@@ -83,7 +83,7 @@ export function icebergSourceOptions(
 
 function collectorProgram(): URL | undefined {
   const url = import.meta.url;
-  if (!url.startsWith('file:')) {
+  if (typeof url !== 'string' || !url.startsWith('file:')) {
     return;
   }
   const name = url.endsWith('.ts')

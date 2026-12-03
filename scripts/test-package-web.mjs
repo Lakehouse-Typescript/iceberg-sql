@@ -39,7 +39,9 @@ async function buildConsumer(consumer, source = fixture, conditions = []) {
   assert.ok(inputs.includes('node_modules/iceberg-sql/dist/index.js'));
   if (source === fixture) {
     assert.ok(inputs.every((path) =>
-      path === 'query.mjs' || path.startsWith('node_modules/iceberg-sql/dist/')
+      path === 'query.mjs' ||
+      path.startsWith('node_modules/iceberg-sql/dist/') ||
+      path.startsWith('node_modules/@noble/hashes/')
     ));
   } else {
     assert.ok(
