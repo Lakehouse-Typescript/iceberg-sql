@@ -155,6 +155,19 @@ test('projects Iceberg partition metadata across specs and nested source IDs', (
     },
   ]);
   assert.deepEqual(partitionStructType(table), partition.type);
+  const formatThree = icebergScanMetadataFields({
+    ...table,
+    metadata: { ...table.metadata, 'format-version': 3 },
+  });
+  assert.deepEqual(formatThree.slice(3), [
+    { id: 2147483540, name: '_row_id', type: 'long', required: false },
+    {
+      id: 2147483539,
+      name: '_last_updated_sequence_number',
+      type: 'long',
+      required: false,
+    },
+  ]);
 
   const widened = icebergScanMetadataFields({
     schema: {
@@ -621,12 +634,14 @@ test('selects snapshot IDs, refs, dates, and timestamp values', () => {
     ),
     { snapshotId: 9223372036854775807n },
   );
+  // Quoted digits keep their text, so a tag named like a date can be read
+  // when no snapshot has that ID.
   assert.deepEqual(snapshotSelection({
     kind: 'version', value: expression("'+7'"),
-  }, parameters), { snapshotId: 7n });
+  }, parameters), { snapshotId: 7n, versionName: '+7' });
   assert.deepEqual(snapshotSelection({
     kind: 'version', value: expression("'-7'"),
-  }, parameters), { snapshotId: -7n });
+  }, parameters), { snapshotId: -7n, versionName: '-7' });
   assert.deepEqual(
     snapshotSelection(
       { kind: 'timestamp', value: expression("DATE '2024-02-03'") },

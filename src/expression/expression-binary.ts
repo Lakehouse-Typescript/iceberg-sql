@@ -1,6 +1,7 @@
 import {
   getSqlErrorCode, invalidArgument, SqlError,
 } from '../shared/errors.ts';
+import { requireValue } from '../shared/require-value.ts';
 import { signed64Bits } from '../values/constants.ts';
 import { calendarInterval, isCalendarInterval } from '../values/interval.ts';
 import { regexCall } from './spark-regex.ts';
@@ -459,6 +460,7 @@ function regexEvaluator<Input>(
     [typeOf(expression.left), typeOf(expression.right)],
     maxStringLength,
     [isFloat(expression.left), isFloat(expression.right)],
-  )!;
-  return (row) => call.evaluate([left(row), right(row)]);
+  );
+  const evaluator = requireValue(call, 'Missing RLIKE evaluator');
+  return (row) => evaluator.evaluate([left(row), right(row)]);
 }

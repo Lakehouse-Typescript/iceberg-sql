@@ -7,6 +7,7 @@ import {
   timestampParts,
   timestampText,
 } from '../values/timestamp.ts';
+import type { SqlTimestamp } from '../values/timestamp.ts';
 import { makeCalendarInterval } from '../values/interval.ts';
 import {
   maximumDecimalPrecision,
@@ -144,7 +145,7 @@ function dateFormatCall(args: readonly SqlType[]): ScalarCall {
     }
     const input = requireValue(value, 'Missing date_format value');
     const inputText = typeof input === 'string' ? input : undefined;
-    let timestampInput;
+    let timestampInput: SqlTimestamp | undefined;
     if (isTimestamp(input)) {
       timestampInput = input;
     } else if (inputText && /[T ]\d{1,2}:\d{1,2}/.test(inputText)) {
@@ -174,11 +175,7 @@ function toDateCall(args: readonly SqlType[]): ScalarCall {
     if (typeof pattern !== 'string') {
       throw invalidArgument('TO_DATE expects a string pattern');
     }
-    try {
-      return parseSparkDate(sqlString(input), pattern);
-    } catch {
-      return null;
-    }
+    return parseSparkDate(sqlString(input), pattern);
   });
 }
 
@@ -193,11 +190,13 @@ function lastDayCall(args: readonly SqlType[]): ScalarCall {
 function makeDateCall(args: readonly SqlType[]): ScalarCall {
   arity('make_date', args, 3);
   requireType('make_date', args, integer, 'integer date parts');
-  return strict('date', ([year, month, date]) => makeDate(
-    Number(castInteger(requireValue(year, 'Missing year'), signed32Bits)),
-    Number(castInteger(requireValue(month, 'Missing month'), signed32Bits)),
-    Number(castInteger(requireValue(date, 'Missing day'), signed32Bits)),
-  ));
+  return strict('date', ([year, month, date]) =>
+    makeDate(
+        Number(castInteger(requireValue(year, 'Missing year'), signed32Bits)),
+        Number(castInteger(requireValue(month, 'Missing month'), signed32Bits)),
+        Number(castInteger(requireValue(date, 'Missing day'), signed32Bits)),
+    ),
+  );
 }
 
 function makeIntervalCall(args: readonly SqlType[]): ScalarCall {
@@ -209,7 +208,9 @@ function makeIntervalCall(args: readonly SqlType[]): ScalarCall {
   return strict('calendar_interval', (values) => {
     const integerPart = (index: number) =>
       index < values.length
-        ? exactInteger(values[index]!)
+        ? exactInteger(
+          requireValue(values[index], 'Missing interval component'),
+        )
         : 0n;
     let seconds = 0n;
     if (values[6] !== undefined) {
@@ -387,7 +388,7 @@ export function sparkDateScalar(
     case 'weekofyear':
     case 'dayofweek':
     case 'weekday':
-      return datePartCall(name as DatePartName, args);
+      return datePartCall(name, args);
     case 'date_format':
       return dateFormatCall(args);
     case 'to_date':

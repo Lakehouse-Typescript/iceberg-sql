@@ -61,8 +61,7 @@ conflict and preserves the table history. See
   [Spark quoting][spark-identifiers] · [DuckDB quoting][duck-identifiers]
 - **Aliases and integer division.** To use a `SELECT` alias in a later
   expression, put the query in a subquery or common table expression (CTE).
-  Replace Spark's `DIV` operator with a supported equivalent before running
-  the query in Iceberg SQL.
+  Use `DIV` for integer division.
 - **Read an older table version.** Use a timestamp, for example
   `TIMESTAMP AS OF '2025-01-01T00:00:00Z'`. Integer timestamps use seconds in
   Spark Iceberg and milliseconds in Iceberg SQL.

@@ -1,5 +1,6 @@
 import { invalidArgument, SqlError } from '../../shared/errors.ts';
 import {
+  defaultDecimalPrecision,
   maximumDecimalPrecision,
   maximumSigned32,
   maximumTimestampPrecision,
@@ -121,7 +122,7 @@ function icebergDecimal(
   modifiers: readonly number[] | undefined,
 ): IcebergSqlPrimitive {
   const [precision, scale = 0] =
-    modifiers ?? [maximumDecimalPrecision, 0];
+    modifiers ?? [defaultDecimalPrecision, 0];
   if (
     precision === undefined ||
     precision < 1 ||

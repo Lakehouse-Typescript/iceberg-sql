@@ -3,6 +3,8 @@ import { test } from 'node:test';
 import type { Join } from '../../../src/parser/ast.ts';
 import type { ScopeColumn } from '../../../src/expression/expression.ts';
 import { namedJoinColumns } from '../../../src/query/join/join-output.ts';
+import { joinRelations } from '../../../src/query/join/join-relation.ts';
+import type { Relation } from '../../../src/query-plan/plan.ts';
 
 const left: readonly ScopeColumn[] = [
   { name: 'id', type: 'integer', qualifier: 'l', nullable: false },
@@ -13,7 +15,7 @@ const right: readonly ScopeColumn[] = [
   { name: 'right_value', type: 'string', qualifier: 'r' },
 ];
 
-test('merges named join keys for semi, left, and right joins', () => {
+test('projects required columns and named keys for semi, left, and right joins', async () => {
   const using: Join = { type: 'INNER JOIN', using: [{ name: 'id' }] };
   assert.equal(
     namedJoinColumns(left, right, { type: 'INNER JOIN' }), undefined,
@@ -46,6 +48,33 @@ test('merges named join keys for semi, left, and right joins', () => {
   assert.deepEqual(rightJoin.project([7, 'left', 7, 'right']), [
     7, 7, 'left', 'right',
   ]);
+
+  const leftRows: Relation = {
+    columns: left,
+    plan: { operator: 'Values' },
+    async *rows() {
+      yield [7, 'left'];
+    },
+  };
+  const rightRows: Relation = {
+    columns: right,
+    plan: { operator: 'Values' },
+    async *rows() {
+      yield [7, 'right'];
+    },
+  };
+  const leftKey = left[0];
+  assert(leftKey);
+  const required = new Set([leftKey]);
+  const projected = joinRelations(
+    leftRows, rightRows, 'INNER JOIN', [], [], undefined, required,
+  );
+  assert.deepEqual(await Array.fromAsync(projected.rows()), [[7]]);
+
+  const semiJoin = joinRelations(
+    leftRows, rightRows, 'SEMI JOIN', [], [],
+  );
+  assert.deepEqual(await Array.fromAsync(semiJoin.rows()), [[7, 'left']]);
 });
 
 test('coalesces full join keys and promotes floating and decimal storage', () => {
@@ -128,10 +157,15 @@ test('coalesces full join keys and promotes floating and decimal storage', () =>
   );
   assert.equal(unspecifiedFull?.columns[0]?.nullable, undefined);
 
-  for (const [leftScale, rightScale, expected] of [
+  const scaleCases: readonly [
+    string | undefined,
+    string | undefined,
+    string,
+  ][] = [
     [undefined, 'decimal(12,5)', 'decimal(38,5)'],
     ['decimal(12,2)', undefined, 'decimal(38,2)'],
-  ] as const) {
+  ];
+  for (const [leftScale, rightScale, expected] of scaleCases) {
     const leftColumn: ScopeColumn = {
       name: 'amount', type: 'decimal', qualifier: 'l',
       ...(leftScale && { icebergType: leftScale }),

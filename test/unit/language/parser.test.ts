@@ -114,10 +114,11 @@ test('parses POSITION lists, window null treatment, and interval errors', () => 
     }
   }
 
-  for (const [treatment, expected] of [
+  const nullTreatments: readonly (readonly [string, boolean])[] = [
     ['IGNORE', true],
     ['RESPECT', false],
-  ] as const) {
+  ];
+  for (const [treatment, expected] of nullTreatments) {
     const parsed = parseSql(
       `SELECT FIRST_VALUE(1) ${treatment} NULLS OVER (ORDER BY 1)`,
     );
@@ -300,9 +301,23 @@ test('supports escape strings, contextual aliases, and empty statement delimiter
   const result = await new SqlSession().query(sql, { parameters: [42] });
   assert.deepEqual(
     result.columns.map(({ name }) => name),
-    ['nulls', 'value'],
+    ['NULLS', 'value'],
   );
   assert.deepEqual(result.rows, [['first\nsecond\tthird', 42]]);
+});
+
+test('preserves alias case and uses Spark literal and predicate precedence', async () => {
+  const result = await new SqlSession().query(
+    "SELECT -1::string AS MyCol, 1 = 1 IN (TRUE), 'it''s'",
+  );
+  assert.equal(result.columns[0]?.name, 'MyCol');
+  assert.deepEqual(result.rows, [['-1', true, "it's"]]);
+  const create = parseSql('CREATE TABLE t (MyColumn INT)');
+  assert.match(JSON.stringify(create), /"MyColumn"/);
+  assert.deepEqual((await new SqlSession().query(
+    'SELECT row_number() OVER W FROM (VALUES (1)) t(id) ' +
+      'WINDOW w AS (ORDER BY id)',
+  )).rows, [[1]]);
 });
 
 test('binds schema-qualified columns to the registered schema', async () => {
@@ -459,21 +474,26 @@ test('covers nested grouping, query tails, and table source syntax branches', ()
   const branch = parseSql('SELECT * FROM s.branch_draft');
   assert.equal(branch.type, 'select');
   if (branch.type === 'select') {
-    assert.deepEqual(branch.from?.[0]?.name.branchFallback, {
-      target: { name: 's' },
-      branch: 'draft',
-    });
-    assert.equal(branch.from?.[0]?.snapshot, undefined);
+    const from = branch.from?.[0];
+    assert.equal(from?.type, 'table');
+    if (from?.type === 'table') {
+      assert.deepEqual(from.name.branchFallback, {
+        target: { name: 's' },
+        branch: 'draft',
+      });
+      assert.equal(from.snapshot, undefined);
+    }
   }
   const branchWithSnapshot = parseSql(
     'SELECT * FROM s.branch_draft FOR VERSION AS OF 1',
   );
   assert.equal(branchWithSnapshot.type, 'select');
   if (branchWithSnapshot.type === 'select') {
-    assert.equal(
-      branchWithSnapshot.from?.[0]?.name.branchFallback?.hasSnapshot,
-      true,
-    );
+    const from = branchWithSnapshot.from?.[0];
+    assert.equal(from?.type, 'table');
+    if (from?.type === 'table') {
+      assert.equal(from.name.branchFallback?.hasSnapshot, true);
+    }
   }
 
   for (const sql of [
@@ -725,10 +745,11 @@ test('parses Spark partition selectors and idempotent reference drops', () => {
     });
   }
 
-  for (const [sql, ref] of [
+  const referenceDrops: readonly (readonly [string, 'tag' | 'branch'])[] = [
     ['ALTER TABLE t DROP TAG IF EXISTS release', 'tag'],
     ['ALTER TABLE t DROP BRANCH IF EXISTS draft', 'branch'],
-  ] as const) {
+  ];
+  for (const [sql, ref] of referenceDrops) {
     const statement = parseSql(sql);
     assert.equal(statement.type, 'alter-table');
     if (statement.type === 'alter-table') {
@@ -737,6 +758,13 @@ test('parses Spark partition selectors and idempotent reference drops', () => {
         ifExists: true,
       });
     }
+  }
+  const requiredDrop = parseSql('ALTER TABLE t DROP TAG release');
+  assert.equal(requiredDrop.type, 'alter-table');
+  if (requiredDrop.type === 'alter-table') {
+    assert.deepEqual(requiredDrop.action, {
+      type: 'drop-ref', ref: 'tag', name: 'release', ifExists: false,
+    });
   }
 });
 
@@ -768,6 +796,12 @@ test('rejects CREATE OR REPLACE VIEW with the supported syntax message', () => {
 });
 
 test('parses direct semi and anti joins and reports malformed token expectations', () => {
+  for (const join of ['LEFT SEMI JOIN', 'LEFT ANTI JOIN']) {
+    assert.equal(
+      parseSql(`SELECT a.id FROM a ${join} b ON a.id = b.id`).type,
+      'select',
+    );
+  }
   assert.equal(
     parseSql('SELECT * FROM left_table SEMI JOIN right_table ON TRUE').type,
     'select',
@@ -788,12 +822,16 @@ test('parses direct semi and anti joins and reports malformed token expectations
 });
 
 test('covers catalog parser alternatives and empty procedure calls', () => {
-  for (const [sql, action] of [
+  const alterActions: readonly (readonly [
+    string,
+    'set-column-nullability' | 'update-column-type',
+  ])[] = [
     ['ALTER TABLE t ALTER COLUMN c SET NOT NULL', 'set-column-nullability'],
     ['ALTER TABLE t ALTER COLUMN c SET DATA TYPE INT', 'update-column-type'],
     ['ALTER TABLE t ALTER COLUMN c TYPE INT', 'update-column-type'],
     ['ALTER TABLE t ALTER COLUMN c DROP NOT NULL', 'set-column-nullability'],
-  ] as const) {
+  ];
+  for (const [sql, action] of alterActions) {
     const statement = parseSql(sql);
     assert.equal(statement.type, 'alter-table');
     if (statement.type === 'alter-table') {

@@ -56,7 +56,7 @@ test('scans the Iceberg properties metadata table by requested columns', async (
     { name: 'key', type: 'string' },
     { name: 'value', type: 'string' },
   ]);
-  const batches = [];
+  const batches: IcebergColumnBatch[] = [];
   for await (const batch of properties.scanColumns({
     columns: ['value', 'key'],
   })) {
@@ -72,7 +72,7 @@ test('scans the Iceberg properties metadata table by requested columns', async (
 
   const empty = metadataScanTable({ async *scanColumns() {} }, 'properties');
   assert(empty);
-  const emptyBatches = [];
+  const emptyBatches: IcebergColumnBatch[] = [];
   for await (const batch of empty.scanColumns({ columns: ['key', 'value'] })) {
     emptyBatches.push(batch);
   }
@@ -382,6 +382,36 @@ test('estimates nested predicate selectivity before collecting partitions', asyn
   }));
   assert.equal(localRuns, 7);
 });
+
+test('reads a tag named like a snapshot ID when no snapshot has that ID',
+  () => {
+    const table: IcebergScanTable = {
+      schema: { fields: [{ id: 1, name: 'id', type: 'long' }] },
+      async *scanColumns() {},
+      metadata: {
+        'current-snapshot-id': 2n,
+        snapshots: [
+          { 'snapshot-id': 1n, summary: { 'total-records': '10' } },
+          { 'snapshot-id': 2n, summary: { 'total-records': '20' } },
+        ],
+        refs: {
+          main: { 'snapshot-id': 2n, type: 'branch' },
+          20241231: { 'snapshot-id': 1n, type: 'tag' },
+          2: { 'snapshot-id': 1n, type: 'tag' },
+        },
+      },
+    };
+    const source = icebergSource(table);
+    const rows = (selection: Parameters<
+      NonNullable<typeof source.atSnapshot>
+    >[0]) => source.atSnapshot?.(selection).estimatedRows;
+    // `VERSION AS OF '20241231'`: no such snapshot, so the tag is read.
+    assert.equal(rows({ snapshotId: 20241231n, versionName: '20241231' }), 10);
+    // A snapshot with that ID wins over a tag of the same name.
+    assert.equal(rows({ snapshotId: 2n, versionName: '2' }), 20);
+    // A bare number never falls back to a tag.
+    assert.throws(() => rows({ snapshotId: 20241231n }), /Unknown snapshot/u);
+  });
 
 test('uses Puffin distinct counts and omits unsupported metadata scans', () => {
   const source = icebergSource({

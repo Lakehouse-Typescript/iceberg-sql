@@ -23,6 +23,7 @@ import {
   makeCalendarInterval,
 } from '../../values/interval.ts';
 import type { SqlInterval } from '../../values/interval.ts';
+import { requireValue } from '../../shared/require-value.ts';
 
 type Bound = {
   type: WindowBound['type'];
@@ -95,8 +96,11 @@ export function compileFrame(
           'number or interval',
       );
     }
-    const key = spec.orderBy![0]!;
-    const keyType = expressionType(key.by, context);
+    const orderExpression = requireValue(
+      spec.orderBy?.[0],
+      'Missing RANGE ORDER BY expression',
+    );
+    const keyType = expressionType(orderExpression.by, context);
     if (keyType === 'date' && !isInterval(offset)) {
       integer(offset, 'Date RANGE offset', 0);
     }
@@ -136,7 +140,10 @@ export function compileFrame(
         '-', 0, bound.offset, bound.offsetType ?? valueType(bound.offset),
       );
     }
-    return value!;
+    if (value === null) {
+      throw invalidArgument('RANGE frame boundary cannot be null');
+    }
+    return value;
   };
   if (
     first.type === 'unbounded-following' ||
@@ -206,20 +213,21 @@ export function frameEdge(
     return peers[start ? 0 : 1];
   }
   const ordered = (index: number) => {
-    return rows[index]!.order[0]!;
+    const row = requireValue(rows[index], 'Missing window frame row');
+    return requireValue(row.order[0], 'Missing window order value');
   };
   const value = ordered(position);
   if (value === null) {
     return peers[start ? 0 : 1];
   }
-  const key = order[0]!;
+  const key = requireValue(order[0], 'Missing window ORDER BY key');
   const op = before === (key.direction === 1) ? '-' : '+';
-  const offset = bound.offset!;
+  const offset = requireValue(bound.offset, 'Missing window frame offset');
   const target = arithmetic(
     op,
     value,
     offset,
-    bound.resultType!,
+    requireValue(bound.resultType, 'Missing window frame result type'),
   );
   return search(rows.length, (index) => {
     const result = compareKey(ordered(index), target, key);

@@ -5,6 +5,7 @@ import { parseSql } from '../../../src/parser/parse.ts';
 import { resolveLimits } from '../../../src/runtime/limits.ts';
 import { executionSignal } from '../../../src/runtime/working-memory.ts';
 import type {
+  ComparisonOp,
   SelectFromStatement,
   SelectStatement,
 } from '../../../src/parser/ast.ts';
@@ -82,6 +83,7 @@ function bindingExecution(
     predicate: [],
     project: undefined,
     comparison: undefined,
+    comparisonOperator: undefined,
     differing: undefined,
     hasAggregate: false,
     grouped: false,
@@ -101,14 +103,14 @@ function bindingExecution(
 }
 
 test('compares quantified candidates with each supported comparison operator', () => {
-  const cases = [
+  const cases: readonly (readonly [ComparisonOp, number, number, boolean])[] = [
     ['=', 2, 2, true],
     ['!=', 2, 3, true],
     ['<', 2, 3, true],
     ['<=', 2, 2, true],
     ['>', 3, 2, true],
     ['>=', 2, 2, true],
-  ] as const;
+  ];
   for (const [operator, left, right, expected] of cases) {
     assert.equal(comparisonFor(undefined, operator)(left, right), expected);
   }
@@ -221,6 +223,13 @@ test('sync evaluation rejects an unprepared async correlated subquery', async ()
       message: 'Async subquery evaluation was not prepared',
     },
   );
+
+  const ordered = prepare(
+    'SELECT o.id IN (SELECT i.id FROM inner_table i WHERE i.id = o.id ' +
+      'ORDER BY i.id) FROM outer_table o',
+    relation(outerColumns),
+  );
+  assert.equal(ordered.subqueries.size, 1);
 });
 
 test('binds uncorrelated scalar, existence, and membership subqueries', async () => {
@@ -235,7 +244,11 @@ test('binds uncorrelated scalar, existence, and membership subqueries', async ()
       throw new Error('Expected a selected subquery expression');
     }
     return {
-      expression, statement: query, kind, comparison, skipped: false,
+      expression,
+      statement: query,
+      kind,
+      ...(comparison !== undefined && { comparison }),
+      skipped: false,
     };
   }
   function planned(
@@ -302,6 +315,7 @@ test('binds uncorrelated scalar, existence, and membership subqueries', async ()
   );
   const contains = await membership.bind();
   assert.deepEqual(membership.integerKeys?.(), [1, 2]);
+  assert.deepEqual(membership.membershipValues?.(), [1, 2, 2, null]);
   assert.equal(await contains([2], (row) => row[0] ?? null), true);
   assert.equal(await contains([3], (row) => row[0] ?? null), null);
 
@@ -379,10 +393,10 @@ test('binds uncorrelated scalar, existence, and membership subqueries', async ()
     await quantified('ANY', '>', [[2n]], '3', 'bigint', 'string'),
     true,
   );
+  const invalidInput = input('ANY', 'SELECT 1');
+  Reflect.set(invalidInput, 'comparison', 'AND');
   const unsupported = uncorrelated(
-    input('ANY', 'SELECT 1', 'AND' as unknown as NonNullable<
-      Subquery['comparison']
-    >),
+    invalidInput,
     () => planned([[2]]),
     'integer',
   );
@@ -462,9 +476,11 @@ test('rewrites EXISTS projections while preserving grouping and offset semantics
     }
   }
 
+  const expression = statement('SELECT 1').columns[0]?.expr;
+  assert(expression);
   const noColumns = uncorrelated(
     {
-      expression: statement('SELECT 1').columns[0]!.expr,
+      expression,
       statement: query('SELECT 1'),
       kind: 'exists',
       skipped: false,
@@ -566,7 +582,9 @@ test('keeps the smallest runtime filter from multiple membership subqueries', as
     () => ({
       schema: () => innerColumns,
       plan(query) {
-        const values = query.where ? [[1]] : [[1], [2]];
+        const values = query.type === 'select' && query.where
+          ? [[1]]
+          : [[1], [2]];
         return relation(innerColumns, { rows: () => rows(values) });
       },
     }),

@@ -196,7 +196,8 @@ export class StatementParser extends StatementAlterParser {
   }
 
   #insert(): InsertStatement {
-    const overwrite = this.take('overwrite') ? 'partitions' : undefined;
+    let overwrite: InsertStatement['overwrite'] =
+      this.take('overwrite') ? 'table' : undefined;
     if (overwrite) {
       this.take('table');
     } else {
@@ -208,6 +209,7 @@ export class StatementParser extends StatementAlterParser {
     let partitionColumns: Name[] | undefined;
     if (overwrite) {
       if (this.take('partition')) {
+        overwrite = 'partitions';
         this.expect('(');
         staticPartitions = [];
         partitionColumns = this.list(() => {
@@ -222,7 +224,9 @@ export class StatementParser extends StatementAlterParser {
           columns = this.columnNames();
         }
       } else {
-        this.expect('partitions');
+        if (this.take('partitions')) {
+          overwrite = 'partitions';
+        }
       }
     }
     return {

@@ -455,7 +455,7 @@ export function translatePredicate(
       {
         parameters,
         checkConstraint: context === 'check',
-        membershipValues,
+        ...(membershipValues !== undefined && { membershipValues }),
         resolve: (reference) => columns[findColumnIndex(columns, reference)],
         known(value) {
           const predicate = constant(columns, value);

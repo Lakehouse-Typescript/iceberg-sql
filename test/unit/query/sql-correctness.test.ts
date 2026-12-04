@@ -33,7 +33,6 @@ import {
   applyOuterDimensionBeforeFanout,
 } from '../../../src/session/session-from-optimizer.ts';
 import type { Relation } from '../../../src/query-plan/plan.ts';
-import { columnVector } from '../../../src/table-source/source.ts';
 import { loadPartitionProgram } from '../../helpers/fixture-values.ts';
 
 function session(): SqlSession {
@@ -68,21 +67,6 @@ test('normalizes negative zero in grouped projections', async () => {
     'SELECT -0e0 AS z, COUNT(*) FROM b GROUP BY -0e0',
   );
   assert.deepEqual(rows, [[0, 3n]]);
-});
-
-test('validates in-memory table schemas and column vectors', () => {
-  const columns: readonly Column[] = [{ name: 'id', type: 'integer' }];
-  for (const create of [
-    () => memoryTable(columns, [], 0),
-    () => memoryTable([
-      ...columns,
-      { name: 'id', type: 'integer' },
-    ], []),
-    () => memoryTable(columns, [[1, 2]]),
-  ]) {
-    assert.throws(create, { sqlCode: 'INVALID_ARGUMENT' });
-  }
-  assert.throws(() => columnVector([]).get(0), /Missing column value/);
 });
 
 test('hash joins preserve exact integral keys across numeric types', async () => {
@@ -1256,6 +1240,37 @@ test('delegates selective scans and counts with a sub-million row estimate', asy
   }
 });
 
+test('normalizes negative zero for UNION DISTINCT', async () => {
+  const { rows } = await new SqlSession().query('SELECT -0D UNION SELECT 0D');
+  assert.deepEqual(rows, [[0]]);
+});
+
+test('joins a column scan against a small index with mixed key expressions', async () => {
+  const id: Column = { name: 'id', type: 'integer' };
+  const big = memoryTable([id, { name: 'a', type: 'integer' }], [
+    [1, 10], [1, 12], [2, 20], [3, 30],
+  ]);
+  const small = memoryTable([id, { name: 'b', type: 'integer' }], [
+    [1, 11], [2, 99],
+  ]);
+  const db = new SqlSession()
+    .register('big_table', { ...big, estimatedRows: 100_000 })
+    .register('small_table', small);
+
+  assert.deepEqual((await db.query(
+    'SELECT big.id, big.a FROM big_table big JOIN small_table small ' +
+      'ON big.id = small.id AND big.a + 1 = small.b',
+  )).rows, [[1, 10]]);
+  assert.deepEqual((await db.query(
+    'SELECT big_table.id FROM big_table LEFT SEMI JOIN small_table ' +
+      'ON big_table.id = small_table.id ORDER BY big_table.id',
+  )).rows, [[1], [1], [2]]);
+  assert.deepEqual((await db.query(
+    'SELECT big_table.id FROM big_table LEFT ANTI JOIN small_table ' +
+      'ON big_table.id = small_table.id',
+  )).rows, [[3]]);
+});
+
 test('sizes runtime join filters for narrow scans below one million distinct keys', () => {
   const columns: readonly Column[] = [
     { name: 'id', type: 'integer', distinctValues: 900_000 },
@@ -1621,7 +1636,7 @@ test('uses snapshot summary row estimates for the selected Iceberg version', asy
   );
 });
 
-test('uses the first snapshot-log entry when timestamps tie', () => {
+test('uses the last snapshot-log entry for schema and estimates when timestamps tie', () => {
   const fields: readonly IcebergField[] = [
     { id: 1, name: 'id', type: 'long' },
   ];
@@ -1629,11 +1644,24 @@ test('uses the first snapshot-log entry when timestamps tie', () => {
   const tied = 2n;
   const later = 3n;
   const table = {
+    schema: { fields },
     metadata: {
       'current-snapshot-id': later,
+      'current-schema-id': 1,
+      schemas: [
+        { 'schema-id': 1, fields },
+        { 'schema-id': 2, fields: [{ id: 1, name: 'old_id', type: 'int' }] },
+        { 'schema-id': 3, fields: [{ id: 1, name: 'tied_id', type: 'long' }] },
+      ],
       snapshots: [
-        { 'snapshot-id': first, summary: { 'total-records': '12' } },
-        { 'snapshot-id': tied, summary: { 'total-records': '70' } },
+        {
+          'snapshot-id': first, 'schema-id': 2,
+          summary: { 'total-records': '12' },
+        },
+        {
+          'snapshot-id': tied, 'schema-id': 3,
+          summary: { 'total-records': '70' },
+        },
         { 'snapshot-id': later, summary: { 'total-records': '90' } },
       ],
       'snapshot-log': [
@@ -1649,12 +1677,15 @@ test('uses the first snapshot-log entry when timestamps tie', () => {
   const provider = icebergSource(table, fields);
   assert(provider.atSnapshot);
   assert.equal(
+    icebergSource(table, { asOf: new Date(1000) }).columns[0]?.name,
+    'tied_id');
+  assert.equal(
     provider.atSnapshot({ asOf: new Date(1000) }).estimatedRows,
-    12,
+    70,
   );
   assert.equal(
     provider.atSnapshot({ asOf: new Date(1500) }).estimatedRows,
-    12,
+    70,
   );
   assert.equal(
     provider.atSnapshot({ asOf: new Date(2000) }).estimatedRows,

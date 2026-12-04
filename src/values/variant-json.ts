@@ -1,3 +1,5 @@
+import { requireValue } from '../shared/require-value.ts';
+
 export const jsonDecimalBrand: unique symbol = Symbol('json-decimal');
 
 export interface VariantDecimal {
@@ -19,10 +21,12 @@ export function jsonDecimalParts(
 }
 
 function jsonDecimal(raw: string): VariantDecimal | undefined {
-  const match = /^(-?)(\d+)(?:\.(\d*))?(?:[eE]([+-]?\d+))?$/.exec(raw)!;
+  const match = /^(-?)(\d+)(?:\.(\d*))?(?:[eE]([+-]?\d+))?$/.exec(raw);
+  if (!match) {return;}
   const sign = match[1] === '-' ? -1n : 1n;
   const fraction = match[3] ?? '';
-  const digits = match[2]! + fraction;
+  const digits = requireValue(match[2], 'Missing JSON decimal digits') +
+    fraction;
   if (digits.length > 38) {return;}
   const exponent = Number(match[4] ?? 0);
   if (!Number.isSafeInteger(exponent) || Math.abs(exponent) > 76) {return;}

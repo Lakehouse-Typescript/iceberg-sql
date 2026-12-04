@@ -376,6 +376,10 @@ function planCorrelated(
     ungrouped,
   } = setup;
   const keys = normalized.map(({ inner }) => inner);
+  const correlationKeys = keys.map((expr): Expr => ({
+    type: 'case',
+    whens: [{ when: { type: 'boolean', value: true }, value: expr }],
+  }));
   const actual = (isExists && !statement.distinct) || deferred
     ? []
     : statement.columns;
@@ -383,7 +387,10 @@ function planCorrelated(
     ? resolveHavingAliasReferences(statement.having, statement.columns)
     : undefined;
   const { columns, havingSlot } = projectedColumns(
-    keys, actual, projectedRefs, havingExpression,
+    hasAggregate ? correlationKeys : keys,
+    actual,
+    projectedRefs,
+    havingExpression,
   );
   const hasPagination = limit !== Infinity || offset > 0;
   let orderBy = statement.orderBy;
@@ -399,7 +406,8 @@ function planCorrelated(
       ? {
         ...statement.groupBy,
         items: statement.groupBy?.items ?? [],
-        columns: [...keys, ...(statement.groupBy?.columns ?? [])],
+        columns: statement.groupBy?.columns,
+        correlationKeys,
       }
       : undefined,
     orderBy,

@@ -73,6 +73,11 @@ export interface QueryStream {
   readonly rows: AsyncIterable<SqlRow, unknown, unknown>;
 }
 
+interface OpenedQueryStream {
+  readonly columns: readonly Column[];
+  rows(signal?: AbortSignal): AsyncIterable<SqlRow, unknown, unknown>;
+}
+
 type DdlCommand =
   | 'create-namespace'
   | 'create-table'
@@ -83,11 +88,13 @@ type DdlCommand =
   | 'alter-table';
 
 async function* releaseExecutionSignalOnCompletion(
-  rows: AsyncIterable<SqlRow, unknown, unknown>,
-  signal: AbortSignal | undefined,
+  rows: OpenedQueryStream['rows'],
+  parentSignal: AbortSignal | undefined,
+  limits: ResolvedSqlLimits,
 ): AsyncGenerator<SqlRow, void, unknown> {
+  const signal = executionSignal(parentSignal, limits);
   try {
-    for await (const row of rows) {
+    for await (const row of rows(signal)) {
       yield row;
     }
   } finally {
@@ -242,19 +249,18 @@ export class SqlSession {
     sql: string,
     options: QueryExecutionOptions = {},
   ): Promise<QueryStream> {
-    const signal = executionSignal(options.signal, this.#limits);
-    try {
-      const stream = await this.#openStream(
-        sql, options.parameters ?? [], signal, options.maxResultRows,
-      );
-      return {
-        columns: stream.columns,
-        rows: releaseExecutionSignalOnCompletion(stream.rows, signal),
-      };
-    } catch (error) {
-      disposeLinkedAbortSignal(signal);
-      throw error;
-    }
+    const stream = await this.#openStream(
+      sql,
+      options.parameters ?? [],
+      options.signal,
+      options.maxResultRows,
+    );
+    return {
+      columns: stream.columns,
+      rows: releaseExecutionSignalOnCompletion(
+        stream.rows, options.signal, this.#limits,
+      ),
+    };
   }
 
   async #openStream(
@@ -262,7 +268,7 @@ export class SqlSession {
     parameters: SqlRow,
     signal?: AbortSignal,
     requestLimit?: number,
-  ): Promise<QueryStream> {
+  ): Promise<OpenedQueryStream> {
     signal?.throwIfAborted();
     const resultLimit = effectiveResultRowsLimit(
       this.#restrictedResultLimit(), requestLimit,
@@ -281,12 +287,14 @@ export class SqlSession {
       tables, statement, parameters, planningStarted,
       resultLimit,
     );
-    const rows = relation.rows(signal);
     return {
       columns: relation.columns,
-      rows: signal || resultLimit !== undefined
-        ? abortableRows(rows, signal, resultLimit)
-        : rows,
+      rows: (rowSignal) => {
+        const rows = relation.rows(rowSignal);
+        return rowSignal || resultLimit !== undefined
+          ? abortableRows(rows, rowSignal, resultLimit)
+          : rows;
+      },
     };
   }
 
@@ -297,11 +305,19 @@ export class SqlSession {
     const signal = executionSignal(options.signal, this.#limits);
     const budget = workingMemory(signal);
     try {
-      const { columns, rows: stream } = signal === options.signal
-        ? await this.stream(sql, options)
-        : await this.#openStream(
+      let columns: readonly Column[];
+      let stream: AsyncIterable<SqlRow, unknown, unknown>;
+      if (signal === options.signal) {
+        const opened = await this.stream(sql, options);
+        columns = opened.columns;
+        stream = opened.rows;
+      } else {
+        const opened = await this.#openStream(
           sql, options.parameters ?? [], signal, options.maxResultRows,
         );
+        columns = opened.columns;
+        stream = opened.rows(signal);
+      }
       const limit = effectiveResultRowsLimit(
         this.#limits.maxResultRows, options.maxResultRows,
       );
@@ -360,7 +376,7 @@ export class SqlSession {
         statement.type === 'alter-table' ||
         statement.type === 'call-statement'
       ) {
-        return await this.#manage(statement, parameters, options.signal);
+        return await this.#manage(statement, parameters, signal);
       }
       if (!('target' in statement)) {
         throw new SqlError('INVALID_OPERATION', 'Expected a write statement');

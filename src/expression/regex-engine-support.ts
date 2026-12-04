@@ -1,4 +1,5 @@
 import { unicodeCodePoint } from '../shared/unicode-constants.ts';
+import { requireValue } from '../shared/require-value.ts';
 
 export interface RegexFlags {
   readonly ignoreCase: boolean;
@@ -87,20 +88,21 @@ export const maximumGroupDepth = 128;
 export const minimumMatchStepBudget = 10_000;
 export const inputStepsPerInstruction = 8;
 
-const unicodeCaseGroups = [
+const unicodeCaseGroups: readonly (readonly number[])[] = [
   // These single-codepoint folds need a transitive equivalence class.
   [0x0049, 0x0069, 0x0130, 0x0131],
   [0x0053, 0x0073, 0x017f],
   [0x03a3, 0x03c2, 0x03c3],
   [0x004b, 0x006b, 0x212a],
   [0x01c4, 0x01c5, 0x01c6],
-] as const;
-const unicodeCaseGroupByCodePoint = new Map<number, readonly number[]>(
-  unicodeCaseGroups.flatMap((group) => group.map((codePoint) => [
-    codePoint,
-    group,
-  ] as const)),
-);
+];
+const unicodeCaseGroupEntries: [number, readonly number[]][] = [];
+for (const group of unicodeCaseGroups) {
+  for (const codePoint of group) {
+    unicodeCaseGroupEntries.push([codePoint, group]);
+  }
+}
+const unicodeCaseGroupByCodePoint = new Map(unicodeCaseGroupEntries);
 
 export function syntax(message: string): never {
   throw new SyntaxError(message);
@@ -149,7 +151,9 @@ export function caseVariants(
   const variants = new Set([codePoint]);
   for (const value of [text.toLowerCase(), text.toUpperCase()]) {
     if ([...value].length === 1) {
-      variants.add(value.codePointAt(0)!);
+      variants.add(
+        requireValue(value.codePointAt(0), 'Missing Unicode case variant'),
+      );
     }
   }
   for (const variant of unicodeCaseGroupByCodePoint.get(codePoint) ?? []) {

@@ -1,4 +1,5 @@
 import { invalidArgument } from '../shared/errors.ts';
+import { requireValue } from '../shared/require-value.ts';
 import { compileRegex } from './regex-engine.ts';
 import type { CompiledRegex } from './regex-engine.ts';
 import type { Expr } from '../parser/ast.ts';
@@ -12,7 +13,10 @@ function likePattern(
   const tokens: string[] = [];
   const characters = Array.from(pattern);
   for (let index = 0; index < characters.length; index++) {
-    let char = characters[index]!;
+    let char = requireValue(
+      characters[index],
+      'Missing LIKE pattern character',
+    );
     if (char === escape) {
       char = characters[++index] ?? '';
       if (!char) {
@@ -60,8 +64,8 @@ function constantLike(
     return (value) => value === pattern;
   }
   const segments = pattern.split('%');
-  const prefix = segments.shift()!;
-  const suffix = segments.pop()!;
+  const prefix = requireValue(segments.shift(), 'Missing LIKE prefix');
+  const suffix = requireValue(segments.pop(), 'Missing LIKE suffix');
   const middle = segments.filter(Boolean);
   return (value) => {
     const end = value.length - suffix.length;

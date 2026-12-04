@@ -140,4 +140,5 @@ test('covers calendar intervals and explicitly typed arithmetic', () => {
   );
   assert.equal(arithmetic('+', 2, 3, 'integer'), 5);
   assert.equal(arithmetic('+', 2, 3), 5);
+  assert.equal(arithmetic('*', 2n, 3n), 6n);
 });

@@ -16,6 +16,7 @@ import type { Relation, RowBatch } from '../../../src/query-plan/plan.ts';
 import { hashKey } from '../../../src/values/values.ts';
 import type { HashKey, SqlRow } from '../../../src/values/values.ts';
 import { joinKey } from '../../../src/query/join/join-keys.ts';
+import { disableCooperativeYields } from '../../../src/runtime/cooperative.ts';
 
 function relation(name: string): Relation {
   return {
@@ -113,6 +114,31 @@ test('yields cooperatively while probing a large column join batch', async () =>
   assert.deepEqual(rows[0], [0, 1, 'first']);
   assert.deepEqual(rows[1], [0, 1, 'second']);
   assert.deepEqual(rows.at(-1), [1_023, 1, 'second']);
+
+  const disabledController = new AbortController();
+  const disabledReason = new Error('stop matching without yielding');
+  disableCooperativeYields(disabledController.signal);
+  let matches = 0;
+  const disabledRows = matchColumns(
+    0,
+    {
+      rowCount: 1_024,
+      vectors: [{ get: () => 1 }],
+    },
+    index,
+    () => undefined,
+    disabledController.signal,
+    (_vectors, row, key, entry) => {
+      if (++matches === 1_023) {
+        disabledController.abort(disabledReason);
+      }
+      return [row, key, entry.row[0] ?? null];
+    },
+  );
+  await assert.rejects(
+    Array.fromAsync(disabledRows),
+    (error: unknown) => error === disabledReason,
+  );
 });
 
 test('matches synchronous rows for keyed, nested-loop, and outer joins', async () => {

@@ -81,7 +81,7 @@ test('validates fixed, decimal, timestamp, and unsupported SQL types', () => {
   assert.equal(convert('fixed', [4]), 'fixed[4]');
   assert.throws(() => convert('fixed'), /FIXED requires/);
   assert.equal(convert('decimal', [8, 2]), 'decimal(8,2)');
-  assert.equal(convert('decimal'), 'decimal(38,0)');
+  assert.equal(convert('decimal'), 'decimal(10,0)');
   assert.equal(convert('timestamp', [9]), 'timestamp_ns');
   assert.equal(convert('timestamptz', [6]), 'timestamptz');
   assert.equal(convert('varchar', [12]), 'string');
@@ -142,7 +142,7 @@ test('builds CTAS schemas and rejects mismatched or unsupported definitions', ()
       type: 'struct',
       fields: [{ name: 'label', type: 'string', required: true }],
     } },
-    { name: 'identifier', type: 'uuid', icebergFieldType: { type: 'uuid' } },
+    { name: 'identifier', type: 'string', icebergType: 'uuid' },
   ]);
   assert.deepEqual(definition.schema.fields, [
     { id: 1, name: 'col1', type: 'int', required: false },

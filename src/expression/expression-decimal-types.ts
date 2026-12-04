@@ -2,7 +2,6 @@ import {
   defaultDecimalPrecision,
   fallbackDecimalScale,
   maximumDecimalPrecision,
-  maximumTimestampPrecision,
   microsecondPrecision,
 } from '../values/constants.ts';
 import { invalidArgument } from '../shared/errors.ts';
@@ -39,7 +38,6 @@ import {
   mergeDecimalTypes,
 } from '../values/decimal-type.ts';
 import type { DecimalType } from '../values/decimal-type.ts';
-import { isIntervalSqlType } from '../values/interval.ts';
 
 type EvaluateConstant = (expression: Expr) => SqlValue;
 
@@ -76,14 +74,11 @@ function decimalChoices(
 
 function decimalExtractType(
   expression: Extract<Expr, { type: 'extract' }>,
-  context: ExpressionContext,
 ): DecimalType | undefined {
-  if (expression.field.name !== 'second') {
+  if (expression.field.name.toLowerCase() !== 'second') {
     return;
   }
-  return isIntervalSqlType(expressionType(expression.from, context))
-    ? { precision: 8, scale: microsecondPrecision }
-    : { precision: 11, scale: maximumTimestampPrecision };
+  return { precision: 8, scale: microsecondPrecision };
 }
 
 export function inferDecimalType(
@@ -146,7 +141,7 @@ export function inferDecimalType(
         caseBranches(expression), context, evaluateConstant, true,
       );
     case 'extract': {
-      const extracted = decimalExtractType(expression, context);
+      const extracted = decimalExtractType(expression);
       if (extracted) {
         return extracted;
       }

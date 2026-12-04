@@ -34,7 +34,7 @@ test('collects references through ordered queries and UNNEST sources', () => {
 });
 
 test('reports placements that block recursive table references', () => {
-  const cases = [
+  const cases: readonly (readonly [string, string | undefined])[] = [
     ['SELECT id FROM items ORDER BY id', 'ORDER BY'],
     [
       'SELECT id FROM items UNION SELECT id FROM items ORDER BY id',
@@ -50,7 +50,7 @@ test('reports placements that block recursive table references', () => {
       'SELECT l.id FROM lefts l LEFT JOIN items i ON l.id = i.id',
       'LEFT JOIN',
     ],
-  ] as const;
+  ];
   for (const [sql, blocked] of cases) {
     assert.deepEqual(recursiveReferences(query(sql), 'items'), {
       found: true,

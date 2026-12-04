@@ -45,48 +45,29 @@ import {
 
 export { sparkDoubleString, sparkFloatString };
 
-type CastName =
-  | 'date'
-  | 'boolean'
-  | 'timestamp'
-  | 'timestamptz'
-  | 'int'
-  | 'integer'
-  | 'bigint'
-  | 'float'
-  | 'double'
-  | 'double precision'
-  | 'decimal'
-  | 'numeric'
-  | 'string'
-  | 'text'
-  | 'varchar';
-
-const castTypes: Readonly<Record<CastName, SqlType>> = {
-  date: 'date',
-  boolean: 'boolean',
-  timestamp: 'timestamp',
-  timestamptz: 'timestamptz',
-  int: 'integer',
-  integer: 'integer',
-  bigint: 'bigint',
-  float: 'double',
-  double: 'double',
-  'double precision': 'double',
-  decimal: 'decimal',
-  numeric: 'decimal',
-  string: 'string',
-  text: 'string',
-  varchar: 'string',
-};
+const castTypes = new Map<string, SqlType>([
+  ['date', 'date'],
+  ['boolean', 'boolean'],
+  ['timestamp', 'timestamp'],
+  ['timestamptz', 'timestamptz'],
+  ['int', 'integer'],
+  ['integer', 'integer'],
+  ['bigint', 'bigint'],
+  ['float', 'double'],
+  ['double', 'double'],
+  ['double precision', 'double'],
+  ['decimal', 'decimal'],
+  ['numeric', 'decimal'],
+  ['string', 'string'],
+  ['text', 'string'],
+  ['varchar', 'string'],
+]);
 
 export function castType(name: string): SqlType {
   if (isIntervalType(name)) {
     return name;
   }
-  return Object.hasOwn(castTypes, name)
-    ? castTypes[name as CastName]
-    : 'unknown';
+  return castTypes.get(name) ?? 'unknown';
 }
 
 function unsupportedCast(name: string): SqlError<'UNSUPPORTED_FEATURE'> {
@@ -146,7 +127,7 @@ function canCast(input: SqlType, target: SqlType): boolean {
         calendarInterval(input) === calendarInterval(target))
     );
   }
-  return castPredicates[target]!(input);
+  return castPredicates[target]?.(input) ?? false;
 }
 
 function checkCastInput(input: SqlType, target: SqlType): void {
@@ -341,13 +322,12 @@ export function cast(
   if (isIntervalType(name)) {
     return castInterval(name, value, source);
   }
-  const castName = name as CastName;
-  switch (castName) {
+  switch (name) {
     case 'date':
       return castToDate(value);
     case 'timestamp':
     case 'timestamptz':
-      return castTimestampTarget(value, castName, modifiers);
+      return castTimestampTarget(value, name, modifiers);
     case 'decimal':
     case 'numeric':
       return castDecimal(value, modifiers);
@@ -355,7 +335,7 @@ export function cast(
     case 'int':
     case 'integer':
       return castIntegerTarget(
-        value, castName === 'bigint' ? signed64Bits : signed32Bits,
+        value, name === 'bigint' ? signed64Bits : signed32Bits,
       );
     case 'double':
     case 'double precision':
@@ -368,6 +348,8 @@ export function cast(
       return castTextTarget(value, input, stringType);
     case 'boolean':
       return castBoolean(value);
+    default:
+      throw unsupportedCast(name);
   }
 }
 

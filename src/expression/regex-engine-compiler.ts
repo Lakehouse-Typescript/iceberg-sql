@@ -1,4 +1,5 @@
 import { maximumInstructions, syntax } from './regex-engine-support.ts';
+import { requireValue } from '../shared/require-value.ts';
 import type {
   Fragment,
   Instruction,
@@ -35,14 +36,20 @@ export class Compiler {
 
   private patch(patches: readonly Patch[], target: number): void {
     for (const { instruction, field } of patches) {
-      const current = this.instructions[instruction] as Exclude<
-        Instruction,
-        { op: 'match' }
-      >;
+      const current = requireValue(
+        this.instructions[instruction],
+        'Missing regular expression patch instruction',
+      );
+      if (current.op === 'match') {
+        syntax('Cannot patch a regular expression match instruction');
+      }
       if (field === 'out') {
         current.out = target;
       } else {
-        (current as Extract<Instruction, { op: 'split' }>).alternate = target;
+        if (current.op !== 'split') {
+          syntax('Cannot patch an alternate regular expression instruction');
+        }
+        current.alternate = target;
       }
     }
   }
@@ -75,7 +82,9 @@ export class Compiler {
       }
       case 'alternate': {
         const [first, ...rest] = node.nodes;
-        let result = this.node(first!);
+        let result = this.node(
+          requireValue(first, 'Missing regular expression alternative'),
+        );
         for (const child of rest) {
           const next = this.node(child);
           const start = this.emit({

@@ -161,9 +161,8 @@ test('binds column decimal coefficients, compacts small values, and caches reads
   assert.equal(amount.read(vectors, 1), null);
   assert.equal(coefficient(amountExpression, expressionContext), amount);
 
-  const first = amount.bind?.(vectors);
-  const second = amount.bind?.(vectors);
-  assert(first && second);
+  const first = amount.bind(vectors);
+  const second = amount.bind(vectors);
   assert.equal(first, second);
   assert.equal(first(0), 120);
   assert.equal(second(0), 120);
@@ -249,6 +248,8 @@ test('compiles decimal column expressions and preserves exact integer arithmetic
   assert.equal(exactArithmetic('+')(1, 2), 3);
   assert.equal(exactArithmetic('-')(8, 3), 5);
   assert.equal(exactArithmetic('*')(4, 5), 20);
+  assert.equal(exactArithmetic('-')(8n, 3n), 5n);
+  assert.equal(exactArithmetic('*')(4n, 5n), 20n);
   assert.equal(exactArithmetic('+')(9007199254740991, 2), 9007199254740993n);
 });
 

@@ -197,9 +197,12 @@ export function planFrom(
       ),
     });
   }
-  const inputs = sources.map((from, index) =>
-    bind(from as Exclude<From, { type: 'unnest' }>, index),
-  );
+  const inputs = sources.map((from, index) => {
+    if (from.type === 'unnest') {
+      throw new SqlError('INTERNAL_ERROR', 'Unexpected UNNEST join source');
+    }
+    return bind(from, index);
+  });
   const inputColumns = inputs.map(({ relation }) => relation.columns);
   const columns = inputColumns.flat();
   const reorder = !prepared.deferred && (

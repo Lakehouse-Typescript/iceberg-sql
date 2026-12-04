@@ -2,13 +2,8 @@ import { invalidArgument, SqlError } from '../shared/errors.ts';
 import { arity, requireType, strict } from './scalar-signature.ts';
 import type { ScalarCall } from './scalar-signature.ts';
 import { requireValue } from '../shared/require-value.ts';
-import { timestampText } from '../values/timestamp.ts';
 import {
-  interval,
-  isCalendarInterval,
-  isIntervalSqlType,
   isIntervalType,
-  microsPerDay,
 } from '../values/interval.ts';
 import {
   maximumDecimalPrecision, maximumSigned64, minimumSigned64, signed32Bits,
@@ -21,10 +16,8 @@ import {
   compare,
   decimal,
   equal,
-  isInterval,
   isDecimal,
   isList,
-  isTimestamp,
   power10,
   promoteValue,
   sqlNumber,
@@ -36,12 +29,9 @@ import type { DecimalType } from '../values/decimal-type.ts';
 import { regexCall } from './spark-regex.ts';
 import { stringCall } from './spark-string.ts';
 import { sparkHashCall } from './spark-hash.ts';
-import {
-  dateValue,
-  sparkDateScalar,
-} from './spark-scalar-date.ts';
-
-const maximumSequenceLength = 1_000_000;
+import { sparkDateScalar } from './spark-scalar-date.ts';
+import { sequenceCall } from './spark-sequence.ts';
+import type { IcebergFieldType } from '../table-source/source.ts';
 
 const numeric = new Set<SqlType>([
   'integer',
@@ -87,6 +77,76 @@ function collectionCall(
         ),
       }),
     };
+  }
+  if (name === 'named_struct') {
+    arity(name, args, 2, Number.MAX_SAFE_INTEGER);
+    if (args.length % 2 !== 0) {
+      throw invalidArgument('NAMED_STRUCT expects name/value pairs');
+    }
+    requireType(
+      name,
+      args.filter((_, index) => index % 2 === 0),
+      new Set(['string', 'unknown']),
+      'string field names',
+    );
+    return {
+      type: 'struct',
+      evaluate(values) {
+        const fields: Record<string, SqlValue> = {};
+        for (let index = 0; index < values.length; index += 2) {
+          const name = values[index];
+          if (typeof name !== 'string') {
+            throw invalidArgument('NAMED_STRUCT field names must be strings');
+          }
+          if (Object.hasOwn(fields, name)) {
+            throw invalidArgument('NAMED_STRUCT field names must be unique');
+          }
+          fields[name] = values[index + 1] ?? null;
+        }
+        return { kind: 'struct', fields };
+      },
+    };
+  }
+  if (name === 'map') {
+    if (args.length % 2 !== 0) {
+      throw invalidArgument('MAP expects key/value pairs');
+    }
+    return {
+      type: 'map',
+      evaluate(values) {
+        const entries: [SqlValue, SqlValue][] = [];
+        for (let index = 0; index < values.length; index += 2) {
+          const key = values[index];
+          if (key === null || key === undefined) {
+            throw invalidArgument('MAP keys cannot be NULL');
+          }
+          if (entries.some(([existing]) => equal(existing, key) === true)) {
+            throw invalidArgument('MAP keys must be unique');
+          }
+          entries.push([key, values[index + 1] ?? null]);
+        }
+        return { kind: 'map', entries };
+      },
+    };
+  }
+  if (name === 'array_remove') {
+    arity(name, args, 2);
+    requireType(
+      name, args.slice(0, 1), new Set(['list', 'unknown']), 'array',
+    );
+    return strict('list', ([array, sought]) => {
+      const input = requireValue(array, 'Missing ARRAY_REMOVE array');
+      const value = requireValue(sought, 'Missing ARRAY_REMOVE value');
+      if (!isList(input)) {
+        throw invalidArgument('ARRAY_REMOVE expects an array');
+      }
+      return {
+        kind: 'list',
+        elements: input.elements.filter((element) =>
+          equal(element, value) !== true,
+        ),
+      };
+    });
   }
   if (name === 'array_contains') {
     arity(name, args, 2);
@@ -192,16 +252,14 @@ function pmodCall(args: readonly SqlType[]): ScalarCall {
       requireValue(right, 'Missing second pmod value'),
       type,
     );
-    const remainder = arithmetic('%', dividend, divisor, type) as Exclude<
-      SqlValue,
-      null
-    >;
-    if (compare(remainder, 0) >= 0) {
+    const remainder = arithmetic('%', dividend, divisor, type);
+    if (remainder === null) {
+      return null;
+    }
+    if (compare(remainder, 0) >= 0 || compare(divisor, 0) < 0) {
       return remainder;
     }
-    return compare(divisor, 0) >= 0
-      ? arithmetic('+', remainder, divisor, type)
-      : arithmetic('-', remainder, divisor, type);
+    return arithmetic('+', remainder, divisor, type);
   });
 }
 
@@ -267,23 +325,9 @@ function floorCeilCall(
 function signCall(name: string, args: readonly SqlType[]): ScalarCall {
   arity(name, args, 1);
   requireType(name, args, numeric, 'numeric');
-  const type = requireValue(args[0], `Missing ${name} type`);
-  return strict(type === 'string' ? 'double' : type, ([value]) => {
-    const input = requireValue(value, `Missing ${name} value`);
-    if (typeof input === 'string') {
-      return Math.sign(castFloating(input));
-    }
-    if (isDecimal(input)) {
-      return decimal(BigInt(signedBigInt(input.coefficient)));
-    }
-    if (typeof input === 'bigint') {
-      return BigInt(signedBigInt(input));
-    }
-    if (typeof input === 'number') {
-      return Number.isNaN(input) ? input : Math.sign(input);
-    }
-    throw invalidArgument(`${name.toUpperCase()} expects a numeric value`);
-  });
+  return strict('double', ([value]) => Math.sign(floating(
+    requireValue(value, `Missing ${name} value`),
+  )));
 }
 
 function isNanCall(args: readonly SqlType[]): ScalarCall {
@@ -297,175 +341,6 @@ function isNanCall(args: readonly SqlType[]): ScalarCall {
   });
 }
 
-function sequenceEndpoint(
-  value: Exclude<SqlValue, null>,
-  type: SqlType,
-  dateEndpoints: boolean,
-): Exclude<SqlValue, null> {
-  if (dateEndpoints) {
-    return dateValue(value);
-  }
-  if (isTimestamp(value)) {
-    return value;
-  }
-  return timestampText(sqlString(value), type === 'timestamptz');
-}
-
-function sequenceElementType(
-  firstType: SqlType,
-  lastType: SqlType,
-  temporal: boolean,
-): SqlType {
-  if (!temporal) {
-    return arithmeticType('+', firstType, lastType);
-  }
-  if (firstType === 'timestamptz' || lastType === 'timestamptz') {
-    return 'timestamptz';
-  }
-  if (firstType === 'timestamp' || lastType === 'timestamp') {
-    return 'timestamp';
-  }
-  return 'date';
-}
-
-function signedBigInt(value: bigint): number {
-  return Math.sign(Number(value));
-}
-
-function sequenceStepDirection(step: Exclude<SqlValue, null>): number {
-  if (!isInterval(step)) {
-    return compare(step, 0);
-  }
-  if (!isCalendarInterval(step)) {
-    return signedBigInt(step.value);
-  }
-  return signedBigInt(step.months || step.days || step.microseconds);
-}
-
-function defaultSequenceStep(
-  temporal: boolean,
-  start: Exclude<SqlValue, null>,
-  direction: number,
-): Exclude<SqlValue, null> {
-  if (temporal) {
-    return interval(BigInt(direction) * microsPerDay, 'interval day');
-  }
-  return typeof start === 'bigint' ? BigInt(direction) : direction;
-}
-
-function sequenceRows(
-  start: Exclude<SqlValue, null>,
-  stop: Exclude<SqlValue, null>,
-  step: Exclude<SqlValue, null>,
-  resultType: SqlType,
-  direction: number,
-): SqlValue[] {
-  const elements: SqlValue[] = [];
-  let current = start;
-  while (
-    direction > 0
-      ? compare(current, stop) <= 0
-      : compare(current, stop) >= 0
-  ) {
-    if (elements.length >= maximumSequenceLength) {
-      throw invalidArgument(
-        `SEQUENCE exceeds ${maximumSequenceLength} elements`,
-      );
-    }
-    elements.push(current);
-    const next = arithmetic('+', current, step, resultType);
-    if (next === null || compare(next, current) === 0) {
-      throw invalidArgument('SEQUENCE step does not advance the value');
-    }
-    current = next;
-  }
-  return elements;
-}
-
-function evaluateSequence(
-  values: readonly SqlValue[],
-  args: readonly SqlType[],
-  firstType: SqlType,
-  lastType: SqlType,
-  temporal: boolean,
-  elementType: SqlType,
-): SqlValue {
-  const [firstValue, lastValue, stepValue] = values;
-  if (firstValue === null || lastValue === null || stepValue === null) {
-    return null;
-  }
-  const first = requireValue(firstValue, 'Missing sequence start');
-  const last = requireValue(lastValue, 'Missing sequence end');
-  let rawStart: Exclude<SqlValue, null> = first;
-  let rawStop: Exclude<SqlValue, null> = last;
-  if (temporal) {
-    const dateEndpoints = firstType === 'date' && lastType === 'date';
-    rawStart = sequenceEndpoint(first, firstType, dateEndpoints);
-    rawStop = sequenceEndpoint(last, lastType, dateEndpoints);
-  }
-  const start = promoteValue(rawStart, elementType);
-  const stop = promoteValue(rawStop, elementType);
-  const ordering = compare(start, stop);
-  const direction = ordering <= 0 ? 1 : -1;
-  const step = stepValue === undefined
-    ? defaultSequenceStep(temporal, start, direction)
-    : requireValue(stepValue, 'Missing sequence step');
-  const stepDirection = sequenceStepDirection(step);
-  if (stepDirection === 0) {
-    throw invalidArgument('SEQUENCE step cannot be zero');
-  }
-  if ((ordering < 0 && stepDirection < 0) ||
-    (ordering > 0 && stepDirection > 0)) {
-    throw invalidArgument('SEQUENCE step must move toward the end value');
-  }
-  let stepType: SqlType;
-  if (stepValue === undefined) {
-    stepType = temporal ? 'interval day' : firstType;
-  } else {
-    stepType = requireValue(args[2], 'Missing sequence step type');
-  }
-  const resultType = arithmeticType('+', elementType, stepType);
-  return { kind: 'list', elements: sequenceRows(
-    start, stop, step, resultType, direction,
-  ) };
-}
-
-function sequenceCall(args: readonly SqlType[]): ScalarCall {
-  arity('sequence', args, 2, 3);
-  const firstType = requireValue(args[0], 'Missing sequence start type');
-  const lastType = requireValue(args[1], 'Missing sequence end type');
-  const temporalTypes = new Set<SqlType>(['date', 'timestamp', 'timestamptz']);
-  const sequenceNumericTypes = new Set<SqlType>([
-    'integer', 'bigint', 'decimal', 'double', 'unknown',
-  ]);
-  const temporal = temporalTypes.has(firstType) || temporalTypes.has(lastType);
-  if (temporal) {
-    requireType(
-      'sequence', args.slice(0, 2), temporalTypes,
-      'date or timestamp endpoints',
-    );
-    if (args.length === 3 && !isIntervalSqlType(args[2]!)) {
-      throw invalidArgument('SEQUENCE temporal step must be an interval');
-    }
-  } else {
-    requireType(
-      'sequence', args.slice(0, 2), sequenceNumericTypes, 'numeric endpoints',
-    );
-    if (args.length === 3) {
-      requireType(
-        'sequence', args.slice(2), sequenceNumericTypes, 'numeric step',
-      );
-    }
-  }
-  const elementType = sequenceElementType(firstType, lastType, temporal);
-  return {
-    type: 'list',
-    evaluate: (values) => evaluateSequence(
-      values, args, firstType, lastType, temporal, elementType,
-    ),
-  };
-}
-
 export function sparkScalar(
   name: string,
   args: readonly SqlType[],
@@ -473,8 +348,9 @@ export function sparkScalar(
   floatArguments?: readonly boolean[],
   decimalResultType?: DecimalType,
   argumentNames?: readonly string[],
+  argumentFields?: readonly (IcebergFieldType | undefined)[],
 ): ScalarCall | undefined {
-  const hash = sparkHashCall(name, args);
+  const hash = sparkHashCall(name, args, argumentFields);
   if (hash) {
     return hash;
   }
@@ -513,7 +389,9 @@ export function sparkScalar(
     case 'sequence':
       return sequenceCall(args);
     default:
-      return stringCall(name, args, maxStringLength, floatArguments) ??
+      return stringCall(
+        name, args, maxStringLength, floatArguments, argumentFields,
+      ) ??
         regexCall(name, args, maxStringLength, floatArguments);
   }
 }

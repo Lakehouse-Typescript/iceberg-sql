@@ -93,7 +93,7 @@ export interface AppendRequest {
   readonly columns: readonly Column[];
   readonly sourceColumns?: readonly Column[] | undefined;
   readonly rows: AsyncIterable<SqlRow, unknown, unknown>;
-  readonly overwriteByRowFilter?: IcebergPredicate | undefined;
+  readonly overwriteByRowFilter?: IcebergPredicate | true | undefined;
   readonly staticPartitionColumns?: readonly string[] | undefined;
   readonly partitionSpecColumns?: readonly string[] | undefined;
   readonly branch?: string | undefined;
@@ -195,6 +195,12 @@ export interface IcebergField {
 export interface IcebergSnapshotSelection {
   readonly snapshotId?: number | bigint;
   readonly ref?: string;
+  /**
+   * The quoted text of `VERSION AS OF '<digits>'`. When no snapshot has
+   * `snapshotId`, a branch or tag with this name is read instead, so tags
+   * named like dates (`'20241231'`) resolve.
+   */
+  readonly versionName?: string;
   readonly asOf?: Date | number | bigint;
   readonly useSnapshotSchema?: boolean;
 }

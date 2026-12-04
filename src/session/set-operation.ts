@@ -21,6 +21,7 @@ import { hashKey, rowKey } from '../values/values.ts';
 import type { HashKey, SqlRow, SqlValue } from '../values/values.ts';
 import type { ColumnBatch } from '../table-source/source.ts';
 import { setColumn, setPromoter } from './set-column.ts';
+import { canonicalDistinctRow } from '../query/select/select-stream.ts';
 import {
   measureColumnBatches, measureRows, profiled,
 } from '../runtime/profile.ts';
@@ -84,6 +85,9 @@ function setReader<Input>(
   right: Relation,
   { batches, promote, keyOf, rowOf }: SetReader<Input>,
 ) {
+  const output = operation === 'union' && !all
+    ? (value: Input) => canonicalDistinctRow(rowOf(value))
+    : rowOf;
   return async function* (signal?: AbortSignal):
     AsyncGenerator<RowBatch, void, unknown> {
     const read = (input: Relation, accepts?: (key: HashKey) => boolean) =>
@@ -98,7 +102,7 @@ function setReader<Input>(
                 signal,
               )
             : promoted;
-          return mapBatch(accepted, rowOf, signal);
+          return mapBatch(accepted, output, signal);
         },
         signal,
         false,
@@ -240,14 +244,26 @@ export function setRelation(
           async function* concatenate(): AsyncGenerator<
             ColumnBatch, void, unknown
           > {
-            for (const [input, read] of [
-              [left, leftColumnBatches],
-              [right, rightColumnBatches],
-            ] as const) {
-              for await (const { rowCount, vectors } of read!.call(
-                input,
-                signal,
-              )) {
+            const inputs = [
+              {
+                input: left,
+                read: requireValue(
+                  leftColumnBatches,
+                  'Missing left column batch reader',
+                ),
+              },
+              {
+                input: right,
+                read: requireValue(
+                  rightColumnBatches,
+                  'Missing right column batch reader',
+                ),
+              },
+            ];
+            for (const { input, read } of inputs) {
+              for await (
+                const { rowCount, vectors } of read.call(input, signal)
+              ) {
                 yield {
                   rowCount,
                   vectors: vectors.map((vector, index) => {

@@ -77,8 +77,12 @@ test('runs grouped aggregate partitions, ordered HAVING, and packed counts', asy
   } satisfies GroupedRowCounts;
   const transferred = transferColumnPartition(dictionaryCounts);
   assert.equal(transferred.length, 3);
-  assert(transferred.includes(dictionaryCounts.columns[0]!.values.buffer));
-  assert(transferred.includes(dictionaryCounts.columns[0]!.indices!.buffer));
+  const dictionaryColumn = dictionaryCounts.columns[0];
+  assert(dictionaryColumn);
+  const dictionaryIndices = dictionaryColumn.indices;
+  assert(dictionaryIndices);
+  assert(transferred.includes(dictionaryColumn.values.buffer));
+  assert(transferred.includes(dictionaryIndices.buffer));
 
   const ordered = input(
     'SELECT id, COUNT(*) FROM t GROUP BY id HAVING id = 2',

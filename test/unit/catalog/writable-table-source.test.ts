@@ -390,7 +390,9 @@ test('validates partition writes and forwards optional Iceberg capabilities', as
 
   const invalidColumn = fixture({ partitionSpec });
   const invalidColumnProvider = writableIcebergSource(invalidColumn.table);
-  await assert.rejects(invalidColumnProvider.replacePartitions!({
+  const replaceInvalidColumn = invalidColumnProvider.replacePartitions;
+  assert(replaceInvalidColumn);
+  await assert.rejects(replaceInvalidColumn({
     columns: [{ name: 'id', type: 'bigint' }],
     rows: inputRows([[1n]]),
     partitionSpecColumns: ['label'],
@@ -399,7 +401,9 @@ test('validates partition writes and forwards optional Iceberg capabilities', as
   const noMetadata = fixture();
   Reflect.deleteProperty(noMetadata.table, 'metadata');
   const noMetadataProvider = writableIcebergSource(noMetadata.table);
-  await assert.rejects(noMetadataProvider.replacePartitions!({
+  const replaceWithoutMetadata = noMetadataProvider.replacePartitions;
+  assert(replaceWithoutMetadata);
+  await assert.rejects(replaceWithoutMetadata({
     columns: [{ name: 'id', type: 'bigint' }],
     rows: inputRows([[1n]]),
     partitionSpecColumns: ['id'],
@@ -425,8 +429,9 @@ test('validates partition writes and forwards optional Iceberg capabilities', as
   }), { sqlCode: 'UNSUPPORTED_FEATURE' });
 
   const stableLocation = fixture();
-  stableLocation.table.createRef = async () =>
-    Object.create(stableLocation.table) as IcebergMutationTable;
+  stableLocation.table.createRef = async () => ({
+    ...stableLocation.table,
+  });
   const stableProvider = writableIcebergSource(stableLocation.table);
   const result = await stableProvider.manage?.({
     type: 'create-ref', name: 'existing', ref: 'branch', ifNotExists: true,

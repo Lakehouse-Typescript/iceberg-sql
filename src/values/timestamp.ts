@@ -1,4 +1,5 @@
 import { invalidArgument } from '../shared/errors.ts';
+import { requireValue } from '../shared/require-value.ts';
 import {
   maximumTimestampPrecision,
   maximumHourOfDay,
@@ -138,11 +139,11 @@ export function timestamp(
   if (!match) {
     throw invalidArgument(`Invalid timestamp: ${value}`);
   }
-  const year = match[1]!;
-  const month = match[2]!;
-  const day = match[3]!;
-  const hours = match[4]!;
-  const minutes = match[5]!;
+  const year = requireValue(match[1], 'Missing timestamp year');
+  const month = requireValue(match[2], 'Missing timestamp month');
+  const day = requireValue(match[3], 'Missing timestamp day');
+  const hours = requireValue(match[4], 'Missing timestamp hour');
+  const minutes = requireValue(match[5], 'Missing timestamp minute');
   const [
     , , , , , ,
     seconds = '00',
@@ -154,6 +155,10 @@ export function timestamp(
     zoneSecond = '00',
   ] = match;
   const zoned = zone !== undefined;
+  const offsetSeconds =
+    Number(zoneHour) * secondsPerHour +
+    Number(zoneMinute) * secondsPerMinute +
+    Number(zoneSecond);
   const time = `${year}-${month.padStart(2, '0')}-${day.padStart(2, '0')}` +
     `T${hours.padStart(2, '0')}:${minutes.padStart(2, '0')}:` +
     seconds.padStart(2, '0');
@@ -165,15 +170,12 @@ export function timestamp(
     zoned !== (withTimeZone ?? zoned) ||
     Number(zoneHour) > maximumHourOfDay ||
     Number(zoneMinute) > maximumMinuteOrSecond ||
-    Number(zoneSecond) > maximumMinuteOrSecond
+    Number(zoneSecond) > maximumMinuteOrSecond ||
+    offsetSeconds > 18 * secondsPerHour
   ) {
     throw invalidArgument(`Invalid timestamp: ${value}`);
   }
-  const offset = BigInt(
-    Number(zoneHour) * secondsPerHour +
-      Number(zoneMinute) * secondsPerMinute +
-      Number(zoneSecond),
-  );
+  const offset = BigInt(offsetSeconds);
   const nanos =
     BigInt(milliseconds) * nanosecondsPerMillisecond +
     BigInt(fraction.padEnd(maximumTimestampPrecision, '0'));
@@ -196,7 +198,7 @@ export function timestampText(
       throw invalidArgument(`Invalid timestamp: ${value}`);
     }
     try {
-      const zone = namedZone[1]!;
+      const zone = requireValue(namedZone[1], 'Missing timestamp zone');
       const offset = prefixedZoneOffset(zone) ?? zoneOffset(local, zone);
       input = withTimeZone ? local + offset : local;
     } catch {
@@ -284,8 +286,10 @@ function zoneOffset(localText: string, zone: string): string {
   // Ambiguous wall times use the earlier instant; gaps use the old offset.
   const earlier = valid.length
     ? Math.min(...valid.map(({ instant }) => instant))
-    : candidates.find(({ actualOffset, offset }) => actualOffset > offset)!
-        .instant;
+    : requireValue(
+      candidates.find(({ actualOffset, offset }) => actualOffset > offset),
+      'Missing daylight saving gap offset',
+    ).instant;
   const offset = localMilliseconds - earlier;
   const seconds = Math.trunc(offset / 1_000);
   const magnitude = Math.abs(seconds);

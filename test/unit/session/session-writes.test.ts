@@ -173,7 +173,7 @@ test('validates write targets, required columns, and source width', async () => 
       "SELECT 1, 'label'",
   ), {
     sqlCode: 'INVALID_ARGUMENT',
-    message: 'PARTITION columns must be unique: id',
+      message: 'PARTITION columns must be unique: ID',
   });
   await assert.rejects(db.execute(
     'INSERT OVERWRITE TABLE required_items PARTITION (missing) SELECT 1',
@@ -329,10 +329,20 @@ test('writes static partition values and scoped overwrite filters', async () => 
     'id', 'day', 'amount',
   ]);
   assert.deepEqual(request.staticPartitionColumns, ['day', 'amount']);
-  assert.equal(request.overwriteByRowFilter?.op, 'and');
+  assert(request.overwriteByRowFilter && request.overwriteByRowFilter !== true);
+  assert.equal(request.overwriteByRowFilter.op, 'and');
   assert.deepEqual(writtenRows, [[
     1, date('2024-01-01'), decimal('1.20'),
   ]]);
+
+  await db.execute(
+    "INSERT OVERWRITE TABLE items PARTITION (day = DATE '2024-01-01', " +
+      'amount) SELECT 1, 1.20',
+  );
+  assert.equal(request.overwriteByRowFilter, undefined);
+  assert.deepEqual(request.partitionSpecColumns, ['day', 'amount']);
+  assert.deepEqual(request.staticPartitionColumns, ['day']);
+  assert.deepEqual(writtenRows, [[1, decimal('1.20'), date('2024-01-01')]]);
 });
 
 test('validates static partition values and nullable partition columns', async () => {
@@ -362,7 +372,10 @@ test('validates static partition values and nullable partition columns', async (
   assert.deepEqual(filter, { op: 'is-null', column: ['day'] });
   assert.deepEqual(writtenRows, [[1, null]]);
 
-  for (const [sql, expected] of [
+  const invalidPartitionCases: readonly (readonly [string, {
+    sqlCode: 'COLUMN_NOT_FOUND' | 'INVALID_ARGUMENT';
+    message?: string | RegExp;
+  }])[] = [
     [
       "INSERT OVERWRITE TABLE items PARTITION (missing = 1) SELECT 1",
       { sqlCode: 'COLUMN_NOT_FOUND' },
@@ -402,7 +415,8 @@ test('validates static partition values and nullable partition columns', async (
         message: /omits dynamic PARTITION column: day/,
       },
     ],
-  ] as const) {
+  ];
+  for (const [sql, expected] of invalidPartitionCases) {
     await assert.rejects(db.execute(sql), expected);
   }
 

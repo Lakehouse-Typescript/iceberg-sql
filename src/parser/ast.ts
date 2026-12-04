@@ -157,7 +157,7 @@ export interface InsertStatement {
   branch?: string | undefined;
   columns?: Name[] | undefined;
   source: SelectStatement;
-  overwrite?: 'partitions' | undefined;
+  overwrite?: 'partitions' | 'table' | undefined;
   staticPartitions?: { column: Name; value: Expr }[] | undefined;
   partitionColumns?: Name[] | undefined;
 }
@@ -244,6 +244,7 @@ export interface SelectFromStatement extends QueryTail {
 export interface GroupBy {
   items: GroupingItem[];
   columns?: Expr[] | undefined;
+  correlationKeys?: Expr[] | undefined;
 }
 
 export type GroupingItem = Expr | GroupingClause;

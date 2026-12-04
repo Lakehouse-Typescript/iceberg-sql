@@ -177,8 +177,8 @@ function scanOptions(
   return {
     ...snapshot,
     columns,
-    where: where && requireIcebergPredicate(where),
-    signal,
+    ...(where && { where: requireIcebergPredicate(where) }),
+    ...(signal && { signal }),
     ...(decimalRepresentation && { decimalRepresentation }),
   };
 }
@@ -343,6 +343,28 @@ function metadataSource(
   };
 }
 
+/**
+ * Resolves `VERSION AS OF '<digits>'`: a snapshot ID when one exists,
+ * otherwise a branch or tag of that name, as tags named like dates are.
+ */
+function namedVersion(
+  table: IcebergScanTable,
+  { versionName, ...selection }: IcebergSnapshotSelection,
+): IcebergSnapshotSelection {
+  if (versionName === undefined || selection.snapshotId === undefined) {
+    return selection;
+  }
+  const metadata = table.metadata;
+  const id = BigInt(selection.snapshotId);
+  const known = metadata?.snapshots?.some((snapshot) =>
+    BigInt(snapshot['snapshot-id']) === id) ?? true;
+  if (known || metadata?.refs?.[versionName] === undefined) {
+    return selection;
+  }
+  const { snapshotId: _unused, ...rest } = selection;
+  return { ...rest, ref: versionName };
+}
+
 export function icebergSource(
   table: IcebergScanTable,
   options?: IcebergSourceOptions,
@@ -436,7 +458,10 @@ export function icebergSource(
     }),
     ...(countRows && { countRows }),
     atSnapshot(selection) {
-      return icebergSource(table, { ...selection, fields: projection });
+      return icebergSource(table, {
+        ...namedVersion(table, selection),
+        fields: projection,
+      });
     },
     ...((table.scanChanges || table.scanAppends) && {
       snapshotRange(kind, range) {

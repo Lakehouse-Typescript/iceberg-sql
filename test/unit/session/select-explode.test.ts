@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { memoryTable, SqlSession } from '../../../src/index.ts';
+import type { SqlList, SqlMap } from '../../../src/values/values.ts';
 
-const items = { kind: 'list' as const, elements: [3, 4] };
-const attributes = {
-  kind: 'map' as const,
+const items: SqlList = { kind: 'list', elements: [3, 4] };
+const attributes: SqlMap = {
+  kind: 'map',
   entries: [['a', 1], ['b', 2]],
 };
 

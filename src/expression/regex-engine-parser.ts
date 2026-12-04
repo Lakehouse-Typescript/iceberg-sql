@@ -19,6 +19,7 @@ import {
   supplementaryCodePointBase,
   supplementaryCodePointUtf16Length,
 } from '../shared/unicode-constants.ts';
+import { requireValue } from '../shared/require-value.ts';
 
 export class Parser {
   readonly groupNames = new Map<string, number>();
@@ -78,7 +79,7 @@ export class Parser {
       nodes.push(this.sequence());
     }
     return nodes.length === 1
-      ? nodes[0]!
+      ? requireValue(nodes[0], 'Missing regular expression node')
       : { kind: 'alternate', nodes };
   }
 
@@ -92,7 +93,7 @@ export class Parser {
       return { kind: 'empty' };
     }
     return nodes.length === 1
-      ? nodes[0]!
+      ? requireValue(nodes[0], 'Missing regular expression node')
       : { kind: 'sequence', nodes };
   }
 

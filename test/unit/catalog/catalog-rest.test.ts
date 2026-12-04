@@ -11,7 +11,10 @@ import type {
   SqlTableIdentifier,
 } from '../../../src/index.ts';
 import type {
+  CatalogView,
   CatalogTable,
+  SqlTableDefinition,
+  SqlViewDefinition,
 } from '../../../src/iceberg/catalog/catalog.ts';
 import type {
   IcebergScanOptions,
@@ -94,6 +97,7 @@ test('pins REST reads to the metadata returned by a write', async () => {
     expectedSpecId?: number;
   })[] = [];
   const creationCalls: unknown[][] = [];
+  const tableListings: unknown[][] = [];
   const before = table('before', 9n, scanSnapshots, countSnapshots);
   const latest = table('latest', 11n, scanSnapshots, countSnapshots);
   const publishedSchema = {
@@ -115,7 +119,10 @@ test('pins REST reads to the metadata returned by a write', async () => {
     async *listNamespaces() {
       yield ['default'];
     },
-    listTables: () => [],
+    listTables(namespace, options) {
+      tableListings.push([namespace, options]);
+      return [{ namespace: ['default'], name: 'items' }];
+    },
     createNamespace(namespace, properties, options) {
       creationCalls.push([namespace, properties, options]);
     },
@@ -170,14 +177,19 @@ test('pins REST reads to the metadata returned by a write', async () => {
     ['default'],
   ]);
   const signal = new AbortController().signal;
+  assert.deepEqual(
+    await Array.fromAsync(await rest.listTables(['default'], { signal })),
+    [{ namespace: ['default'], name: 'items' }],
+  );
+  assert.deepEqual(tableListings, [[['default'], { signal }]]);
   await rest.createNamespace?.(['default', 'analytics'], { signal });
   await rest.createTable?.(
     id,
     { schema: { type: 'struct', 'schema-id': 0, fields: [] } },
     { signal },
   );
-  const definition = {
-    schema: { type: 'struct' as const, 'schema-id': 0, fields: [] },
+  const definition: SqlTableDefinition = {
+    schema: { type: 'struct', 'schema-id': 0, fields: [] },
   };
   await rest.createTableAs?.(id, definition, emptyRows(), { signal });
   await rest.createOrReplaceTableAs?.(id, definition, emptyRows(), { signal });
@@ -256,6 +268,89 @@ test('pins REST reads to the metadata returned by a write', async () => {
     { signal, expectedSpecId: 0 },
     { signal, expectedSpecId: 3 },
   ]);
+});
+
+test('adapts optional REST view and drop operations with cancellation', async () => {
+  const view: CatalogView = {
+    metadataLocation: 'view.metadata.json',
+    metadata: {
+      'view-uuid': 'view-id',
+      'format-version': 1,
+      location: 'view',
+      schemas: [{ type: 'struct', 'schema-id': 0, fields: [] }],
+      'current-version-id': 1,
+      versions: [{
+        'version-id': 1,
+        'schema-id': 0,
+        representations: [{
+          type: 'sql', dialect: 'iceberg-sql', sql: 'SELECT 1',
+        }],
+        'default-namespace': [],
+      }],
+    },
+  };
+  const definition: SqlViewDefinition = {
+    schema: { type: 'struct', 'schema-id': 0, fields: [] },
+    representations: [{
+      type: 'sql', dialect: 'iceberg-sql', sql: 'SELECT 1',
+    }],
+  };
+  const calls: string[] = [];
+  const reason = new Error('cancelled REST catalog operation');
+  let abortNext: AbortController | undefined;
+  const maybeAbort = () => {
+    abortNext?.abort(reason);
+    abortNext = undefined;
+  };
+  const catalog: IcebergRestCatalog = {
+    listNamespaces: () => [],
+    listTables: () => [],
+    async loadTable() {
+      return { schema: { fields: [] }, async *scanColumns() {} };
+    },
+    async dropTable() {
+      calls.push('drop');
+      maybeAbort();
+    },
+    async loadView() {
+      calls.push('load-view');
+      maybeAbort();
+      return view;
+    },
+    async createView() {
+      calls.push('create-view');
+      maybeAbort();
+      return view;
+    },
+  };
+  const rest = icebergRestCatalog(catalog);
+  const drop = rest.dropTable;
+  const loadView = rest.loadView;
+  const createView = rest.createView;
+  assert(drop && loadView && createView);
+
+  assert.equal(await drop(id), true);
+  assert.equal(await loadView(id), view);
+  assert.equal(await createView(id, definition), view);
+  const signal = new AbortController().signal;
+  assert.equal(await loadView(id, { signal }), view);
+  assert.deepEqual(calls, ['drop', 'load-view', 'create-view', 'load-view']);
+
+  const operations: readonly (
+    (options: SqlOperationOptions) => Promise<unknown>
+  )[] = [
+    async (options) => await drop(id, options),
+    async (options) => await loadView(id, options),
+    async (options) => await createView(id, definition, options),
+  ];
+  for (const operation of operations) {
+    const controller = new AbortController();
+    abortNext = controller;
+    await assert.rejects(
+      async () => await operation({ signal: controller.signal }),
+      (error: unknown) => error === reason,
+    );
+  }
 });
 
 test('uses the published schema while pinning a post-schema-write snapshot', async () => {
@@ -611,5 +706,5 @@ test('passes options through non-generator REST namespace listings', async () =>
     await Array.fromAsync(await rest.listNamespaces([], { signal })),
     [['default']],
   );
-  assert.deepEqual(calls, [[[], { signal }, undefined]]);
+  assert.deepEqual(calls, [[[], undefined, { signal }]]);
 });

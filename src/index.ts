@@ -56,6 +56,7 @@ export {
 export type {
   IcebergLocalCatalog,
   IcebergRestCatalog,
+  IcebergRestCatalogOptions,
   CatalogTable,
   PublishedTable,
   SqlCatalog,

@@ -32,6 +32,20 @@ import {
   runV4TableAction,
 } from '../../../src/iceberg/write/table-command-v4.ts';
 
+type AdminTestTable = IcebergTableAdmin<string> &
+  Pick<IcebergScanTable, 'metadata' | 'schema' | 'scanColumns'>;
+
+const emptyScan: Pick<IcebergScanTable, 'scanColumns'> = {
+  async *scanColumns() {},
+};
+
+function requireActionResult(
+  result: Promise<unknown> | undefined,
+): Promise<unknown> {
+  assert(result);
+  return result;
+}
+
 function expression(sql: string): Expr {
   const statement = parseSql(`SELECT ${sql}`);
   assert.equal(statement.type, 'select');
@@ -56,8 +70,8 @@ function alterAction(sql: string): TableAction {
 
 test('retries frozen v4 constraint metadata with mutable edit copies', async () => {
   const attempts: (readonly SqlConstraintEdit[])[] = [];
-  const table: IcebergTableAdmin<string> &
-    Pick<IcebergScanTable, 'metadata' | 'schema'> = {
+  const table: AdminTestTable = {
+    ...emptyScan,
       schema: {
         fields: [{ id: 1, name: 'id', type: 'long', required: true }],
       },
@@ -142,8 +156,8 @@ test('retries frozen v4 constraint metadata with mutable edit copies', async () 
 test('copies existing CHECK constraints when retrying a constraint write', async () => {
   const attempts: (readonly SqlConstraintEdit[])[] = [];
   const expression = { type: 'literal', value: true };
-  const table: IcebergTableAdmin<string> &
-    Pick<IcebergScanTable, 'metadata' | 'schema'> = {
+  const table: AdminTestTable = {
+    ...emptyScan,
       metadata: {
         'format-version': 4,
         constraints: [{
@@ -201,8 +215,8 @@ test('does not retry constraint writes for unrelated failures', async () => {
     new TypeError('unrelated metadata error'),
   ]) {
     let attempts = 0;
-    const table: IcebergTableAdmin<string> &
-      Pick<IcebergScanTable, 'metadata' | 'schema'> = {
+    const table: AdminTestTable = {
+      ...emptyScan,
         metadata: {
           'format-version': 4,
           constraints: [{
@@ -460,8 +474,8 @@ test('stores literal and current-timestamp Iceberg defaults by format version', 
 
 test('normalizes v4 schema edits and applies column defaults', async () => {
   const edits: unknown[] = [];
-  const table: IcebergTableAdmin<string> &
-    Pick<IcebergScanTable, 'metadata' | 'schema'> = {
+  const table: AdminTestTable = {
+    ...emptyScan,
       schema: {
         fields: [
           { id: 1, name: 'ID', type: 'long', required: true },
@@ -546,8 +560,8 @@ test('normalizes v4 schema edits and applies column defaults', async () => {
 
 test('covers schema metadata fallbacks and optional v4 edit methods', async () => {
   const edits: unknown[] = [];
-  const schemaLess: IcebergTableAdmin<string> &
-    Pick<IcebergScanTable, 'metadata' | 'schema'> = {
+  const schemaLess: AdminTestTable = {
+    ...emptyScan,
       metadata: { 'format-version': 4 },
       async updateSchema(edit) {
         edit({
@@ -570,8 +584,8 @@ test('covers schema metadata fallbacks and optional v4 edit methods', async () =
   const expectedEdits: unknown = [['rename', 'missing', 'next']];
   assert.deepEqual(edits, expectedEdits);
 
-  const fromSchemas: IcebergTableAdmin<string> &
-    Pick<IcebergScanTable, 'metadata' | 'schema'> = {
+  const fromSchemas: AdminTestTable = {
+    ...emptyScan,
       metadata: {
         'format-version': 4,
         'current-schema-id': 2,
@@ -628,8 +642,8 @@ test('covers schema metadata fallbacks and optional v4 edit methods', async () =
     ['default', 'canonical', null],
   ]);
 
-  const ambiguous: IcebergTableAdmin<string> &
-    Pick<IcebergScanTable, 'metadata' | 'schema'> = {
+  const ambiguous: AdminTestTable = {
+    ...emptyScan,
       schema: {
         fields: [
           { id: 1, name: 'duplicate', type: 'long' },
@@ -645,6 +659,7 @@ test('covers schema metadata fallbacks and optional v4 edit methods', async () =
     alterAction('DROP COLUMN duplicate'),
   ), { sqlCode: 'AMBIGUOUS_COLUMN' });
   assert.throws(() => runV4TableAction({
+    ...emptyScan,
     schema: { fields: [{ id: 1, name: 'canonical', type: 'string' }] },
     metadata: { 'format-version': 2 },
   }, {
@@ -653,8 +668,8 @@ test('covers schema metadata fallbacks and optional v4 edit methods', async () =
     value: expression("'x'"),
   }), { sqlCode: 'UNSUPPORTED_FEATURE' });
 
-  const noDefaultEditor: IcebergTableAdmin<string> &
-    Pick<IcebergScanTable, 'metadata' | 'schema'> = {
+  const noDefaultEditor: AdminTestTable = {
+    ...emptyScan,
       schema: {
         fields: [{ id: 1, name: 'canonical', type: 'string' }],
       },
@@ -684,7 +699,7 @@ test('covers schema metadata fallbacks and optional v4 edit methods', async () =
   await assert.rejects(updatedDefault.result, {
     sqlCode: 'UNSUPPORTED_FEATURE',
   });
-  assert.equal(runV4TableAction({}, {
+  assert.equal(runV4TableAction({ ...emptyScan }, {
     type: 'upgrade', formatVersion: 4,
   }).handled, true);
   assert.throws(() => runV4TableAction(schemaLess, {
@@ -700,7 +715,8 @@ test('covers schema metadata fallbacks and optional v4 edit methods', async () =
   });
 
   let upgraded = false;
-  const upgradeTable: IcebergTableAdmin<string> = {
+  const upgradeTable: AdminTestTable = {
+    ...emptyScan,
     async upgrade(version, options) {
       upgraded = version === 4 && options?.signal === undefined;
       return 'updated';
@@ -712,8 +728,8 @@ test('covers schema metadata fallbacks and optional v4 edit methods', async () =
   assert.equal(await upgrade.result, 'updated');
   assert.equal(upgraded, true);
 
-  const defaultVersionTable: IcebergTableAdmin<string> &
-    Pick<IcebergScanTable, 'schema' | 'metadata'> = {
+  const defaultVersionTable: AdminTestTable = {
+    ...emptyScan,
       schema: { fields: [{ id: 1, name: 'value', type: 'long' }] },
       async updateSchema() { return 'updated'; },
     };
@@ -728,8 +744,8 @@ test('covers schema metadata fallbacks and optional v4 edit methods', async () =
     value: expression('1'),
   }), { sqlCode: 'UNSUPPORTED_FEATURE' });
 
-  const legacyMetadata: IcebergTableAdmin<string> &
-    Pick<IcebergScanTable, 'metadata' | 'schema'> = {
+  const legacyMetadata: AdminTestTable = {
+    ...emptyScan,
       metadata: {
         'format-version': 4,
         schema: { fields: [{ id: 3, name: 'legacy', type: 'long' }] },
@@ -769,8 +785,8 @@ test('retries constraint edits when timestamp metadata is a getter', async () =>
     enumerable: true,
     get: () => 1,
   });
-  const table: IcebergTableAdmin<string> &
-    Pick<IcebergScanTable, 'metadata' | 'schema'> = {
+  const table: AdminTestTable = {
+    ...emptyScan,
       metadata: {
         'format-version': 4,
         constraints: [constraint],
@@ -792,8 +808,8 @@ test('retries constraint edits when timestamp metadata is a getter', async () =>
 
 test('applies v4 constraint changes and reports unsupported schema capabilities', async () => {
   const edits: unknown[] = [];
-  const table: IcebergTableAdmin<string> &
-    Pick<IcebergScanTable, 'metadata' | 'schema'> = {
+  const table: AdminTestTable = {
+    ...emptyScan,
       schema: {
         fields: [{ id: 1, name: 'id', type: 'long', required: true }],
       },
@@ -844,14 +860,20 @@ test('applies v4 constraint changes and reports unsupported schema capabilities'
     [{ action: 'remove', name: 'valid_id' }],
   ]);
 
-  const absent = runV4TableAction({}, { type: 'drop-constraint', name: 'key' });
+  const absent = runV4TableAction(
+    { ...emptyScan },
+    { type: 'drop-constraint', name: 'key' },
+  );
   assert.equal(absent.handled, true);
-  assert.throws(() => runV4TableAction({ metadata: { 'format-version': 4 } }, {
+  assert.throws(() => runV4TableAction({
+    ...emptyScan,
+    metadata: { 'format-version': 4 },
+  }, {
     type: 'add-constraint', constraint: {
       type: 'unique', name: 'key', columns: ['id'], enforced: true,
     },
   }), { sqlCode: 'INVALID_OPERATION' });
-  assert.equal(runV4TableAction({}, {
+  assert.equal(runV4TableAction({ ...emptyScan }, {
     type: 'set-properties', properties: { owner: 'test' },
   }).handled, false);
 });
@@ -891,9 +913,10 @@ function admin(
 ) {
   const calls: unknown[] = [];
   const table: IcebergTableAdmin<string> &
-    Pick<IcebergScanTable, 'metadata' | 'schema'> = {
+    Pick<IcebergScanTable, 'metadata' | 'schema' | 'scanColumns'> = {
       schema,
       metadata,
+      async *scanColumns() {},
       async updatePartitionSpec(fields, options) {
         calls.push(['partition', fields, options]);
         return 'updated';
@@ -904,6 +927,10 @@ function admin(
       },
       async createRef(name, id, type, ifNotExists, options) {
         calls.push(['ref', name, id, type, ifNotExists, options]);
+        return 'updated';
+      },
+      async removeRef(name, options) {
+        calls.push(['remove-ref', name, options]);
         return 'updated';
       },
       async updateProperties(properties, removals, options) {
@@ -1022,6 +1049,22 @@ test('resolves named and positional Iceberg system procedure calls', () => {
     catalog: undefined,
   });
   assert.deepEqual(resolveProcedure(call(
+    "CALL system.expire_snapshots(" +
+      "table => 'events', clean_expired_metadata => TRUE)",
+  ), []), {
+    target: { name: 'events' },
+    action: {
+      type: 'expire',
+      options: {
+        olderThan: undefined,
+        retainLast: undefined,
+        cleanupLevel: 'all',
+        cleanExpiredMetadata: true,
+      },
+    },
+    catalog: undefined,
+  });
+  assert.deepEqual(resolveProcedure(call(
     "CALL system.rewrite_manifests(table => 'events')",
   ), []), {
     target: { name: 'events' },
@@ -1087,6 +1130,14 @@ test('rejects malformed procedure paths and arguments', () => {
   assert.throws(() => resolveProcedure(call(
     "CALL system.expire_snapshots(table => 'events', retain_last => 0)",
   ), []), /retain_last must be a positive/);
+  assert.throws(() => resolveProcedure(call(
+    "CALL system.expire_snapshots(" +
+      "table => 'events', cleanup_level => 'unsupported')",
+  ), []), /cleanup_level must be none, metadata-only, or all/);
+  assert.throws(() => resolveProcedure(call(
+    "CALL system.expire_snapshots(" +
+      "table => 'events', clean_expired_metadata => 1)",
+  ), []), /Expected a boolean for clean_expired_metadata/);
   assert.throws(() => resolveProcedure(call(
     "CALL system.fast_forward('events', '', 'candidate')",
   ), []), /Expected a string for branch/);
@@ -1207,6 +1258,42 @@ test('evolves partition specs and resolves references for table actions', async 
     type: 'create-ref', name: 'missing_ref', ref: 'tag', ifNotExists: false,
     version: expression("'missing'"),
   }, []), /existing snapshot/);
+
+  const sourceIds = admin({
+    'format-version': 2,
+    'partition-specs': [{
+      'spec-id': 0,
+      fields: [{
+        'field-id': 1000,
+        'source-ids': [2],
+        name: 'event_day',
+        transform: 'day',
+      }],
+    }],
+  });
+  await runTableAction(sourceIds.table, {
+    type: 'drop-partition',
+    name: { transform: 'days', source: 'event_time' },
+  }, []);
+  assert.deepEqual(sourceIds.calls[0], [
+    'partition', [], { signal: undefined },
+  ]);
+  const multipleSourceIds = admin({
+    'format-version': 2,
+    'partition-specs': [{
+      'spec-id': 0,
+      fields: [{
+        'field-id': 1000,
+        'source-ids': [2, 1],
+        name: 'event_day',
+        transform: 'day',
+      }],
+    }],
+  });
+  assert.throws(() => runTableAction(multipleSourceIds.table, {
+    type: 'drop-partition',
+    name: { transform: 'days', source: 'event_time' },
+  }, []), { sqlCode: 'COLUMN_NOT_FOUND' });
 });
 
 test('dispatches maintenance, property, rollback, and branch actions', async () => {
@@ -1214,6 +1301,7 @@ test('dispatches maintenance, property, rollback, and branch actions', async () 
   const actions: readonly TableAction[] = [
     { type: 'upgrade', formatVersion: 4 },
     { type: 'set-properties', properties: { owner: 'analytics' } },
+    { type: 'drop-ref', name: 'release', ref: 'tag', ifExists: false },
     { type: 'fast-forward', branch: 'main', to: 'candidate' },
     { type: 'rollback', id: 7n },
     { type: 'rollback-to-time', at: 1234n },
@@ -1231,6 +1319,7 @@ test('dispatches maintenance, property, rollback, and branch actions', async () 
   assert.deepEqual(calls, [
     ['upgrade', 4, { signal: undefined }],
     ['properties', { owner: 'analytics' }, [], { signal: undefined }],
+    ['remove-ref', 'release', { signal: undefined }],
     ['fast-forward', 'main', 'candidate', { signal: undefined }],
     ['rollback', 7n, { signal: undefined }],
     ['rollback-to-time', 1234n, { signal: undefined }],
@@ -1273,6 +1362,15 @@ test('uses format-one void partition fields and rejects unavailable actions', as
   assert.throws(() => runTableAction(noSnapshot.table, {
     type: 'create-ref', name: 'bad', ref: 'tag', ifNotExists: false,
   }, []), /existing snapshot/);
+  const wrongReferenceType = admin();
+  assert.throws(() => runTableAction(wrongReferenceType.table, {
+    type: 'drop-ref', name: 'release', ref: 'branch', ifExists: false,
+  }, []), { sqlCode: 'INVALID_ARGUMENT' });
+  const absentReference = admin();
+  assert.equal(await runTableAction(absentReference.table, {
+    type: 'drop-ref', name: 'missing', ref: 'tag', ifExists: true,
+  }, []), absentReference.table);
+  assert.deepEqual(absentReference.calls, []);
 });
 
 test('updates v4 column types and validates required-column changes', async () => {
@@ -1363,27 +1461,27 @@ test('updates v4 column types and validates required-column changes', async () =
       },
     };
   await assert.rejects(
-    runV4TableAction(noSchemaEditor, {
+    requireActionResult(runV4TableAction(noSchemaEditor, {
       type: 'update-column-type', column: 'id', dataType: { name: 'string' },
-    }).result,
+    }).result),
     { sqlCode: 'UNSUPPORTED_FEATURE', message: /type promotion/ },
   );
   await assert.rejects(
-    runV4TableAction(noSchemaEditor, {
+    requireActionResult(runV4TableAction(noSchemaEditor, {
       type: 'set-column-nullability', column: 'id', required: false,
-    }).result,
+    }).result),
     { sqlCode: 'UNSUPPORTED_FEATURE', message: /optional columns/ },
   );
   await assert.rejects(
-    runV4TableAction(noSchemaEditor, {
+    requireActionResult(runV4TableAction(noSchemaEditor, {
       type: 'set-column-nullability', column: 'id', required: true,
-    }).result,
+    }).result),
     { sqlCode: 'UNSUPPORTED_FEATURE', message: /required columns/ },
   );
   await assert.rejects(
-    runV4TableAction(noSchemaEditor, {
+    requireActionResult(runV4TableAction(noSchemaEditor, {
       type: 'set-column-nullability', column: 'label', required: true,
-    }).result,
+    }).result),
     { sqlCode: 'UNSUPPORTED_FEATURE', message: /required columns/ },
   );
   assert.throws(() => runV4TableAction(table, {
@@ -1400,9 +1498,9 @@ test('updates v4 column types and validates required-column changes', async () =
     },
   };
   await assert.rejects(
-    runV4TableAction(nullRows, {
+    requireActionResult(runV4TableAction(nullRows, {
       type: 'set-column-nullability', column: 'label', required: true,
-    }).result,
+    }).result),
     { sqlCode: 'INVALID_ARGUMENT', message: /contains NULL values/ },
   );
   const shortRows = {
@@ -1413,17 +1511,17 @@ test('updates v4 column types and validates required-column changes', async () =
     },
   };
   await assert.rejects(
-    runV4TableAction(shortRows, {
+    requireActionResult(runV4TableAction(shortRows, {
       type: 'set-column-nullability', column: 'label', required: true,
-    }).result,
+    }).result),
     { sqlCode: 'INVALID_RESPONSE', message: /Missing values/ },
   );
   const controller = new AbortController();
   controller.abort();
   await assert.rejects(
-    runV4TableAction(table, {
+    requireActionResult(runV4TableAction(table, {
       type: 'set-column-nullability', column: 'label', required: true,
-    }, controller.signal).result,
+    }, controller.signal).result),
     { name: 'AbortError' },
   );
   const afterScanController = new AbortController();
@@ -1437,9 +1535,9 @@ test('updates v4 column types and validates required-column changes', async () =
     },
   };
   await assert.rejects(
-    runV4TableAction(cancelledScan, {
+    requireActionResult(runV4TableAction(cancelledScan, {
       type: 'set-column-nullability', column: 'label', required: true,
-    }, afterScanController.signal).result,
-    (error) => error === afterScanReason,
+    }, afterScanController.signal).result),
+    (error: unknown) => error === afterScanReason,
   );
 });

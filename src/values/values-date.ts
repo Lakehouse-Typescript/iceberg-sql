@@ -1,4 +1,5 @@
 import { invalidArgument } from '../shared/errors.ts';
+import { requireValue } from '../shared/require-value.ts';
 import { timestampText } from './timestamp.ts';
 import type { SqlDate } from './values-core.ts';
 
@@ -36,7 +37,7 @@ function validCivilDate(year: bigint, month: number, day: number): boolean {
     31, leap ? 29 : 28, 31, 30, 31, 30,
     31, 31, 30, 31, 30, 31,
   ][month - 1];
-  return day <= monthLength!;
+  return day <= requireValue(monthLength, 'Missing days in month');
 }
 
 export function dateParts(value: SqlDate) {
@@ -74,9 +75,9 @@ export function date(value: string | number): SqlDate {
   if (!match) {
     throw invalidArgument(`Invalid date: ${value}`);
   }
-  const year = BigInt(match[1]!);
-  const month = Number(match[2]!);
-  const day = Number(match[3]!);
+  const year = BigInt(requireValue(match[1], 'Missing date year'));
+  const month = Number(requireValue(match[2], 'Missing date month'));
+  const day = Number(requireValue(match[3], 'Missing date day'));
   if (!validCivilDate(year, month, day)) {
     throw invalidArgument(`Invalid date: ${value}`);
   }
@@ -126,7 +127,7 @@ export function lastDayOfMonth(value: SqlDate): SqlDate {
   const { year, month } = dateParts(value);
   const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
   const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
-  const lastDay = days[month - 1]!;
+  const lastDay = requireValue(days[month - 1], 'Missing days in month');
   return safeDate(daysFromCivil(BigInt(year), month, lastDay));
 }
 
@@ -142,7 +143,7 @@ export function dayOfYear(value: SqlDate): number {
     const leap = parts.year % 4 === 0 &&
       (parts.year % 100 !== 0 || parts.year % 400 === 0);
     const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
-    result += days[month - 1]!;
+    result += requireValue(days[month - 1], 'Missing days in month');
   }
   return result;
 }
@@ -186,7 +187,7 @@ export function castDate(value: string): SqlDate {
   if (match[4]) {
     timestampText(input);
   }
-  const year = BigInt(match[1]!);
+  const year = BigInt(requireValue(match[1], 'Missing date year'));
   const month = Number(match[2] ?? 1);
   const day = Number(match[3] ?? 1);
   if (!validCivilDate(year, month, day)) {

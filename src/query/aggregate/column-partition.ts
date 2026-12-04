@@ -44,7 +44,11 @@ export async function run(
     );
   }
   if ('having' in job && aggregate.ordered) {
-    const grouping = { keys: input.keys, positions: new Map<string, number>() };
+    const grouping = {
+      keys: input.keys,
+      positions: new Map<string, number>(),
+      visibleKeyCount: input.keys.length,
+    };
     const { context } = prepareAggregation(
       grouping,
       [...input.calls, ...collectAggregates([job.having])],

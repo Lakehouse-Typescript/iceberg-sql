@@ -39,7 +39,7 @@ test('validates memory table inputs and column vector access', () => {
   });
 });
 
-test('rejects empty and duplicate catalog or table registrations', () => {
+test('rejects empty and duplicate catalog or table names', () => {
   const table = memoryTable([{ name: 'id', type: 'integer' }], []);
   const db = new SqlSession().attachCatalog('lake', catalog)
     .register('items', table);
@@ -59,13 +59,6 @@ test('rejects empty and duplicate catalog or table registrations', () => {
   assert.throws(() => db.register('ITEMS', table), {
     sqlCode: 'INVALID_ARGUMENT',
     message: 'Table already registered or name is empty: ITEMS',
-  });
-  assert.throws(() => db.register('duplicate_columns', memoryTable([
-    { name: 'id', type: 'integer' },
-    { name: 'ID', type: 'integer' },
-  ], [])), {
-    sqlCode: 'INVALID_ARGUMENT',
-    message: 'Table duplicate_columns contains duplicate column names',
   });
 });
 
@@ -160,7 +153,8 @@ test('rejects snapshot reads on providers without Iceberg history', async () => 
 });
 
 test('checks cancellation after resolving a management target', async () => {
-  const db = new SqlSession().register('items', {
+  const db = new SqlSession({ limits: { maxWorkingMemoryBytes: null } })
+    .register('items', {
     ...memoryTable([{ name: 'id', type: 'integer' }], []),
     async manage() {
       return {};

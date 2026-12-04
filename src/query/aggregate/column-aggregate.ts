@@ -111,7 +111,10 @@ function prepareTotals(
       totalByKey.set(key, slot);
     }
     const index = slot;
-    const total = totals[index]!;
+    const total = requireValue(
+      totals[index],
+      'Missing decimal aggregate total',
+    );
     const inputType = decimalExpressionType(argument, context);
     const mean = name === 'avg';
     if (!mean) {
@@ -130,7 +133,10 @@ function prepareTotals(
       total.count = true;
     }
     output.push((group) => {
-      const value = group.totals[index]!;
+      const value = requireValue(
+        group.totals[index],
+        'Missing decimal aggregate value',
+      );
       if (value === null) {
         return null;
       }
@@ -157,7 +163,9 @@ async function* executeColumnGroups(
   const memory = workingMemory(signal)?.reserve('Aggregate');
   try {
     const groups = await accumulate(input, signal, Infinity, memory);
-    yield* finish(groups!);
+    yield* finish(
+      requireValue(groups, 'Column aggregate grouping did not complete'),
+    );
   } finally {
     memory?.release();
   }

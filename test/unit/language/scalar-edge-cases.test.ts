@@ -327,7 +327,7 @@ test('covers numeric, date, and interval scalar boundaries', () => {
   const modulo = call('pmod', ['integer', 'integer']);
   const moduloCases: readonly (readonly [number, number, number])[] = [
     [-7, 3, 2],
-    [-7, -3, 2],
+    [-7, -3, -1],
     [7, 3, 1],
   ];
   for (const [left, right, expected] of moduloCases) {
@@ -970,6 +970,10 @@ test('parses exact JSON values and reads typed VARIANT paths', () => {
   const jsonObject = call('get_json_object', ['string', 'string']);
   assert.equal(jsonObject.evaluate([source, '$["odd.key"]']), 'ok');
   assert.equal(jsonObject.evaluate([source, '$.*']), null);
+  assert.equal(
+    jsonObject.evaluate([source, '$.items[*]']), '[true,false,null]',
+  );
+  assert.equal(jsonObject.evaluate([source, '$.missing[*]']), null);
   assert.equal(jsonObject.evaluate([42, '$']), null);
   assert.equal(jsonObject.evaluate([source, null]), null);
   assert.deepEqual(getJsonPath({ values: ['a', 'b'] }, ['values', 1]), 'b');
@@ -1275,10 +1279,8 @@ test('converts JSON schemas to SQL values and nulls invalid fields', () => {
 
   const mapType = parseJsonType('MAP<STRING, BIGINT>');
   assert.equal(parseJsonType('MAP<STRING, BIGINT>'), mapType);
-  const mapWithoutEntries = {
-    ...mapType,
-    dataType: { name: 'map' },
-  } as ParsedJsonSchema;
+  const mapWithoutEntries: ParsedJsonSchema = structuredClone(mapType);
+  Reflect.deleteProperty(mapWithoutEntries.dataType, 'entries');
   assert.equal(fromJsonValue({}, mapWithoutEntries), null);
   assert.deepEqual(fromJsonValue({ x: 3 }, mapType), {
     kind: 'map', entries: [['x', 3n]],

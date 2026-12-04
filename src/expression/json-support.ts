@@ -47,9 +47,11 @@ const schemaCache = new Map<string, ParsedJsonSchema>();
 const typeCache = new Map<string, ParsedJsonSchema>();
 
 function selectCastType(statement: Statement): DataType | undefined {
-  const select = statement as Extract<Statement, { type: 'select' }>;
-  if (select.columns.length !== 1) {return;}
-  const expression = select.columns[0]!.expr;
+  if (statement.type !== 'select' || statement.columns.length !== 1) {return;}
+  const expression = requireValue(
+    statement.columns[0],
+    'Missing data type expression',
+  ).expr;
   return expression.type === 'cast' ? expression.to : undefined;
 }
 
@@ -110,12 +112,16 @@ function fieldType(dataType: DataType): IcebergFieldType {
   if (dataType.name === 'array' || dataType.name === 'list') {
     return {
       type: 'list',
-      element: fieldType(dataType.element!),
+      element: fieldType(
+        requireValue(dataType.element, 'Missing list element type'),
+      ),
       'element-required': false,
     };
   }
   if (dataType.name === 'map') {
-    const [key, value] = dataType.entries as readonly [DataType, DataType];
+    const entries = requireValue(dataType.entries, 'Missing map entry types');
+    const key = requireValue(entries[0], 'Missing map key type');
+    const value = requireValue(entries[1], 'Missing map value type');
     return {
       type: 'map',
       key: fieldType(key),
@@ -188,7 +194,10 @@ export function parseJsonSchema(schema: string): ParsedJsonSchema {
     } else {
       const statement = parseSql(
         `CREATE TABLE _json_schema (${schema})`,
-      ) as Extract<Statement, { type: 'create-table' }>;
+      );
+      if (statement.type !== 'create-table') {
+        throw invalidArgument('Expected a CREATE TABLE schema');
+      }
       dataType = { name: 'struct', fields: statement.columns };
     }
     const parsed = parsedSchema(dataType);
@@ -444,7 +453,11 @@ function jsonChild(value: unknown, segment: string | number): unknown {
   if (typeof segment === 'number') {
     return Array.isArray(value) ? value[segment] : undefined;
   }
-  return isJsonRecord(value) ? value[segment] : undefined;
+  return isJsonRecord(value) && Object.prototype.hasOwnProperty.call(
+    value, segment,
+  )
+    ? value[segment]
+    : undefined;
 }
 
 export function getJsonPath(
@@ -469,9 +482,12 @@ function getJsonPathMatches(
     for (const item of current) {
       if (segment === jsonPathArrayWildcard) {
         if (Array.isArray(item)) {
-          next.push(...item);
+          const elements: unknown[] = item.map(
+            (element: unknown) => element,
+          );
+          next.push(...elements);
         }
-      } else {
+      } else if (typeof segment === 'number' || typeof segment === 'string') {
         const child = jsonChild(item, segment);
         if (child !== undefined) {
           next.push(child);
@@ -496,10 +512,11 @@ export function getJsonObject(
       const matches = getJsonPathMatches(json, path);
       return matches.length === 0 ? null : stringifyJsonDocument(matches);
     }
-    const result = getJsonPath(
-      json,
-      path as readonly VariantPathSegment[],
+    const variantPath = path.filter(
+      (segment): segment is VariantPathSegment =>
+        segment !== jsonPathArrayWildcard,
     );
+    const result = getJsonPath(json, variantPath);
     if (result === undefined || result === null) {return null;}
     if (typeof result === 'string') {return result;}
     return stringifyJsonDocument(result);

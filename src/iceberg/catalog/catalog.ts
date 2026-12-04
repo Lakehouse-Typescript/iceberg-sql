@@ -85,7 +85,7 @@ export interface SqlWriteOptions extends SqlOperationOptions {
 }
 
 export interface SqlReplacePartitionsOptions extends SqlWriteOptions {
-  readonly overwriteByRowFilter?: IcebergPredicate | undefined;
+  readonly overwriteByRowFilter?: IcebergPredicate | true | undefined;
 }
 
 export interface SqlCatalog {
@@ -360,4 +360,7 @@ export type {
 export type { SqlTableDefinition } from './catalog-definition.ts';
 
 export { icebergRestCatalog } from './catalog-rest.ts';
-export type { IcebergRestCatalog } from './catalog-rest.ts';
+export type {
+  IcebergRestCatalog,
+  IcebergRestCatalogOptions,
+} from './catalog-rest.ts';

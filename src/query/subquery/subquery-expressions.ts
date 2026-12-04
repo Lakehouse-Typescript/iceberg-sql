@@ -1,4 +1,5 @@
 import { collectAggregates } from '../aggregate/aggregate.ts';
+import { SqlError } from '../../shared/errors.ts';
 import {
   columnAccess,
   expressionChildren,
@@ -32,6 +33,23 @@ export function isQuery(
       expression.type === 'set' ||
       expression.type === 'ordered')
   );
+}
+
+function comparisonOperator(value: string): ComparisonOp {
+  switch (value) {
+    case '=':
+    case '!=':
+    case '<':
+    case '<=':
+    case '>':
+    case '>=':
+      return value;
+    default:
+      throw new SqlError(
+        'INTERNAL_ERROR',
+        `Invalid quantified subquery comparison: ${value}`,
+      );
+  }
 }
 
 export function referencedColumns(
@@ -152,7 +170,7 @@ export function collect(statement: SelectFromStatement): Subquery[] {
         statement: expression.right,
         kind: expression.quantifier,
         operand: expression.left,
-        comparison: expression.op as ComparisonOp,
+        comparison: comparisonOperator(expression.op),
         skipped,
       });
     } else if (isQuery(expression)) {

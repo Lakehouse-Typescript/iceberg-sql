@@ -234,7 +234,11 @@ export class RegexEscapeParser {
         if (/^\p{L}$/u.test(escaped)) {
           syntax(`Illegal or unsupported escape sequence \\${escaped}`);
         }
-        return escaped.codePointAt(0)!;
+        const codePoint = escaped.codePointAt(0);
+        if (codePoint === undefined) {
+          syntax('Expected a regular expression escape character');
+        }
+        return codePoint;
     }
   }
 
@@ -377,8 +381,9 @@ export class RegexEscapeParser {
         ),
       });
     }
-    return nodes.length === 1
-      ? nodes[0]!
-      : { kind: 'sequence', nodes };
+    if (nodes.length === 1) {
+      return nodes[0] ?? syntax('Missing quoted regular expression node');
+    }
+    return { kind: 'sequence', nodes };
   }
 }

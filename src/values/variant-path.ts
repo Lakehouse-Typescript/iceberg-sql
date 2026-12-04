@@ -2,7 +2,9 @@ import { invalidArgument } from '../shared/errors.ts';
 
 export type VariantPathSegment = string | number;
 
-export const jsonPathArrayWildcard = { kind: 'array-wildcard' } as const;
+export const jsonPathArrayWildcard: { readonly kind: 'array-wildcard' } = {
+  kind: 'array-wildcard',
+};
 export type JsonObjectPathSegment =
   | VariantPathSegment
   | typeof jsonPathArrayWildcard;
@@ -59,7 +61,9 @@ function arraySegment(
     return jsonPathArrayWildcard;
   }
   const start = cursor.index;
-  while (cursor.index < path.length && /\d/.test(path[cursor.index]!)) {
+  while (cursor.index < path.length) {
+    const digit = path[cursor.index];
+    if (digit === undefined || !/\d/.test(digit)) {break;}
     cursor.index++;
   }
   if (start === cursor.index || path[cursor.index++] !== ']') {
@@ -117,7 +121,10 @@ function parsePath(
 }
 
 export function parseJsonPath(path: string): readonly VariantPathSegment[] {
-  return parsePath(path, false) as readonly VariantPathSegment[];
+  return parsePath(path, false).filter(
+    (segment): segment is VariantPathSegment =>
+      segment !== jsonPathArrayWildcard,
+  );
 }
 
 export function parseJsonObjectPath(

@@ -253,11 +253,11 @@ test('reports unknown partition pruning without inventing a file count', async (
 test('closes an interrupted async batch when its iterator has no return method', async () => {
   const abort = new AbortController();
   const reason = new Error('Stop an async batch without return');
-  const batch: AsyncIterable<SqlRow> = {
-    [Symbol.asyncIterator]() {
+  const batch: AsyncIterable<SqlRow, void, unknown> = {
+    [Symbol.asyncIterator](): AsyncIterator<SqlRow, void, unknown> {
       let yielded = false;
       return {
-        async next() {
+        async next(): Promise<IteratorResult<SqlRow, void>> {
           if (yielded) {
             return { done: true, value: undefined };
           }
@@ -272,7 +272,9 @@ test('closes an interrupted async batch when its iterator has no return method',
   const source: Relation = {
     columns: [],
     plan: { operator: 'NoReturnBatch' },
-    batches: async function* () { yield batch; },
+    batches: async function* (): AsyncGenerator<RowBatch, void, unknown> {
+      yield batch;
+    },
     async *rows(signal) {
       const batches = view.batches;
       if (batches) {

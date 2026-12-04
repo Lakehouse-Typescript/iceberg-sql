@@ -25,6 +25,7 @@ interface Expansion {
 export interface GroupingPlan {
   readonly keys: readonly Expr[];
   readonly positions: ReadonlyMap<string, number>;
+  readonly visibleKeyCount: number;
   readonly sets?: Expansion | undefined;
   readonly emptySetMask?: bigint | undefined;
 }
@@ -89,6 +90,7 @@ export function groupingPlan(
   const keys: Expr[] = [];
   const positions = new Map<string, number>();
   let analytics = false;
+  let groupingWidth = 0;
   const add = (expression: Expr): number => {
     const resolved = resolve(expression);
     const key = expressionKey(resolved, columns);
@@ -107,7 +109,7 @@ export function groupingPlan(
       return {
         count: 1n,
         *masks() {
-          yield groupingBit(keys.length, position);
+          yield groupingBit(groupingWidth, position);
         },
       };
     }
@@ -140,7 +142,9 @@ export function groupingPlan(
   };
   group?.columns?.forEach(add);
   const parts = group?.items.map(compile) ?? [];
-  if (analytics && keys.length > maxGroupingExpressions) {
+  groupingWidth = keys.length;
+  group?.correlationKeys?.forEach(add);
+  if (analytics && groupingWidth > maxGroupingExpressions) {
     throw new SqlError(
       'UNSUPPORTED_FEATURE',
       `Grouping sets support at most ${maxGroupingExpressions} ` +
@@ -174,6 +178,7 @@ export function groupingPlan(
   return {
     keys,
     positions,
+    visibleKeyCount: groupingWidth,
     sets,
     ...(hasEmptySet && { emptySetMask: 0n }),
   };
@@ -195,8 +200,8 @@ export function bindGroupingOutputs(
   resolve: (expression: Expr) => Expr,
 ): ExpressionContext {
   const computed = new Map(context.computed);
-  const width = group.keys.length;
-  const maskSlot = offset + width;
+  const width = group.visibleKeyCount;
+  const maskSlot = offset + group.keys.length;
   const readMask = (row: SqlRow) => {
     const mask = row[maskSlot];
     if (typeof mask !== 'bigint') {

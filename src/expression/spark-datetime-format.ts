@@ -1,4 +1,5 @@
 import { invalidArgument } from '../shared/errors.ts';
+import { requireValue } from '../shared/require-value.ts';
 import {
   dateParts,
   dayOfYear,
@@ -19,10 +20,18 @@ const dayNames = [
   'Sunday',
 ];
 
+function monthName(month: number): string {
+  return requireValue(monthNames[month - 1], 'Missing month name');
+}
+
+function dayName(day: number): string {
+  return requireValue(dayNames[day], 'Missing day name');
+}
+
 function parts(pattern: string): PatternPart[] {
   const result: PatternPart[] = [];
   for (let index = 0; index < pattern.length;) {
-    const character = pattern[index]!;
+    const character = requireValue(pattern[index], 'Missing pattern character');
     if (character === "'") {
       index++;
       let literal = '';
@@ -88,10 +97,10 @@ export function formatSparkDateTime(
           String(fields.year).padStart(width, '0');
       case 'M':
         if (width >= 4) {
-          return monthNames[fields.month - 1]!;
+          return monthName(fields.month);
         }
         if (width === 3) {
-          return monthNames[fields.month - 1]!.slice(0, 3);
+          return monthName(fields.month).slice(0, 3);
         }
         return pad(fields.month, width);
       case 'd': return pad(fields.day, width);
@@ -103,8 +112,8 @@ export function formatSparkDateTime(
       }
       case 'E':
         return width >= 4
-          ? dayNames[weekday]!
-          : dayNames[weekday]!.slice(0, 3);
+          ? dayName(weekday)
+          : dayName(weekday).slice(0, 3);
       case 'H': return pad(fields.hour, width);
       case 'h': return pad((fields.hour + 11) % 12 + 1, width);
       case 'm': return pad(fields.minute, width);

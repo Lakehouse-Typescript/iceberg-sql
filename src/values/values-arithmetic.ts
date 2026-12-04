@@ -335,19 +335,29 @@ function temporalArithmetic(
       );
     }
   }
-  const leftInterval = isInterval(left);
-  const value = (leftInterval ? left : right) as SqlInterval;
+  const leftInterval = isInterval(left) ? left : undefined;
+  const value = leftInterval ?? (isInterval(right) ? right : undefined);
+  if (value === undefined) {
+    throw new SqlError('INTERNAL_ERROR', 'Expected an interval operand');
+  }
+  return scaleInterval(value, leftInterval ? right : left, op, type);
+}
+
+function scaleInterval(
+  value: SqlInterval,
+  operand: Exclude<SqlValue, null>,
+  op: Arithmetic,
+  type: SqlType,
+): SqlInterval {
+  const factor = asDecimal(operand);
+  const unit = power10(factor.scale);
   if (isCalendarInterval(value)) {
-    const factor = asDecimal(leftInterval ? right : left);
-    const unit = power10(factor.scale);
     return makeCalendarInterval(
       scaleIntervalComponent(value.months, factor, unit, op),
       scaleIntervalComponent(value.days, factor, unit, op),
       scaleIntervalComponent(value.microseconds, factor, unit, op),
     );
   }
-  const factor = asDecimal(leftInterval ? right : left);
-  const unit = power10(factor.scale);
   const total =
     op === '/'
       ? roundedQuotient(value.value * unit, factor.coefficient)
@@ -356,11 +366,18 @@ function temporalArithmetic(
 }
 
 function intervalResultType(type: SqlType): SqlIntervalSqlType {
-  return type as SqlIntervalSqlType;
+  if (!isIntervalSqlType(type)) {
+    throw new SqlError('INTERNAL_ERROR', 'Expected an interval result type');
+  }
+  return type;
 }
 
 function standardIntervalResultType(type: SqlType): SqlIntervalType {
-  return intervalResultType(type) as SqlIntervalType;
+  const result = intervalResultType(type);
+  if (result === 'calendar_interval') {
+    throw new SqlError('INTERNAL_ERROR', 'Expected a standard interval type');
+  }
+  return result;
 }
 
 function intervalParts(value: SqlInterval) {

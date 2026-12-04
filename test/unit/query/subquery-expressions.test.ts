@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type { ScopeColumn } from '../../../src/expression/expression.ts';
+import type {
+  Evaluate,
+  ScopeColumn,
+} from '../../../src/expression/expression.ts';
 import { parseSql } from '../../../src/parser/parse.ts';
 import type {
   Expr,
@@ -16,6 +19,7 @@ import {
   outerKeyPredicate,
   referencedColumns,
 } from '../../../src/query/subquery/subquery-expressions.ts';
+import type { SqlRow } from '../../../src/values/values.ts';
 
 function select(sql: string): SelectFromStatement {
   const statement = parseSql(sql);
@@ -101,7 +105,7 @@ test('finds referenced columns and correlations in either operand order', () => 
 });
 
 test('builds safe outer key predicates and rejects unsupported key values', () => {
-  const read = (row: readonly unknown[]) => row[0] ?? null;
+  const read: Evaluate<SqlRow> = (row) => row[0] ?? null;
   const key = outerRef;
   const predicate = outerKeyPredicate(key, read, [[1], [null], [2n]], 2);
   assert(predicate?.type === 'binary');

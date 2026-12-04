@@ -70,22 +70,25 @@ function reserveGroup(
 function prepareLevels(
   sets: NonNullable<GroupingPlan['sets']>,
   sourceSlots: readonly (number | undefined)[],
+  visibleKeyCount: number,
   signal?: AbortSignal,
   memory?: MemoryReservation,
 ): GroupingLevel[] {
-  const width = sourceSlots.length;
+  const width = visibleKeyCount;
   const all = (1n << BigInt(width)) - 1n;
   const levels: GroupingLevel[] = [];
   for (const mask of sets.masks()) {
     signal?.throwIfAborted();
     memory?.adjust(
       memoryEstimateBytes.aggregateBase +
-        memoryEstimateBytes.aggregateColumn * width,
+        memoryEstimateBytes.aggregateColumn * sourceSlots.length,
     );
     const positions: number[] = [];
     const omittedColumns: number[] = [];
     for (const [index, slot] of sourceSlots.entries()) {
-      if (mask & groupingBit(width, index)) {
+      if (
+        index >= width || (mask & groupingBit(width, index)) !== 0n
+      ) {
         positions.push(index);
       } else if (slot !== undefined) {
         omittedColumns.push(slot);
@@ -154,7 +157,9 @@ export async function* executeGroupingSets(
         signal?.throwIfAborted();
       }
       if (!levels.length) {
-        levels = prepareLevels(sets, sourceSlots, signal, memory);
+        levels = prepareLevels(
+          sets, sourceSlots, grouping.visibleKeyCount, signal, memory,
+        );
       }
       const values = keys.map((evaluate) => evaluate(row));
       for (const level of levels) {

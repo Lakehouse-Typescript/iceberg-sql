@@ -441,11 +441,11 @@ test('formats calendar intervals and covers all supported interval units', () =>
     formatInterval(calendar),
     "INTERVAL '12 MONTHS 2 DAYS 3 MICROSECONDS'",
   );
+  const fields: readonly (
+    'year' | 'month' | 'day' | 'hour' | 'minute' | 'second'
+  )[] = ['year', 'month', 'day', 'hour', 'minute', 'second'];
   assert.deepEqual(
-    ['year', 'month', 'day', 'hour', 'minute', 'second'].map(
-      (field) => intervalField(calendar, field as
-        'year' | 'month' | 'day' | 'hour' | 'minute' | 'second'),
-    ),
+    fields.map((field) => intervalField(calendar, field)),
     [1n, 0n, 2n, 0n, 0n, 3n],
   );
   assert.equal(intervalField(interval(24n, 'interval year'), 'year'), 2n);

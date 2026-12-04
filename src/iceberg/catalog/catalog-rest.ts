@@ -1,6 +1,7 @@
 import { isWholeHistoryMetadataTable } from '../scan/metadata-table-source.ts';
 import type {
   CatalogTable,
+  Listing,
   PublishedTable,
   SqlCatalog,
   SqlOperationOptions,
@@ -32,11 +33,17 @@ type IcebergRestCatalogLike =
   | IcebergRestCatalog
   | OptionsNamespaceRestCatalog;
 
-const usesPageSizeNamespaceListing = (
-  catalog: IcebergRestCatalogLike,
-): catalog is IcebergRestCatalog =>
-  Object.prototype.toString.call(catalog.listNamespaces) ===
-    '[object AsyncGeneratorFunction]';
+function usesOptionsNamespaceListing(
+  _catalog: IcebergRestCatalogLike,
+  namespaceListing: IcebergRestCatalogOptions['namespaceListing'],
+): _catalog is OptionsNamespaceRestCatalog {
+  return namespaceListing === 'operation-options';
+}
+
+export interface IcebergRestCatalogOptions {
+  /** Selects the legacy `(parent, options)` listNamespaces signature. */
+  readonly namespaceListing?: 'page-size' | 'operation-options';
+}
 
 type WriteMethod =
   | 'append'
@@ -314,6 +321,7 @@ async function wrapTable(
 
 export function icebergRestCatalog(
   catalog: IcebergRestCatalogLike,
+  { namespaceListing = 'page-size' }: IcebergRestCatalogOptions = {},
 ): SqlCatalog {
   const createTableAs = tableAs(catalog);
   const createOrReplaceAs = createOrReplaceTableAs(catalog);
@@ -322,9 +330,9 @@ export function icebergRestCatalog(
   const createView = catalog.createView?.bind(catalog);
   return {
     listNamespaces: (parent, options) =>
-      usesPageSizeNamespaceListing(catalog)
-        ? catalog.listNamespaces(parent, undefined, options)
-        : catalog.listNamespaces(parent, options),
+      usesOptionsNamespaceListing(catalog, namespaceListing)
+        ? catalog.listNamespaces(parent, options)
+        : catalog.listNamespaces(parent, undefined, options),
     listTables: (name, options) =>
       catalog.listTables(name, options),
     ...(dropTable && {

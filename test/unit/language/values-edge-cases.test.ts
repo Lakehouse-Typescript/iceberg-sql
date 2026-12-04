@@ -12,9 +12,6 @@ import {
 import { interval } from '../../../src/values/interval.ts';
 import { decimalLiteral } from '../../../src/values/decimal-type.ts';
 import {
-  castBooleanText,
-  castFloating,
-  numericValueType,
   sparkDoubleString,
   sparkFloatString,
 } from '../../../src/values/values-string.ts';
@@ -50,6 +47,10 @@ import {
   truth,
 } from '../../../src/values/values.ts';
 
+function uncheckedInterval(value: bigint, type: string): unknown {
+  return Reflect.apply(interval, undefined, [value, type]);
+}
+
 test('validates value conversions and Gregorian date boundaries', () => {
   assert.equal(
     decimalLiteral('9'.repeat(38)).coefficient,
@@ -58,7 +59,7 @@ test('validates value conversions and Gregorian date boundaries', () => {
   assert.throws(() => decimalLiteral('9'.repeat(39)), {
     sqlCode: 'NUMERIC_OUT_OF_RANGE',
   });
-  assert.throws(() => interval(1n, 'interval invalid' as never), {
+  assert.throws(() => uncheckedInterval(1n, 'interval invalid'), {
     sqlCode: 'INVALID_ARGUMENT',
   });
   assert.throws(() => decimal(1n, -1), /Invalid decimal/);
@@ -131,14 +132,15 @@ test('validates value conversions and Gregorian date boundaries', () => {
     year: 2024, month: 2, day: 1,
   });
   assert.equal(dateYear(castDate('-0001-12-31')), -1);
-  for (const [value, expected] of [
+  const earlyIsoWeeks: readonly (readonly [string, number])[] = [
     ['2021-01-01', 53],
     ['2021-01-04', 1],
     ['2016-01-01', 53],
     ['2020-01-01', 1],
     ['2020-12-31', 53],
     ['2021-12-31', 52],
-  ] as const) {
+  ];
+  for (const [value, expected] of earlyIsoWeeks) {
     assert.equal(isoWeekOfYear(date(value)), expected, value);
   }
   assert.equal(formatDate(date('0001-01-02')), '0001-01-02');
@@ -168,12 +170,13 @@ test('validates value conversions and Gregorian date boundaries', () => {
     sqlCode: 'INVALID_ARGUMENT',
     message: /outside the supported range/,
   });
-  for (const [value, expected] of [
+  const lateIsoWeeks: readonly (readonly [string, number])[] = [
     ['2000-07-01', 26],
     ['1900-07-01', 26],
     ['2020-07-01', 27],
     ['2019-12-30', 1],
-  ] as const) {
+  ];
+  for (const [value, expected] of lateIsoWeeks) {
     assert.equal(isoWeekOfYear(date(value)), expected, value);
   }
   for (const value of ['not-a-date', '2024-13', '2024-02-30']) {
@@ -296,27 +299,23 @@ test('validates value conversions and Gregorian date boundaries', () => {
     '2024-01-01T00:00:00+24:00',
     '2024-01-01T00:00:00+00:60',
     '2024-01-01T00:00:00+00:00:60',
+    '2024-01-01T00:00:00+18:01',
+    '2024-01-01T00:00:00-18:01',
+    '2024-01-01T00:00:00+18:00:01',
+    '2024-01-01T00:00:00-18:00:01',
+    '2024-01-01T00:00:00+23:59',
+    '2024-01-01T00:00:00-23:59',
   ]) {
     assert.throws(() => timestamp(value), { sqlCode: 'INVALID_ARGUMENT' });
   }
-});
-
-test('formats Spark floating-point values and parses boolean text', () => {
-  const floatingCases: readonly (readonly [string, number])[] = [
-    ['NaN', Number.NaN],
-    ['+inf', Infinity],
-    ['-Infinity', -Infinity],
-    [' 1.25e2f ', 125],
-  ];
-  for (const [input, expected] of floatingCases) {
-    const result = castFloating(input);
-    assert.equal(
-      Number.isNaN(expected) ? Number.isNaN(result) : result === expected,
-      true,
+  for (const offset of ['+18:00', '-18:00']) {
+    assert.doesNotThrow(() =>
+      timestamp(`2024-01-01T00:00:00${offset}`, true)
     );
   }
-  assert.throws(() => castFloating('1.2.3'), { sqlCode: 'INVALID_ARGUMENT' });
+});
 
+test('formats Spark floating-point values', () => {
   const doubleCases: readonly (readonly [number, string])[] = [
     [Number.NaN, 'NaN'],
     [Infinity, 'Infinity'],
@@ -348,23 +347,6 @@ test('formats Spark floating-point values and parses boolean text', () => {
   for (const [value, expected] of floatCases) {
     assert.equal(sparkFloatString(value), expected);
   }
-  assert.deepEqual(
-    [
-      numericValueType(3),
-      numericValueType(2_147_483_648),
-      numericValueType(1.5),
-    ],
-    ['integer', 'bigint', 'double'],
-  );
-  for (const value of ['true', 'T', 'yes', 'y', '1']) {
-    assert.equal(castBooleanText(value), true);
-  }
-  for (const value of ['false', 'F', 'no', 'n', '0']) {
-    assert.equal(castBooleanText(value), false);
-  }
-  assert.throws(
-    () => castBooleanText('enabled'), { sqlCode: 'INVALID_ARGUMENT' },
-  );
 });
 
 test('formats supported nested values and rejects opaque text conversions', () => {

@@ -1,23 +1,30 @@
 {
   "name": "iceberg-sql",
-  "version": "0.1.1",
-  "description": "Embedded SQL engine for Iceberg tables and in-memory data",
+  "version": "0.2.0",
+  "description": "Embedded SQL engine for Iceberg tables and in-memory data.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Lakehouse-Typescript/iceberg-sql.git"
+  },
+  "homepage": "https://github.com/Lakehouse-Typescript/iceberg-sql#readme",
+  "bugs": {
+    "url": "https://github.com/Lakehouse-Typescript/iceberg-sql/issues"
+  },
   "keywords": [
+    "sql",
+    "sql-engine",
+    "query-engine",
+    "embedded-sql",
+    "analytics",
+    "olap",
     "apache-iceberg",
     "iceberg",
-    "parquet",
-    "lakehouse",
-    "data-lake",
-    "data-engineering",
-    "iceberg-rest-catalog",
-    "catalog",
     "typescript",
-    "node",
-    "bun",
-    "deno",
-    "sql",
-    "query-engine",
-    "embedded-sql"
+    "javascript",
+    "in-memory-database",
+    "data-lake",
+    "lakehouse",
+    "nodejs"
   ],
   "license": "Apache-2.0",
   "type": "module",
@@ -49,6 +56,7 @@
     "lint:names": "node scripts/check-names.mjs",
     "lint:types": "node scripts/check-types.mjs",
     "prepack": "npm run build",
+    "docs:api": "node scripts/build-api-docs.mjs",
     "test": "node --experimental-strip-types --test \"test/unit/*/*.test.ts\"",
     "test:package": "node scripts/test-package.mjs",
     "test:runtime": "node scripts/test-package.mjs --web",
@@ -80,10 +88,16 @@
     "esbuild": "0.28.2",
     "oxlint": "1.95.0",
     "playwright-core": "1.65.1",
+    "typedoc": "0.28.20",
     "typescript": "5.9.3",
     "workerd": "1.20260730.1"
   },
   "dependencies": {
     "@noble/hashes": "^2.4.0"
+  },
+  "overrides": {
+    "typedoc": {
+      "minimatch": "11.0.10"
+    }
   }
 }

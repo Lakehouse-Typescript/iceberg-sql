@@ -1,4 +1,5 @@
 import { invalidArgument, SqlError } from '../shared/errors.ts';
+import { requireValue } from '../shared/require-value.ts';
 import { fixedWidthClockFieldDigits } from '../shared/numeric-constants.ts';
 import {
   daysPerWeek,
@@ -310,7 +311,7 @@ export function qualifiedInterval(
     (total, field, index) =>
       total +
       numericField(
-        parts[index]!,
+        requireValue(parts[index], 'Missing interval field value'),
         field,
         index ? minorLimits[field] : undefined,
       ),
@@ -403,7 +404,7 @@ export function formatInterval(value: SqlInterval): string {
           .replace(/0+$/, '')}`
       : digits;
   });
-  let display = parts[0]!;
+  let display = requireValue(parts[0], 'Missing formatted interval part');
   if (start !== end) {
     if (start === 'day') {
       display += ' ' + parts.slice(1).join(':');

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { sparkHashCall } from '../../../src/expression/spark-hash.ts';
+import { SqlSession } from '../../../src/session/session.ts';
 import type { ScalarCall } from '../../../src/expression/scalar-signature.ts';
 import type { SqlType, SqlValue } from '../../../src/values/values.ts';
 import {
@@ -23,6 +24,19 @@ function hashCall(name: string, args: readonly SqlType[]): ScalarCall {
   assert(result, `Expected hash function ${name}`);
   return result;
 }
+
+test('matches Spark 4.1.4 hashes for declared and nested types', async () => {
+  const result = await new SqlSession().query(
+    "SELECT hash(TIMESTAMP '2020-01-01T00:00:00Z'), " +
+      'hash(CAST(1.25 AS DECIMAL(19, 2))), hash(array(1.25D)), ' +
+      "hash(named_struct('a', 1.25D)), hash(1.25F), " +
+      "hash(array(1D)), hash(named_struct('a', 1D)), hash(array(1.25F))",
+  );
+  assert.deepEqual(result.rows, [[
+    -1486022740, -1153375511, 1919146617, 1919146617, 1410698154,
+    -460888942, -460888942, 1410698154,
+  ]]);
+});
 
 test('hashes primitive and nested Spark SQL values', () => {
   const values: readonly (readonly [SqlType, SqlValue])[] = [
@@ -68,9 +82,14 @@ test('hashes primitive and nested Spark SQL values', () => {
   });
   const unknownHash = sparkHashCall('hash', ['unknown']);
   assert(unknownHash);
-  assert.throws(() => unknownHash.evaluate([
-    { kind: 'unsupported' } as unknown as SqlValue,
-  ]), {
+  assert.throws(() => unknownHash.evaluate([file({
+    uri: 'file:///data',
+    offset: null,
+    size: null,
+    content_type: null,
+    checksum: null,
+    inline: null,
+  })]), {
     sqlCode: 'INVALID_ARGUMENT',
     message: 'HASH does not support this value',
   });
@@ -91,15 +110,16 @@ test('hashes strings and binary data with MD5 and SHA-2 variants', () => {
     sha2.evaluate(['abc', 256]),
     'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad',
   );
-  for (const [bits, length] of [
+  const digestLengths: readonly (readonly [number, number])[] = [
     [0, 64],
     [224, 56],
     [256, 64],
     [384, 96],
     [512, 128],
-  ] as const) {
+  ];
+  for (const [bits, length] of digestLengths) {
     const digest = sha2.evaluate(['abc', bits]);
-    assert.equal(typeof digest, 'string');
+    assert(typeof digest === 'string');
     assert.equal(digest.length, length);
   }
   const bigintDigest = hashCall('sha2', ['string', 'bigint'])

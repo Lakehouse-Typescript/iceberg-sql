@@ -2,6 +2,7 @@ import type { IcebergFieldType } from '../table-source/source.ts';
 import { isList, isMap, isStruct } from './values-core.ts';
 import type { SqlStruct, SqlValue } from './values-core.ts';
 import { setStructFieldOrder } from './struct-field-order.ts';
+import { requireValue } from '../shared/require-value.ts';
 
 export function orderedStruct(
   entries: readonly (readonly [string, SqlStruct['fields'][string]])[],
@@ -36,7 +37,10 @@ export function bindStructOrder(
         const mapped = { ...fields };
         for (const { name, bind } of nested) {
           if (Object.hasOwn(fields, name)) {
-            mapped[name] = bind!(fields[name] ?? null);
+            mapped[name] = requireValue(
+              bind,
+              'Missing nested struct binder',
+            )(fields[name] ?? null);
           }
         }
         fields = mapped;

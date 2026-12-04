@@ -7,6 +7,7 @@ import {
   date,
   decimal,
   decimalAtScale,
+  isDecimal,
   time,
 } from '../../values/values.ts';
 import type {
@@ -420,7 +421,10 @@ export function icebergDecimalVector(
         if (typeof value === 'bigint' || value === null) {
           return value;
         }
-        const parsed = get(index) as Decimal;
+        const parsed = get(index);
+        if (!isDecimal(parsed)) {
+          throw new SqlError('INTERNAL_ERROR', 'Expected a decimal value');
+        }
         return parsed.scale === scale
           ? parsed.coefficient
           : decimalAtScale(parsed, maximumDecimalPrecision, scale).coefficient;

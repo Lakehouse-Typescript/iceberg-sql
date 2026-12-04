@@ -217,8 +217,11 @@ function bindMembership(
     subquery.kind === 'IN' &&
     values.length <= maxInlineMembershipValues
   ) {
-    state.membershipValues = state.integerKeys ?? values;
-    if (!state.integerKeys) {
+    const containsNull = values.includes(null);
+    state.membershipValues = containsNull
+      ? values
+      : state.integerKeys ?? values;
+    if (!state.integerKeys || containsNull) {
       const filterMemory = subqueryMemory(signal, 'Subquery membership');
       for (const value of values) {
         filterMemory?.value(value, memoryEstimateBytes.mapEntryKey);

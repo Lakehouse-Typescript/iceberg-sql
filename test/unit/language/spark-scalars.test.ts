@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { SqlSession } from '../../../src/session/session.ts';
 import {
   formatSparkDateTime,
   parseSparkDate,
 } from '../../../src/expression/spark-datetime-format.ts';
 import { sparkScalar } from '../../../src/expression/spark-scalar.ts';
 import type { SqlType, SqlValue } from '../../../src/values/values.ts';
-import { date, decimal } from '../../../src/values/values.ts';
+import { binary, date, decimal } from '../../../src/values/values.ts';
 import {
   interval,
   makeCalendarInterval,
@@ -133,7 +134,7 @@ test('calculates Gregorian date parts, month ends, and ISO weeks', () => {
   );
 });
 
-test('evaluates Spark date part, format, and conversion scalars', () => {
+test('evaluates Spark date parts and formatting scalars', () => {
   const leapDay = date('2024-02-29');
   const dateParts: readonly (readonly [string, number])[] = [
     ['year', 2024],
@@ -184,15 +185,20 @@ test('evaluates Spark date part, format, and conversion scalars', () => {
     ]),
     '2024-02-29',
   );
+});
+
+test('converts Spark date strings and constructs leap days', () => {
+  const leapDay = date('2024-02-29');
   assert.deepEqual(
     scalar('to_date', ['string', 'string']).evaluate([
       '2024-02-29', 'yyyy-MM-dd',
     ]),
     leapDay,
   );
-  assert.equal(
-    scalar('to_date', ['string', 'string']).evaluate(['invalid', 'yyyy-MM-dd']),
-    null,
+  assert.throws(
+    () => scalar('to_date', ['string', 'string'])
+      .evaluate(['invalid', 'yyyy-MM-dd']),
+    { sqlCode: 'INVALID_ARGUMENT' },
   );
   assert.deepEqual(
     scalar('to_date', ['string']).evaluate(['2024-02-29']),
@@ -204,11 +210,25 @@ test('evaluates Spark date part, format, and conversion scalars', () => {
       .evaluate([2024, 2, 29]),
     leapDay,
   );
-  assert.equal(
-    scalar('make_date', ['integer', 'integer', 'integer'])
+});
+
+test('rejects invalid Spark make_date parts in ANSI mode', () => {
+  assert.throws(
+    () => scalar('make_date', ['integer', 'integer', 'integer'])
       .evaluate([2023, 2, 29]),
-    null,
+    { sqlCode: 'INVALID_ARGUMENT' },
   );
+});
+
+test('formats double arguments and locates characters as Spark does', async () => {
+  const result = await new SqlSession().query(
+    "SELECT concat_ws(',', 1D, array(1D)), locate('b', '😀ab', 3)",
+  );
+  assert.deepEqual(result.rows, [['1.0,1.0', 3]]);
+});
+
+test('calculates next weekdays and handles invalid weekday values', () => {
+  const leapDay = date('2024-02-29');
   assert.deepEqual(
     scalar('next_day', ['date', 'string']).evaluate([leapDay, 'MONDAY']),
     date('2024-03-04'),
@@ -227,12 +247,49 @@ test('evaluates Spark date part, format, and conversion scalars', () => {
   );
 });
 
+test('calculates Spark date arithmetic and differences', () => {
+  assert.deepEqual(
+    scalar('date_add', ['date', 'integer']).evaluate([
+      date('2024-02-28'), 1,
+    ]),
+    date('2024-02-29'),
+  );
+  assert.deepEqual(
+    scalar('date_sub', ['timestamp', 'integer']).evaluate([
+      timestamp('2024-03-01T12:00:00Z'), 1,
+    ]),
+    date('2024-02-29'),
+  );
+  assert.deepEqual(
+    scalar('dateadd', ['string', 'string']).evaluate(['2024-02-28', '1']),
+    date('2024-02-29'),
+  );
+  assert.deepEqual(
+    scalar('add_months', ['date', 'integer']).evaluate([
+      date('2024-01-31'), 1,
+    ]),
+    date('2024-02-29'),
+  );
+  assert.equal(
+    scalar('datediff', ['date', 'date']).evaluate([
+      date('2024-03-01'), date('2024-02-28'),
+    ]),
+    2,
+  );
+  assert.equal(
+    scalar('date_diff', ['string', 'timestamp']).evaluate([
+      '2024-03-01', timestamp('2024-02-28T12:00:00Z'),
+    ]),
+    2,
+  );
+});
+
 test('evaluates Spark month differences and collection scalars', () => {
   const monthsBetween = scalar('months_between', ['date', 'date', 'boolean']);
   const precise = monthsBetween.evaluate([
     date('2024-02-15'), date('2024-01-01'), false,
   ]);
-  assert.equal(typeof precise, 'number');
+  assert(typeof precise === 'number');
   assert(precise > 1.4 && precise < 1.5);
   assert.equal(
     scalar('months_between', ['date', 'date']).evaluate([
@@ -324,6 +381,8 @@ test(
       'Hello World',
     );
     assert.equal(scalar('ascii', ['string']).evaluate(['A']), 65);
+    assert.equal(scalar('ascii', ['string']).evaluate(['é']), 233);
+    assert.equal(scalar('ascii', ['string']).evaluate(['😀']), 128512);
     assert.equal(scalar('ascii', ['string']).evaluate(['']), 0);
     assert.equal(
       scalar('ascii', ['double'], undefined, [true]).evaluate([65]),
@@ -338,7 +397,8 @@ test(
       scalar('initcap', ['double'], undefined, [true]).evaluate([1.25]),
       '1.25',
     );
-    assert.equal(scalar('chr', ['integer']).evaluate([0x1f600]), '😀');
+    assert.equal(scalar('chr', ['integer']).evaluate([233]), 'é');
+    assert.equal(scalar('chr', ['integer']).evaluate([256]), '\0');
     assert.equal(scalar('chr', ['integer']).evaluate([-1]), '');
     assert.equal(scalar('octet_length', ['string']).evaluate(['é']), 2);
     assert.equal(
@@ -404,9 +464,93 @@ test(
   },
 );
 
+test('constructs named structs and maps and removes array elements', () => {
+  const named = scalar('named_struct', [
+    'string', 'integer', 'string', 'string',
+  ]);
+  assert.deepEqual(named.evaluate(['id', 1, 'label', 'row']), {
+    kind: 'struct', fields: { id: 1, label: 'row' },
+  });
+  assert.throws(() => named.evaluate(['id', 1, 'id', 2]), {
+    sqlCode: 'INVALID_ARGUMENT',
+  });
+  assert.throws(
+    () => scalar('named_struct', ['string']).evaluate(['id']),
+    { sqlCode: 'INVALID_ARGUMENT' },
+  );
+  assert.throws(
+    () => scalar('named_struct', ['unknown', 'integer']).evaluate([1, 1]),
+    { sqlCode: 'INVALID_ARGUMENT' },
+  );
+
+  const mapping = scalar('map', ['integer', 'string', 'integer', 'string']);
+  assert.deepEqual(mapping.evaluate([1, 'one', 2, 'two']), {
+    kind: 'map', entries: [[1, 'one'], [2, 'two']],
+  });
+  assert.throws(
+    () => scalar('map', ['integer']).evaluate([1]),
+    { sqlCode: 'INVALID_ARGUMENT' },
+  );
+  assert.throws(() => mapping.evaluate([1, 'one', 1, 'duplicate']), {
+    sqlCode: 'INVALID_ARGUMENT',
+  });
+  assert.throws(() => mapping.evaluate([null, 'missing key']), {
+    sqlCode: 'INVALID_ARGUMENT',
+  });
+
+  const remove = scalar('array_remove', ['list', 'integer']);
+  assert.deepEqual(remove.evaluate([
+    { kind: 'list', elements: [1, 2, 1, null] }, 1,
+  ]), { kind: 'list', elements: [2, null] });
+  assert.equal(remove.evaluate([null, 1]), null);
+  assert.throws(() => remove.evaluate([{ kind: 'struct', fields: {} }, 1]), {
+    sqlCode: 'INVALID_ARGUMENT',
+  });
+});
+
+test('computes Spark digest and CRC hash functions', () => {
+  const bytes = binary(Uint8Array.of(97, 98, 99));
+  assert.equal(
+    scalar('md5', ['string']).evaluate(['abc']),
+    '900150983cd24fb0d6963f7d28e17f72',
+  );
+  assert.equal(
+    scalar('md5', ['binary']).evaluate([bytes]),
+    '900150983cd24fb0d6963f7d28e17f72',
+  );
+  assert.equal(
+    scalar('sha1', ['string']).evaluate(['abc']),
+    'a9993e364706816aba3e25717850c26c9cd0d89d',
+  );
+  assert.equal(scalar('crc32', ['string']).evaluate(['abc']), 891_568_578n);
+
+  const sha2 = scalar('sha2', ['string', 'integer']);
+  assert.equal(sha2.evaluate(['abc', 0]),
+    'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
+  const sha224 = sha2.evaluate(['abc', 224]);
+  const sha384 = sha2.evaluate(['abc', 384]);
+  const sha512 = sha2.evaluate(['abc', 512]);
+  assert.equal(typeof sha224, 'string');
+  assert.equal(typeof sha384, 'string');
+  assert.equal(typeof sha512, 'string');
+  if (
+    typeof sha224 === 'string' && typeof sha384 === 'string' &&
+    typeof sha512 === 'string'
+  ) {
+    assert.equal(sha224.length, 56);
+    assert.equal(sha384.length, 96);
+    assert.equal(sha512.length, 128);
+  }
+  assert.equal(sha2.evaluate(['abc', 128]), null);
+  assert.throws(
+    () => scalar('md5', ['string']).evaluate([42]),
+    { sqlCode: 'INVALID_ARGUMENT' },
+  );
+});
+
 test('covers Spark arithmetic scalar edge cases', () => {
   assert.equal(scalar('pmod', ['integer', 'integer']).evaluate([-5, 3]), 1);
-  assert.equal(scalar('pmod', ['integer', 'integer']).evaluate([-5, -3]), 1);
+  assert.equal(scalar('pmod', ['integer', 'integer']).evaluate([-5, -3]), -2);
   assert.deepEqual(
     scalar('pmod', ['decimal', 'decimal']).evaluate([
       decimal('-5'), decimal('3'),
@@ -520,28 +664,20 @@ test('builds calendar intervals from optional fields and fractional seconds', ()
 test('evaluates signed, NaN, and numeric and temporal sequence scalars', () => {
   assert.equal(scalar('sign', ['double']).evaluate([-2.5]), -1);
   assert.equal(scalar('sign', ['double']).evaluate([Number.NaN]), Number.NaN);
-  assert.equal(scalar('signum', ['bigint']).evaluate([2n]), 1n);
-  assert.equal(scalar('signum', ['bigint']).evaluate([-2n]), -1n);
-  assert.equal(scalar('signum', ['bigint']).evaluate([0n]), 0n);
-  assert.deepEqual(
-    scalar('sign', ['decimal']).evaluate([decimal('-0.01')]),
-    decimal(-1n),
-  );
-  assert.deepEqual(
-    scalar('sign', ['decimal']).evaluate([decimal('0.01')]),
-    decimal(1n),
-  );
-  assert.deepEqual(
-    scalar('sign', ['decimal']).evaluate([decimal('0')]),
-    decimal(0n),
-  );
+  assert.equal(scalar('signum', ['bigint']).type, 'double');
+  assert.equal(scalar('signum', ['bigint']).evaluate([2n]), 1);
+  assert.equal(scalar('signum', ['bigint']).evaluate([-2n]), -1);
+  assert.equal(scalar('signum', ['bigint']).evaluate([0n]), 0);
+  assert.equal(scalar('sign', ['decimal']).evaluate([decimal('-0.01')]), -1);
+  assert.equal(scalar('sign', ['decimal']).evaluate([decimal('0.01')]), 1);
+  assert.equal(scalar('sign', ['decimal']).evaluate([decimal('0')]), 0);
   assert.equal(scalar('sign', ['string']).evaluate(['NaN']), Number.NaN);
   assert.equal(scalar('isnan', ['double']).evaluate([Number.NaN]), true);
   assert.equal(scalar('isnan', ['string']).evaluate(['1.5']), false);
   assert.equal(scalar('isnan', ['double']).evaluate([null]), null);
   assert.throws(
     () => scalar('sign', ['integer']).evaluate([date('2024-01-01')]),
-    { sqlCode: 'INVALID_ARGUMENT', message: /expects a numeric value/ },
+    { sqlCode: 'INVALID_ARGUMENT', message: /numeric value/ },
   );
   assert.throws(
     () => scalar('date_format', ['date', 'string'])

@@ -16,7 +16,7 @@ import {
   scanTelemetry,
 } from '../runtime/profile.ts';
 import { estimateScanFilterRows } from './filter-estimate.ts';
-import { requireValue } from '../shared/require-value.ts';
+import { requireBigint, requireValue } from '../shared/require-value.ts';
 import { hasExplicitWorkingMemoryLimit } from '../runtime/working-memory.ts';
 import { recordScannedRows } from '../runtime/query-limits.ts';
 import {
@@ -394,8 +394,8 @@ function countScan(
       signal,
     );
     const iterator = input[Symbol.asyncIterator]();
-    const count = (await iterator.next()).value as bigint;
-    await iterator.return!();
+    const count = requireBigint((await iterator.next()).value);
+    await iterator.return?.();
     return count;
   };
 }

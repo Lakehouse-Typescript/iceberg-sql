@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import type { Expr } from '../../../src/parser/ast.ts';
 import { parseSql } from '../../../src/parser/parse.ts';
 import type { ScopeColumn } from '../../../src/expression/expression.ts';
+import type { SqlValue } from '../../../src/values/values.ts';
 import {
   allRowsPredicate,
   explainPredicate,
@@ -436,7 +437,9 @@ test('keeps SQL double comparisons out of Iceberg predicate pushdown', () => {
 test('pushes IN subquery values without turning membership into exclusion', () => {
   const predicate = expression('id IN (SELECT id FROM matched)');
   assert.equal(predicate.type, 'binary');
-  const values = new Map([[predicate, [2n, 4n] as const]]);
+  const values = new Map<Expr, readonly SqlValue[]>([
+    [predicate, [2n, 4n]],
+  ]);
 
   assert.deepEqual(
     translatePredicate(predicate, columns, [], 'where', values),

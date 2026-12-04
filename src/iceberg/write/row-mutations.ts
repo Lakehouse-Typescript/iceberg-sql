@@ -36,6 +36,11 @@ export interface NativeMergeOptions extends SqlWriteOptions {
   keys: readonly (readonly string[])[];
   nullKeysMatch?: boolean | readonly boolean[];
   sourceMatchable?: (source: NativeRow) => boolean;
+  onMatch?: (
+    target: Readonly<NativeRow>,
+    source: Readonly<NativeRow>,
+  ) => boolean;
+  targetFilter?: IcebergPredicate;
   whenMatchedIsUnconditionalDelete?: boolean;
   whenMatched:
     | ((
@@ -79,6 +84,12 @@ const primitiveKeys = [
 interface MergeSourcePayload {
   values: SqlRow;
   matchable: boolean;
+}
+
+function isMergeSourcePayload(value: unknown): value is MergeSourcePayload {
+  return value !== null && typeof value === 'object' &&
+    'values' in value && Array.isArray(value.values) &&
+    'matchable' in value && typeof value.matchable === 'boolean';
 }
 
 interface EncodedMergeKey {
@@ -195,6 +206,15 @@ async function deleteMutation(
     );
   }
   const selected = fields.map(({ name }) => name);
+  const metadataCollision = [...fields, ...(table.schema?.fields ?? [])]
+    .find(({ name }) => name === '_file' || name === '_pos');
+  if (metadataCollision) {
+    throw new SqlError(
+      'UNSUPPORTED_FEATURE',
+      'DELETE with row evaluation requires Iceberg metadata ' +
+        metadataCollision.name,
+    );
+  }
   const positions: NativePositionDelete[] = [];
   for await (const batch of table.scanColumns({
     columns: [...selected, '_file', '_pos'],
@@ -291,31 +311,30 @@ async function mergeMutation(
     keys, rows, matched, bySource, byTarget,
     whenMatchedIsUnconditionalDelete,
   } = request;
-  const keyBindings = keys.map(({ column, index, sourceType }) => ({
-    column, index,
-    encode: bindMergeKey(field(column), sourceType ?? 'unknown', native),
+  const keyBindings = keys.map(({ column, evaluate, sourceType }) => ({
+    column,
+    evaluate,
+    encode: bindMergeKey(field(column), sourceType, native),
   }));
   const keyNames = new Set(keys.map(({ column }) => column));
   let payload = '__iceberg_sql_source';
   while (keyNames.has(payload)) {payload += '_';}
   function sourcePayload(value: unknown): MergeSourcePayload {
-    if (
-      value === null || typeof value !== 'object' ||
-      !Array.isArray((value as MergeSourcePayload).values) ||
-      typeof (value as MergeSourcePayload).matchable !== 'boolean'
-    ) {
+    if (!isMergeSourcePayload(value)) {
       throw new SqlError(
         'INTERNAL_ERROR', 'MERGE source row payload is missing',
       );
     }
-    return value as MergeSourcePayload;
+    return value;
   }
   async function* inputs(): AsyncGenerator<NativeRow, void, unknown> {
     for await (const row of rows) {
       readOptions.signal?.throwIfAborted();
       const identities = keyBindings.map(
-        ({ column, index, encode }) => {
-          const value = requireValue(row[index], `Missing MERGE key ${column}`);
+        ({ column, evaluate, encode }) => {
+          const value = requireValue(
+            evaluate(row), `Missing MERGE key ${column}`,
+          );
           const encoded: EncodedMergeKey = value === null
             ? { value: null, matchable: true }
             : encode(value);
@@ -351,6 +370,13 @@ async function mergeMutation(
     keys: keys.map(({ column }) => [column]),
     nullKeysMatch: keys.map(({ nullsMatch }) => nullsMatch),
     sourceMatchable: (row) => sourcePayload(row[payload]).matchable,
+    ...(request.onMatch && {
+      onMatch: (target: Readonly<NativeRow>, source: Readonly<NativeRow>) =>
+        request.onMatch?.(sql(target), input(source)) ?? false,
+    }),
+    ...(request.targetFilter && {
+      targetFilter: requireIcebergPredicate(request.targetFilter),
+    }),
     ...(whenMatchedIsUnconditionalDelete && {
       whenMatchedIsUnconditionalDelete: true,
     }),
@@ -395,6 +421,7 @@ export async function applyMutation(
     );
   }
   if (request.type === 'update') {
+    await request.bind?.(signal);
     return updateMutation(table, request, sql, native, writeOptions);
   }
   return mergeMutation(

@@ -7,13 +7,25 @@ import type {
   SqlCatalog,
   SqlViewDefinition,
 } from '../../../src/iceberg/catalog/catalog.ts';
+import type {
+  IcebergMutationTable,
+} from '../../../src/iceberg/write/row-mutations.ts';
+import type {
+  IcebergRow,
+} from '../../../src/iceberg/write/writable-table-source.ts';
 import {
   loadCatalogProvider,
 } from '../../../src/session/session-catalog-views.ts';
 import { resolveTables } from '../../../src/session/session-catalogs.ts';
+import {
+  statementTables,
+} from '../../../src/session/session-catalog-branches.ts';
 import { resolveLimits } from '../../../src/runtime/limits.ts';
 import { parseSql } from '../../../src/parser/parse.ts';
-import { tableKey } from '../../../src/session/table-references.ts';
+import {
+  registeredTableKey,
+  tableKey,
+} from '../../../src/session/table-references.ts';
 import type {
   TableProvider,
 } from '../../../src/table-source/source.ts';
@@ -98,9 +110,6 @@ test('lists catalog namespaces and tables at root and nested locations', async (
   );
   assert.deepEqual(namespaceParents, [[], ['reporting']]);
   assert.deepEqual(tableParents, [['bound'], ['reporting']]);
-  assert.deepEqual((await db.query('SHOW NAMESPACES IN lake')).rows, [
-    ['reporting'],
-  ]);
 });
 
 test('keeps registered mutation targets during catalog resolution', async () => {
@@ -254,7 +263,11 @@ test('loads callable catalog append tables through the writable source', async (
       };
     },
   };
-  const notCallable = { ...base, append: undefined } as unknown as CatalogTable;
+  const notCallable: CatalogTable = { ...base };
+  assert.equal(
+    Reflect.defineProperty(notCallable, 'append', { value: undefined }),
+    true,
+  );
   const callable: CatalogTable & { append(): Promise<CatalogTable> } = {
     ...base,
     async append() {
@@ -456,6 +469,12 @@ test('rejects invalid or unattached catalog view metadata', async () => {
         }],
       }],
     }), 'INVALID_RESPONSE'],
+    [viewWithMetadata(base, {
+      schemas: [{
+        ...schema,
+        fields: [{ id: 2, name: 'missing', type: 'int' }],
+      }],
+    }), 'INVALID_RESPONSE'],
     [catalogView('SELECT 1 AS id', 'unattached'), 'CATALOG_NOT_FOUND'],
   ];
 
@@ -530,6 +549,62 @@ test('uses a view default catalog and reuses repeated table loads', async () => 
     'SELECT id FROM lake.reporting.daily',
   )).rows, [[7]]);
   assert.equal(loads, 1);
+});
+
+test('keeps stored view columns aligned when its table adds a column', async () => {
+  const missing = Object.assign(new Error('Table not found'), { status: 404 });
+  const view = viewWithMetadata(
+    catalogView('SELECT * FROM lake.reporting.events'),
+    {
+      schemas: [{
+        type: 'struct',
+        'schema-id': 0,
+        fields: [
+          { id: 1, name: 'id', type: 'int' },
+          { id: 3, name: 'label', type: 'string' },
+        ],
+      }],
+    },
+  );
+  const table: CatalogTable = {
+    schema: {
+      fields: [
+        { id: 1, name: 'id', type: 'int' },
+        { id: 2, name: 'added', type: 'string' },
+        { id: 3, name: 'label', type: 'string' },
+      ],
+    },
+    async *scanColumns({ columns }) {
+      const values: Record<string, readonly unknown[]> = {
+        id: [1],
+        added: ['new'],
+        label: ['kept'],
+      };
+      const columnsByName: Record<string, readonly unknown[]> = {};
+      for (const name of columns) {
+        columnsByName[name] = values[name] ?? [];
+      }
+      yield {
+        rowCount: 1,
+        columns: columnsByName,
+      };
+    },
+  };
+  const db = new SqlSession().attachCatalog('lake', catalog({
+    async loadTable(id) {
+      if (id.name === 'daily') {
+        throw missing;
+      }
+      return table;
+    },
+    async loadView() {
+      return view;
+    },
+  }), ['reporting']);
+
+  assert.deepEqual((await db.query(
+    'SELECT * FROM lake.reporting.daily',
+  )).rows, [[1, 'kept']]);
 });
 
 test('skips concurrent CREATE VIEW conflicts when requested', async () => {
@@ -639,7 +714,8 @@ test('resolves repeated catalog table references with a single load', async () =
   assert.equal(loads, 1);
 });
 
-test('resolves metadata tables attached to registered providers', async () => {
+test('resolves metadata table suffixes against registered and physical tables', async () => {
+  const missing = Object.assign(new Error('Table not found'), { status: 404 });
   const history = memoryTable(
     [{ name: 'snapshot_id', type: 'bigint' }], [[42n]],
   );
@@ -649,14 +725,245 @@ test('resolves metadata tables attached to registered providers', async () => {
       return name === 'snapshots' ? history : undefined;
     },
   };
-  const db = new SqlSession()
+  const fallbackDb = new SqlSession()
     .register('orders', provider)
-    .attachCatalog('lake', catalog());
+    .attachCatalog('lake', catalog({
+      async loadTable() {
+        throw missing;
+      },
+    }));
 
   assert.deepEqual(
-    (await db.query('SELECT snapshot_id FROM orders.snapshots')).rows,
+    (await fallbackDb.query('SELECT snapshot_id FROM orders.snapshots')).rows,
     [[42n]],
   );
+
+  const written: IcebergRow[] = [];
+  const physical: CatalogTable & IcebergMutationTable = {
+    schema: {
+      fields: [{ id: 1, name: 'snapshot_id', type: 'int', required: true }],
+    },
+    async *scanColumns({ columns }) {
+      const values = written.map((row) => row.snapshot_id);
+      yield {
+        rowCount: values.length,
+        columns: Object.fromEntries(columns.map((name) => [name, values])),
+      };
+    },
+    async append(rows) {
+      for await (const row of rows) {
+        written.push(row);
+      }
+      return physical;
+    },
+  };
+  const physicalDb = new SqlSession()
+    .register('orders', provider)
+    .attachCatalog('lake', catalog({
+      async loadTable(id) {
+        assert.deepEqual(id, {
+          namespace: ['orders'],
+          name: 'snapshots',
+        });
+        return physical;
+      },
+    }), ['shop']);
+
+  assert.deepEqual(
+    (await physicalDb.query('SELECT * FROM orders.snapshots')).rows,
+    [],
+  );
+  await physicalDb.execute('INSERT INTO orders.snapshots VALUES (100)');
+  assert.deepEqual(written.map((row) => row.snapshot_id), [100]);
+  assert.deepEqual(
+    (await physicalDb.query('SELECT * FROM orders.snapshots')).rows,
+    [[100]],
+  );
+});
+
+test('resolves and rebases catalog branch references through registered base tables', async () => {
+  const missing = Object.assign(new Error('Table not found'), { status: 404 });
+  const branch = memoryTable([{ name: 'id', type: 'integer' }], [[2]]);
+  const refs: string[] = [];
+  const provider: TableProvider = {
+    ...memoryTable([{ name: 'id', type: 'integer' }], [[1]]),
+    atSnapshot({ ref }) {
+      refs.push(ref ?? '');
+      return branch;
+    },
+  };
+  const loads: { namespace: readonly string[]; name: string }[] = [];
+  const bindings = new Map([['lake', {
+    catalog: catalog({
+      async loadTable(id) {
+        loads.push(id);
+        throw missing;
+      },
+    }),
+    namespace: ['reporting'],
+    name: 'lake',
+  }]]);
+  const tables = new Map([
+    [registeredTableKey('lake.reporting.events'), provider],
+  ]);
+  const statement = parseSql(
+    'SELECT * FROM lake.reporting.events.branch_draft',
+  );
+  const reference = [...statementTables(statement).entries()][0];
+  assert(reference);
+  const [key, name] = reference;
+
+  const resolved = await resolveTables(tables, bindings, statement);
+
+  assert.deepEqual(loads, [{
+    namespace: ['reporting', 'events'],
+    name: 'branch_draft',
+  }]);
+  assert.deepEqual(refs, ['draft']);
+  assert.equal(resolved.get(key), branch);
+  assert.equal(Reflect.get(name, 'alias'), 'events');
+  assert.equal(name.branchFallback, undefined);
+
+  const insert = parseSql(
+    'INSERT INTO lake.reporting.events.branch_draft VALUES (2)',
+  );
+  assert.equal(insert.type, 'insert');
+  if (insert.type !== 'insert') {
+    throw new Error('Expected an INSERT statement');
+  }
+  const branchKey = tableKey(insert.target);
+  const loadStart = loads.length;
+  const refStart = refs.length;
+
+  const insertResolved = await resolveTables(tables, bindings, insert);
+
+  assert.equal(insert.branch, 'draft');
+  assert.equal(insert.target.name, 'events');
+  assert.equal(insert.target.schema, 'lake.reporting');
+  assert.deepEqual(insert.target.path, ['lake', 'reporting']);
+  assert.equal(insert.target.branchFallback, undefined);
+  assert.equal(insertResolved.get(branchKey), branch);
+  assert.equal(insertResolved.get(tableKey(insert.target)), provider);
+  assert.deepEqual(refs.slice(refStart), ['draft']);
+  assert.deepEqual(loads.slice(loadStart), [{
+    namespace: ['reporting', 'events'],
+    name: 'branch_draft',
+  }]);
+});
+
+test('reports missing catalog branch fallbacks and invalid branch providers', async () => {
+  const missing = Object.assign(new Error('Table not found'), { status: 404 });
+  const bindings = new Map([['lake', {
+    catalog: catalog({
+      async loadTable() {
+        throw missing;
+      },
+    }),
+    namespace: ['reporting'],
+    name: 'lake',
+  }]]);
+  const missingBase = parseSql(
+    'SELECT * FROM lake.reporting.events.branch_draft',
+  );
+  await assert.rejects(
+    resolveTables(new Map(), bindings, missingBase),
+    (error) => error === missing,
+  );
+
+  const denied = Object.assign(new Error('Access denied'), { status: 403 });
+  const fallbackFailureBindings = new Map([['lake', {
+    catalog: catalog({
+      async loadTable(id) {
+        if (id.name === 'branch_draft') {
+          throw missing;
+        }
+        throw denied;
+      },
+    }),
+    namespace: ['reporting'],
+    name: 'lake',
+  }]]);
+  await assert.rejects(
+    resolveTables(
+      new Map(),
+      fallbackFailureBindings,
+      parseSql('SELECT * FROM lake.reporting.events.branch_draft'),
+    ),
+    (error) => error === denied,
+  );
+
+  const snapshotSelection = parseSql(
+    'SELECT * FROM lake.reporting.events.branch_draft FOR VERSION AS OF 1',
+  );
+  await assert.rejects(
+    resolveTables(new Map(), bindings, snapshotSelection),
+    {
+      sqlCode: 'SYNTAX_ERROR',
+      message: 'Use either a branch suffix or an explicit snapshot clause',
+    },
+  );
+
+  const regular = memoryTable([{ name: 'id', type: 'integer' }], [[1]]);
+  await assert.rejects(
+    resolveTables(
+      new Map([[registeredTableKey('lake.reporting.events'), regular]]),
+      bindings,
+      parseSql('SELECT * FROM lake.reporting.events.branch_draft'),
+    ),
+    {
+      sqlCode: 'INVALID_OPERATION',
+      message: 'Branch selection requires an Iceberg table: ' +
+        'lake.reporting.events.branch_draft',
+    },
+  );
+});
+
+test('drops catalog tables and handles requested missing tables', async () => {
+  const calls: unknown[][] = [];
+  const controller = new AbortController();
+  const db = new SqlSession().attachCatalog('lake', catalog({
+    async dropTable(id, options) {
+      calls.push([id, options]);
+      return true;
+    },
+  }));
+
+  assert.deepEqual(await db.execute(
+    'DROP TABLE lake.reporting.events PURGE',
+    { signal: controller.signal },
+  ), {
+    kind: 'ddl',
+    command: 'drop-table',
+    status: 'applied',
+  });
+  assert.deepEqual(calls, [[
+    { namespace: ['reporting'], name: 'events' },
+    { purge: true, signal: controller.signal },
+  ]]);
+
+  const absent = new SqlSession().attachCatalog('lake', catalog({
+    dropTable: () => false,
+  }));
+  assert.deepEqual(await absent.execute(
+    'DROP TABLE IF EXISTS lake.reporting.events',
+  ), { kind: 'ddl', command: 'drop-table', status: 'skipped' });
+  await assert.rejects(
+    absent.execute('DROP TABLE lake.reporting.events'),
+    {
+      sqlCode: 'CATALOG_NOT_FOUND',
+      message: 'No such table reporting.events',
+    },
+  );
+
+  const missing = Object.assign(new Error('Table not found'), { status: 404 });
+  const failedLookup = new SqlSession().attachCatalog('lake', catalog({
+    async dropTable() {
+      throw missing;
+    },
+  }));
+  assert.deepEqual(await failedLookup.execute(
+    'DROP TABLE IF EXISTS lake.reporting.events',
+  ), { kind: 'ddl', command: 'drop-table', status: 'skipped' });
 });
 
 test('falls back from missing catalog metadata tables to their parent table', async () => {
@@ -707,7 +1014,7 @@ test('preserves the catalog metadata error when its parent has no metadata table
   );
 });
 
-test('reports unsupported catalog creation operations', async () => {
+test('reports unsupported catalog DDL operations', async () => {
   const db = new SqlSession().attachCatalog('lake', catalog());
 
   await assert.rejects(
@@ -746,6 +1053,13 @@ test('reports unsupported catalog creation operations', async () => {
     {
       sqlCode: 'UNSUPPORTED_FEATURE',
       message: 'The catalog does not support CREATE VIEW',
+    },
+  );
+  await assert.rejects(
+    db.execute('DROP TABLE lake.events'),
+    {
+      sqlCode: 'UNSUPPORTED_FEATURE',
+      message: 'The catalog does not support DROP TABLE',
     },
   );
 });

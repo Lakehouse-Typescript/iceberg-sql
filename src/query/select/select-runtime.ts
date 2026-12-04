@@ -456,10 +456,15 @@ export function selectRuntime(
           if (!grouping.sets || grouping.emptySetMask === undefined) {
             return project(aggregateRow);
           }
-          const width = grouping.keys.length;
-          const keys = Array.from({ length: width }, (_, index) =>
-            groupKeys?.[index] ?? null,
-          );
+          const keyCount = grouping.keys.length;
+          const width = grouping.visibleKeyCount;
+          const keys = [
+            ...Array.from({ length: width }, () => null),
+            ...Array.from(
+              { length: keyCount - width },
+              (_, index) => groupKeys?.[index] ?? null,
+            ),
+          ];
           const all = (1n << BigInt(width)) - 1n;
           return project([
             ...aggregateRow,

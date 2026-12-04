@@ -181,6 +181,23 @@ export function icebergScanMetadataFields(
       type: { type: 'struct', fields: partitionFields(table) },
       required: false,
     },
+    ...(table.metadata?.['format-version'] !== undefined &&
+      table.metadata['format-version'] >= 3
+      ? [
+        {
+          id: 2147483540,
+          name: '_row_id',
+          type: 'long',
+          required: false,
+        },
+        {
+          id: 2147483539,
+          name: '_last_updated_sequence_number',
+          type: 'long',
+          required: false,
+        },
+      ]
+      : []),
   ];
   return fields;
 }

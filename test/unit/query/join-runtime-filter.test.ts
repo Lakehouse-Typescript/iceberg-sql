@@ -156,6 +156,12 @@ test('selects column probe keys only for eligible narrow integer scans', () => {
 
   assert.equal(columnProbeKey(eligible, 300_000), 0);
   assert.equal(columnProbeKey(eligible, 5, true), 0);
+  const mixedKeys = {
+    ...eligible,
+    buildKeyExpressions: [() => 1, () => 2],
+    probeKeyExpressions: [() => 1, () => 2],
+  };
+  assert.equal(columnProbeKey(mixedKeys, 5, true), undefined);
   assert.equal(columnProbeKey(input(build, relation([
     { name: 'id', type: 'integer', distinctValues: 300 },
   ], { columnBatches: true })), 5, true), 0);

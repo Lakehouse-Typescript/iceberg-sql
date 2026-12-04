@@ -124,8 +124,10 @@ export function rebaseName(name: QName, target: QName): void {
 }
 
 export function setBranchQualifier(name: QName, target: string): void {
-  const source = name as QName & { alias?: string | undefined };
-  source.alias ??= target;
+  const alias: unknown = Reflect.get(name, 'alias');
+  if (alias === undefined || alias === null) {
+    Object.assign(name, { alias: target });
+  }
   delete name.branchFallback;
 }
 

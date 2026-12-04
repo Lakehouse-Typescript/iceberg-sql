@@ -1,4 +1,5 @@
 import { invalidArgument, SqlError } from '../shared/errors.ts';
+import { requireValue } from '../shared/require-value.ts';
 import { formatDecimal } from './decimal-format.ts';
 export { formatDecimal } from './decimal-format.ts';
 import { fixedWidthClockFieldDigits } from '../shared/numeric-constants.ts';
@@ -142,7 +143,9 @@ export function decimal(value: string | bigint, scale = 0): Decimal {
     throw invalidArgument(`Invalid decimal: ${value}`);
   }
   const fraction = match[3] ?? '';
-  const coefficient = BigInt(match[1]! + match[2]! + fraction);
+  const sign = requireValue(match[1], 'Missing decimal sign');
+  const whole = requireValue(match[2], 'Missing decimal digits');
+  const coefficient = BigInt(sign + whole + fraction);
   const places = fraction.length - Number(match[4] ?? 0);
   if (
     !Number.isSafeInteger(places) ||

@@ -201,9 +201,11 @@ function canonicalDistinctValue(value: SqlValue): SqlValue {
   if (isMap(value)) {
     return {
       ...value,
-      entries: value.entries.map(([key, item]) => [
-        canonicalDistinctValue(key), canonicalDistinctValue(item),
-      ] as const),
+      entries: value.entries.map(
+        ([key, item]): readonly [SqlValue, SqlValue] => [
+          canonicalDistinctValue(key), canonicalDistinctValue(item),
+        ],
+      ),
     };
   }
   return value;

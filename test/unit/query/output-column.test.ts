@@ -72,7 +72,7 @@ test('keeps malformed timestamp literals out of output storage inference', () =>
     columns: [{
       name: 'opaque',
       type: 'string',
-      icebergFieldType: { type: 'uuid' },
+      icebergType: 'uuid',
     }],
     parameters: [],
   });

@@ -1,4 +1,5 @@
 import { invalidArgument } from '../shared/errors.ts';
+import { requireValue } from '../shared/require-value.ts';
 import type { IcebergFieldType } from '../table-source/source.ts';
 import type { SqlType, SqlValue } from '../values/values.ts';
 import {
@@ -165,7 +166,7 @@ export function jsonScalarCall(
       );
       return strict('string', ([value]) => {
         try {
-          return toJson(value!);
+          return toJson(requireValue(value, 'Missing TO_JSON value'));
         } catch (error) {
           if (error instanceof Error) {throw error;}
           throw invalidArgument('TO_JSON could not serialize its value');

@@ -1,4 +1,5 @@
 import { invalidArgument, SqlError } from '../shared/errors.ts';
+import { requireValue } from '../shared/require-value.ts';
 import type {
   Expr,
   ExprCall,
@@ -106,7 +107,10 @@ export function lowerSelectExplode(
   const alias = uniqueName('__explode_source');
   const unnest: Extract<From, { type: 'unnest' }> = {
     type: 'unnest',
-    value: generator.call.args[0]!,
+    value: requireValue(
+      generator.call.args[0],
+      'Missing EXPLODE collection expression',
+    ),
     alias,
     ordinality: false,
   };
@@ -125,7 +129,10 @@ export function lowerSelectExplode(
     subqueries,
   );
   const generated = loweredSource.columns.slice(originalColumns.length);
-  const item = statement.columns[generator.column]!;
+  const item = requireValue(
+    statement.columns[generator.column],
+    'Missing EXPLODE select column',
+  );
   let outputNames: SelectedColumn['alias'][];
   if (item.aliases) {
     if (item.aliases.length !== generated.length) {
@@ -149,14 +156,20 @@ export function lowerSelectExplode(
   }
   const columns = statement.columns.flatMap((selected, index) => {
     if (index === generator.column) {
-      return generated.map((column, outputIndex) => ({
-        expr: {
-          type: 'ref' as const,
+      return generated.map((column, outputIndex) => {
+        const expr: Extract<Expr, { type: 'ref' }> = {
+          type: 'ref',
           name: column.name,
           table: { name: alias },
-        },
-        alias: outputNames[outputIndex],
-      }));
+        };
+        return {
+          expr,
+          alias: requireValue(
+            outputNames[outputIndex],
+            'Missing EXPLODE output alias',
+          ),
+        };
+      });
     }
     if (selected.expr.type === 'ref' && selected.expr.name === '*') {
       return expandColumns([selected], originalColumns);

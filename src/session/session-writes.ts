@@ -193,7 +193,10 @@ export async function mutateRows(
   let subqueries:
     | ReturnType<SessionPlanner['prepareMutationSubqueries']>
     | undefined;
-  if (statement.type === 'delete' && statement.where) {
+  if (
+    (statement.type === 'delete' || statement.type === 'update') &&
+    statement.where
+  ) {
     const { alias, schema, name: targetName } = statement.target;
     const columns = target.columns.filter(({ hidden }) => !hidden).map(
       (column) => ({
@@ -375,7 +378,9 @@ export async function insertRows(
       'INSERT source and target have different column counts',
     );
   }
-  const overwriteByRowFilter = staticPartitionFilter(staticPartitions);
+  const allStatic = partitionColumns.length === staticPartitions.length;
+  const staticFilter = allStatic && staticPartitionFilter(staticPartitions);
+  const overwriteByRowFilter = statement.overwrite === 'table' || staticFilter;
   const outputColumns = [
     ...columns,
     ...staticPartitions.map(({ column }) => column),
@@ -394,6 +399,8 @@ export async function insertRows(
     rows,
     ...(overwriteByRowFilter && {
       overwriteByRowFilter,
+    }),
+    ...((overwriteByRowFilter || staticPartitions.length > 0) && {
       staticPartitionColumns: staticPartitions.map(
         ({ column }) => column.name,
       ),

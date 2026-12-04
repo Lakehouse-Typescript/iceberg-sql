@@ -60,7 +60,10 @@ function objectMembers(
   value: Uint8Array,
   names: readonly string[],
 ): Map<string, Uint8Array> {
-  const header = value[0]!;
+  const header = value[0];
+  if (header === undefined) {
+    throw invalidArgument('Truncated Iceberg Variant object');
+  }
   const countWidth = header & 64 ? 4 : 1;
   const offsetWidth = ((header >>> 2) & 3) + 1;
   const idWidth = ((header >>> 4) & 3) + 1;
@@ -105,7 +108,10 @@ function objectMembers(
 }
 
 function arrayItems(value: Uint8Array): readonly Uint8Array[] {
-  const header = value[0]!;
+  const header = value[0];
+  if (header === undefined) {
+    throw invalidArgument('Truncated Iceberg Variant array');
+  }
   const countWidth = header & 16 ? 4 : 1;
   const offsetWidth = ((header >>> 2) & 3) + 1;
   if (value.length < 1 + countWidth + offsetWidth) {

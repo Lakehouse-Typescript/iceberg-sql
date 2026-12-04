@@ -48,10 +48,13 @@ function makeKey(values: SqlRow): HashKey | null {
   }
   const [first, second] = values;
   if (values.length === 1) {
-    return hashKey(first!);
+    return hashKey(requireValue(first, 'Missing first subquery key'));
   }
   if (values.length === 2) {
-    return pairHashKey(first!, second!);
+    return pairHashKey(
+      requireValue(first, 'Missing first subquery key'),
+      requireValue(second, 'Missing second subquery key'),
+    );
   }
   return rowKey(values);
 }
@@ -357,7 +360,8 @@ export async function bindCorrelated(
     );
   }
   if (
-    kind === 'exists' && predicate.length === 0 &&
+    kind === 'exists' && execution.havingSlot === undefined &&
+    predicate.length === 0 &&
     execution.limit === Infinity && execution.offset === 0
   ) {
     return bindExists(relation, batches, keys, signal);

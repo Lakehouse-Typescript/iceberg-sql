@@ -51,10 +51,10 @@ export function keyExpressionsFor(
     if (test.type !== 'binary' || test.op !== '=') {
       continue;
     }
-    const candidates = [
+    const candidates: readonly (readonly [Expr, Expr])[] = [
       [test.left, test.right],
       [test.right, test.left],
-    ] as const;
+    ];
     for (const [first, second] of candidates) {
       const firstReferences = references(first);
       const secondReferences = references(second);

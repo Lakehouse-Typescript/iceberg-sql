@@ -93,6 +93,8 @@ export function columnProbeKey(
   const [buildKey] = buildKeys;
   if (
     keepProbe ||
+    input.buildKeyExpressions !== undefined ||
+    input.probeKeyExpressions !== undefined ||
     size === 0 ||
     probeKeys.length !== 1 ||
     probeKey === undefined ||
@@ -145,7 +147,9 @@ function keyMembers(
 }
 
 export function addBuildFilters(
-  { build, buildKeys, probe, probeKeys, probeFilters }: JoinInputPlan,
+  {
+    build, buildKeys, buildKeyExpressions, probe, probeKeys, probeFilters,
+  }: JoinInputPlan,
   index: BuildIndex,
   memory?: MemoryReservation,
 ): void {
@@ -160,7 +164,7 @@ export function addBuildFilters(
       continue;
     }
     const values =
-      probeKeys.length > 1
+      probeKeys.length > 1 || buildKeyExpressions !== undefined
         ? keyMembers(
           index,
           source,

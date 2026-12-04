@@ -1,6 +1,6 @@
 import { invalidArgument, SqlError } from '../shared/errors.ts';
 import {
-  maximumTimestampPrecision, microsecondPrecision, millisecondsPerDay,
+  microsecondPrecision, millisecondsPerDay, nanosecondsPerMicrosecond,
 } from '../values/constants.ts';
 import type { IntervalField } from '../values/interval.ts';
 import { requireValue } from '../shared/require-value.ts';
@@ -24,6 +24,7 @@ import {
   timestamp, timestampDay, timestampParts,
 } from '../values/timestamp.ts';
 import { scalarCall } from './scalar.ts';
+import type { IcebergFieldType } from '../table-source/source.ts';
 import { expressionOutputName } from './expression-types.ts';
 import {
   interval,
@@ -36,13 +37,42 @@ import type { Compile, DecimalTypeOf, TypeOf } from './expression-context.ts';
 import {
   floatingDecimalType, promoteDecimalValue,
 } from '../values/decimal-type.ts';
-import type { SqlType, SqlValue } from '../values/values.ts';
+import type { SqlDate, SqlType, SqlValue } from '../values/values.ts';
 import { requireBooleanType } from './expression-boolean-type.ts';
 import { extractDatePart } from './expression-extract-date-part.ts';
 import type { ExtractDateField } from './expression-extract-date-part.ts';
 export { bindSubstring } from './expression-substring.ts';
 
 const datePartCacheCapacity = 4_096;
+
+function isIntervalField(field: string): field is IntervalField {
+  return field === 'year' || field === 'month' || field === 'day' ||
+    field === 'hour' || field === 'minute' || field === 'second';
+}
+
+function isExtractDateField(field: string): field is ExtractDateField {
+  return field === 'year' || field === 'month' || field === 'quarter' ||
+    field === 'day' || field === 'week' || field === 'dow' ||
+    field === 'dayofweek' || field === 'isodow' ||
+    field === 'dayofweek_iso' || field === 'doy' || field === 'dayofyear' ||
+    field === 'hour' || field === 'minute';
+}
+
+type DerivedDateField =
+  | 'quarter'
+  | 'week'
+  | 'dow'
+  | 'dayofweek'
+  | 'isodow'
+  | 'dayofweek_iso'
+  | 'doy'
+  | 'dayofyear';
+
+function isDerivedDateField(field: string): field is DerivedDateField {
+  return field === 'quarter' || field === 'week' || field === 'dow' ||
+    field === 'dayofweek' || field === 'isodow' ||
+    field === 'dayofweek_iso' || field === 'doy' || field === 'dayofyear';
+}
 
 function resultConversion(
   expression: Expr,
@@ -199,21 +229,8 @@ export function bindExtract<Input>(
 ): Evaluate<Input> {
   const field = expression.field.name;
   if (
-    field !== 'epoch' &&
-    field !== 'year' &&
-    field !== 'month' &&
-    field !== 'quarter' &&
-    field !== 'day' &&
-    field !== 'week' &&
-    field !== 'dow' &&
-    field !== 'dayofweek' &&
-    field !== 'isodow' &&
-    field !== 'dayofweek_iso' &&
-    field !== 'doy' &&
-    field !== 'dayofyear' &&
-    field !== 'hour' &&
-    field !== 'minute' &&
-    field !== 'second'
+    field !== 'epoch' && field !== 'second' &&
+    !isIntervalField(field) && !isExtractDateField(field)
   ) {
     throw new SqlError(
       'UNSUPPORTED_FEATURE',
@@ -240,26 +257,27 @@ export function bindExtract<Input>(
       throw invalidArgument('EXTRACT EPOCH expects a date or timestamp');
     }
     if (isInterval(value)) {
-      if (
-        !['year', 'month', 'day', 'hour', 'minute', 'second'].includes(field)
-      ) {
+      if (!isIntervalField(field)) {
         throw invalidArgument(`Cannot extract ${field} from an interval`);
       }
-      const part = intervalField(value, field as IntervalField);
+      const part = intervalField(value, field);
       return field === 'second'
         ? decimal(part, microsecondPrecision)
         : Number(part);
     }
     if (isDate(value)) {
       if (field === 'second') {
-        return decimal(0n, maximumTimestampPrecision);
+        return decimal(0n, microsecondPrecision);
+      }
+      if (!isExtractDateField(field)) {
+        throw invalidArgument(`Cannot extract ${field} from a date`);
       }
       const cached = dates.get(value.day);
       if (cached !== undefined) {
         return cached;
       }
       const part = extractDatePart(
-        dateParts(value), field as ExtractDateField, value,
+        dateParts(value), field, value,
       );
       if (dates.size < datePartCacheCapacity) {
         dates.set(value.day, part);
@@ -270,21 +288,22 @@ export function bindExtract<Input>(
       throw invalidArgument('EXTRACT expects a date, timestamp or interval');
     }
     const parts = timestampParts(value);
-    const timestampDate = {
-      kind: 'date' as const,
+    const timestampDate: SqlDate = {
+      kind: 'date',
       day: timestampDay(value),
     };
-    if (['quarter', 'week', 'dow', 'dayofweek', 'isodow',
-      'dayofweek_iso', 'doy', 'dayofyear'].includes(field)) {
+    if (isDerivedDateField(field)) {
       return extractDatePart(
         dateParts(timestampDate),
-        field as ExtractDateField,
+        field,
         timestampDate,
       );
     }
     switch (field) {
       case 'second':
-        return decimal(parts.second, maximumTimestampPrecision);
+        return decimal(
+          parts.second / nanosecondsPerMicrosecond, microsecondPrecision,
+        );
       case 'hour':
         return parts.hour;
       case 'minute':
@@ -325,6 +344,7 @@ interface CallOptions {
   readonly decimalTypeOf: DecimalTypeOf;
   readonly isConstant: (expression: Expr) => boolean;
   readonly isFloat: (expression: Expr) => boolean;
+  readonly fieldTypeOf?: (expression: Expr) => IcebergFieldType | undefined;
   readonly maxStringLength?: number | undefined;
 }
 
@@ -333,7 +353,9 @@ function bindScalarCall<Input>(
   compile: Compile<Input>,
   typeOf: TypeOf,
   empty: Input,
-  { decimalTypeOf, isConstant, isFloat, maxStringLength }: CallOptions,
+  {
+    decimalTypeOf, isConstant, isFloat, fieldTypeOf, maxStringLength,
+  }: CallOptions,
 ): Evaluate<Input> | undefined {
   const name = expression.function.name;
   const argumentTypes = expression.args.map(typeOf);
@@ -348,6 +370,9 @@ function bindScalarCall<Input>(
     name === 'try_divide' ? decimalTypeOf(expression) : undefined,
     name === 'struct'
       ? expression.args.map(expressionOutputName)
+      : undefined,
+    fieldTypeOf && (name === 'hash' || name === 'concat_ws')
+      ? expression.args.map(fieldTypeOf)
       : undefined,
   );
   if (bound) {

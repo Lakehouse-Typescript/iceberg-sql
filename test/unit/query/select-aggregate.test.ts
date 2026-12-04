@@ -22,6 +22,9 @@ import {
 import type {
   ColumnGroup, OrderedColumnGroups,
 } from '../../../src/query/aggregate/column-aggregate.ts';
+import type {
+  GroupedRowCounts,
+} from '../../../src/query/aggregate/column-aggregate-partitions.ts';
 import {
   puffinDistinctAggregateRow,
 } from '../../../src/query/select/select-runtime-distinct.ts';
@@ -167,8 +170,20 @@ test('provides empty aggregate rows for aggregate grouping modes', () => {
     true,
     100_000,
   );
-  assert.deepEqual(withEmptySet.emptyAggregate?.([7]), [7, 0n]);
+  assert.deepEqual(withEmptySet.emptyAggregate?.([7]), [null, 0n]);
   assert.deepEqual(withEmptySet.emptyAggregate?.(), [null, 0n]);
+
+  const hiddenGroupingKey = selectRelation(
+    statement(
+      'SELECT COUNT(*) FROM t GROUP BY GROUPING SETS ((a), ())',
+    ),
+    options,
+    [],
+    new Map(),
+    true,
+    100_000,
+  );
+  assert.deepEqual(hiddenGroupingKey.emptyAggregate?.([7]), [0n]);
 
   const withoutEmptySet = selectRelation(
     statement('SELECT a, COUNT(*) FROM t GROUP BY GROUPING SETS ((a))'),
@@ -190,7 +205,6 @@ test('preserves scan metadata on projected columns', () => {
     hasWriteDefault: true,
     distinctValues: 4,
     icebergType: 'int',
-    icebergFieldType: 'int',
   }]);
   const { selected } = prepare('SELECT * FROM t', source);
   assert.deepEqual(selected.columns, [{
@@ -200,7 +214,6 @@ test('preserves scan metadata on projected columns', () => {
     hasWriteDefault: true,
     distinctValues: 4,
     icebergType: 'int',
-    icebergFieldType: 'int',
   }]);
 });
 
@@ -690,7 +703,11 @@ test('uses grouped-count partitions and falls back when workers decline them', a
       input: unknown,
     ): Promise<readonly T[] | undefined> {
       jobs.push(input);
-      return [];
+      const part: GroupedRowCounts = {
+        columns: [{ values: Float64Array.of(1, 2) }],
+        rowCounts: Float64Array.of(2, 1),
+      };
+      return [part] as unknown as readonly T[];
     },
   });
   const resultPlan = prepare(
@@ -700,7 +717,7 @@ test('uses grouped-count partitions and falls back when workers decline them', a
   assert(resultPlan.execute);
   assert.deepEqual(
     await Array.fromAsync(resultPlan.execute(rowStream())),
-    [],
+    [[1, 2n], [2, 1n]],
   );
   assert.equal(jobs.length, 1);
   assert(jobs[0] && typeof jobs[0] === 'object' && 'groupCounts' in jobs[0]);

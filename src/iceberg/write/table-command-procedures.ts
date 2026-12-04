@@ -32,6 +32,7 @@ type ProcedureAction =
       olderThan?: bigint | undefined;
       retainLast?: number | undefined;
       cleanupLevel?: 'none' | 'metadata-only' | 'all' | undefined;
+      cleanExpiredMetadata?: boolean | undefined;
     };
   }
   | {
@@ -73,7 +74,10 @@ const procedureArguments = {
   rollback_to_timestamp: ['table', 'timestamp'],
   rewrite_data_files: ['table', 'rewrite_all'],
   rewrite_manifests: ['table'],
-  expire_snapshots: ['table', 'older_than', 'retain_last', 'cleanup_level'],
+  expire_snapshots: [
+    'table', 'older_than', 'retain_last', 'cleanup_level',
+    'clean_expired_metadata',
+  ],
   remove_orphan_files: ['table', 'older_than', 'location', 'dry_run'],
 };
 
@@ -90,6 +94,7 @@ type TimeOf = (key: string) => bigint | undefined;
 function expireAction(value: ValueOf, time: TimeOf): ProcedureAction {
   const retain = value('retain_last');
   const cleanup = value('cleanup_level');
+  const cleanExpiredMetadata = value('clean_expired_metadata');
   const retainLast = retain === undefined
     ? undefined
     : Number(bigintValue(retain, 'retain_last'));
@@ -110,12 +115,19 @@ function expireAction(value: ValueOf, time: TimeOf): ProcedureAction {
       'cleanup_level must be none, metadata-only, or all',
     );
   }
+  if (
+    cleanExpiredMetadata !== undefined &&
+    typeof cleanExpiredMetadata !== 'boolean'
+  ) {
+    throw invalidArgument('Expected a boolean for clean_expired_metadata');
+  }
   return {
     type: 'expire',
     options: {
       olderThan: time('older_than'),
       retainLast,
       cleanupLevel: cleanup === undefined ? 'all' : cleanup,
+      ...(cleanExpiredMetadata !== undefined && { cleanExpiredMetadata }),
     },
   };
 }
@@ -200,17 +212,17 @@ export function resolveProcedure(
   parameters: SqlRow,
 ): { target: QName; action: ProcedureAction; catalog?: string | undefined } {
   const path = nameParts(procedure);
+  const name = identifierKey(procedure.name);
   if (
     path.length > 3 ||
-    (path.length > 1 && path.at(-2) !== 'system') ||
-    !isProcedure(procedure.name)
+    (path.length > 1 && !sameIdentifier(path.at(-2), 'system')) ||
+    !isProcedure(name)
   ) {
     throw new SqlError(
       'UNSUPPORTED_FEATURE',
       `Unknown Iceberg procedure: ${path.join('.')}`,
     );
   }
-  const name = procedure.name;
   const allowed: readonly string[] = procedureArguments[name];
   const named = args.some(({ name }) => name !== undefined);
   if (named && args.some(({ name }) => name === undefined)) {
@@ -218,7 +230,7 @@ export function resolveProcedure(
   }
   const values = new Map<string, ProcedureArgument>();
   args.forEach(({ name, value: expression }, index) => {
-    const key = name ?? allowed[index];
+    const key = name === undefined ? allowed[index] : identifierKey(name);
     if (key === undefined || !allowed.includes(key) || values.has(key)) {
       throw invalidArgument(
         `Unexpected or repeated procedure argument: ${key ?? index + 1}`,
@@ -253,3 +265,4 @@ export function resolveProcedure(
   const action = procedureAction(name, values, time);
   return { target, action, catalog };
 }
+import { identifierKey, sameIdentifier } from '../../parser/identifiers.ts';

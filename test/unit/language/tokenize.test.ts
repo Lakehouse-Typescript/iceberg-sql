@@ -4,7 +4,10 @@ import { tokenize } from '../../../src/parser/tokenize.ts';
 
 test('reads octal escapes and reports malformed quote delimiters', () => {
   assert.equal(tokenize("'\\101'")[0]?.text, 'A');
-  assert.equal(tokenize("'\\777'")[0]?.text, '?7');
+  assert.equal(tokenize("'\\777'")[0]?.text, '777');
+  assert.equal(tokenize("'\\12'")[0]?.text, '12');
+  assert.equal(tokenize("'\\0'")[0]?.text, '\0');
+  assert.equal(tokenize("'it''s'")[0]?.text, "it's");
   assert.throws(() => tokenize("'\\U00110000'"), /Invalid Unicode escape/);
   assert.throws(() => tokenize('``'), /Empty quoted identifier/);
   assert.throws(

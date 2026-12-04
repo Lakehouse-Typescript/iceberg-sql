@@ -10,7 +10,10 @@ import type {
 } from '../parser/ast.ts';
 import type { Relation } from '../query-plan/plan.ts';
 import type { Column, TableProvider } from '../table-source/source.ts';
-import { isMetadataTable } from '../iceberg/scan/metadata-table-source.ts';
+import {
+  isMetadataTable,
+  type IcebergMetadataTable,
+} from '../iceberg/scan/metadata-table-source.ts';
 import {
   catalogError,
   tableDefinition,
@@ -149,13 +152,9 @@ async function resolveTablesInScope(
         name.schema !== undefined && isMetadataTable(name.name)
           ? name.name
           : undefined;
-      if (
-        metadata &&
-        name.schema &&
-        tables.get(registeredTableKey(name.schema))?.metadataTable?.(metadata)
-      ) {
-        return;
-      }
+      const registeredMetadata = metadata && name.schema
+        ? tables.get(registeredTableKey(name.schema))?.metadataTable?.(metadata)
+        : undefined;
       const parts = nameParts(name);
       try {
         const provider = await load(parts);
@@ -169,6 +168,10 @@ async function resolveTablesInScope(
         }
         if (!metadata || !catalogError(error, 'missing', signal)) {
           throw error;
+        }
+        if (registeredMetadata) {
+          scope.set(key, registeredMetadata);
+          return;
         }
         scope.set(
           key,
@@ -236,7 +239,7 @@ async function resolveBranchFallback(
 }
 
 async function metadataTableFallback(
-  metadata: string,
+  metadata: IcebergMetadataTable,
   parts: string[],
   load: (parts: string[]) => Promise<TableProvider>,
   error: unknown,

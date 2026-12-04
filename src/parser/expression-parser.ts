@@ -10,6 +10,7 @@ import { TokenParser } from './token-parser.ts';
 import { expressionPrecedence } from './expression-precedence.ts';
 import { maximumSqlExpressionChainLength } from './parser-limits.ts';
 import { expressionChildren } from './expression-parser-children.ts';
+import { requireValue } from '../shared/require-value.ts';
 
 const precedence = {
   OR: expressionPrecedence.or,
@@ -73,7 +74,10 @@ export abstract class ExpressionParser extends TokenParser {
       { expression, visited: false },
     ];
     while (pending.length) {
-      const current = pending.pop()!;
+      const current = requireValue(
+        pending.pop(),
+        'Missing expression depth node',
+      );
       const children = expressionChildren(current.expression);
       if (!current.visited) {
         pending.push({ expression: current.expression, visited: true });
@@ -87,7 +91,10 @@ export abstract class ExpressionParser extends TokenParser {
       const depth = children.reduce(
         (maximum, child) => Math.max(
           maximum,
-          this.#expressionDepths.get(child)!,
+          requireValue(
+            this.#expressionDepths.get(child),
+            'Missing child expression depth',
+          ),
         ),
         0,
       );
@@ -96,7 +103,10 @@ export abstract class ExpressionParser extends TokenParser {
         children.length ? depth + 1 : 0,
       );
     }
-    return this.#expressionDepths.get(expression)!;
+    return requireValue(
+      this.#expressionDepths.get(expression),
+      'Missing expression depth',
+    );
   }
 
   #checkExpressionDepth(expression: Expr): Expr {
@@ -314,14 +324,14 @@ export abstract class ExpressionParser extends TokenParser {
     ) {
       this.position++;
       const operandToken = this.peek();
-      const operand = this.expression(expressionPrecedence.unary);
-      if (
-        operandToken.kind === 'number' &&
-        (operand.type === 'integer' || 'float' in operand)
-      ) {
-        return { ...operand, value: token.text + operand.value };
+      if (operandToken.kind === 'number') {
+        this.position++;
+        return numericLiteral(token.text + operandToken.text);
       }
-      return { type: 'unary', op: token.text, operand };
+      return {
+        type: 'unary', op: token.text,
+        operand: this.expression(expressionPrecedence.unary),
+      };
     }
     const keyword = this.#keywordExpression();
     if (keyword) {

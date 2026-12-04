@@ -76,7 +76,7 @@ test('evaluates IN edge cases and rejects malformed binary shapes', () => {
   ), /Unsupported binary operator: UNSUPPORTED/);
 });
 
-test('caches decimal arithmetic results and handles mixed scales and values', () => {
+test('caches decimal arithmetic results with literals on either side', () => {
   const add = evaluate('amount + 1.00', [
     { name: 'amount', type: 'decimal' },
   ]);
@@ -90,9 +90,7 @@ test('caches decimal arithmetic results and handles mixed scales and values', ()
   );
   assert.equal(unique.map((value) => add([value])).length, 65);
   assert.deepEqual(add([unique[0] ?? decimal(0n)]), decimal('1.00'));
-});
 
-test('caches decimal arithmetic with the literal on the left', () => {
   const subtract = evaluate('1.00 - amount', [
     { name: 'amount', type: 'decimal' },
   ]);

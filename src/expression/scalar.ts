@@ -31,6 +31,7 @@ import {
 } from '../values/values.ts';
 import type { SqlType, SqlValue } from '../values/values.ts';
 import type { DecimalType } from '../values/decimal-type.ts';
+import type { IcebergFieldType } from '../table-source/source.ts';
 import {
   interval,
   isCalendarInterval,
@@ -85,10 +86,16 @@ function trim(
   const points = Array.from(value);
   let first = 0,
     last = points.length;
-  while (trimLeft && first < last && removable.has(points[first]!)) {
+  while (
+    trimLeft && first < last &&
+    removable.has(requireValue(points[first], 'Missing trim character'))
+  ) {
     first++;
   }
-  while (trimRight && first < last && removable.has(points[last - 1]!)) {
+  while (
+    trimRight && first < last &&
+    removable.has(requireValue(points[last - 1], 'Missing trim character'))
+  ) {
     last--;
   }
   return points.slice(first, last).join('');
@@ -455,6 +462,7 @@ export function scalarCall(
   literalArguments?: readonly (string | undefined)[],
   decimalResultType?: DecimalType,
   argumentNames?: readonly string[],
+  argumentFields?: readonly (IcebergFieldType | undefined)[],
 ): ScalarCall | undefined {
   const json = jsonScalarCall(name, args, literalArguments);
   if (json) {
@@ -499,6 +507,7 @@ export function scalarCall(
         floatArguments,
         decimalResultType,
         argumentNames,
+        argumentFields,
       );
   }
 }

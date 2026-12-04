@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { requireValue } from '../../../src/shared/require-value.ts';
+import {
+  requireBigint,
+  requireValue,
+} from '../../../src/shared/require-value.ts';
 import { SqlSession } from '../../../src/index.ts';
 import { decimal } from '../../../src/values/values.ts';
 import {
@@ -44,6 +47,22 @@ function parsedExpression(sql: string): Expr {
   return selected;
 }
 
+test('checks required values and bigint inputs', () => {
+  assert.equal(requireValue(null, 'Value may be null'), null);
+  assert.equal(requireValue(0, 'Expected zero'), 0);
+  assert.equal(requireBigint(2n), 2n);
+  assert.throws(() => requireValue(undefined, 'Missing value'), {
+    sqlCode: 'INTERNAL_ERROR',
+  });
+  assert.throws(() => requireBigint(2), {
+    sqlCode: 'INTERNAL_ERROR',
+  });
+  assert.throws(
+    () => requireValue(undefined, 'Missing column', 'COLUMN_NOT_FOUND'),
+    { sqlCode: 'COLUMN_NOT_FOUND' },
+  );
+});
+
 test('infers Iceberg field types for native collection constructors', () => {
   const context: ExpressionContext = { columns: [], parameters: [] };
   assert.deepEqual(
@@ -76,6 +95,40 @@ test('infers Iceberg field types for native collection constructors', () => {
     expressionFieldType(parsedExpression('struct(1, NULL)'), context),
     undefined,
   );
+  assert.deepEqual(
+    expressionFieldType(
+      parsedExpression("named_struct('id', 1, 'name', 'Ada')"), context,
+    ),
+    {
+      type: 'struct',
+      fields: [
+        { name: 'id', type: 'int' },
+        { name: 'name', type: 'string' },
+      ],
+    },
+  );
+  assert.equal(
+    expressionFieldType(parsedExpression("named_struct('id')"), context),
+    undefined,
+  );
+  assert.deepEqual(
+    expressionFieldType(parsedExpression("map('id', 1)"), context),
+    { type: 'map', key: 'string', value: 'int', 'value-required': false },
+  );
+  assert(expressionFieldType(parsedExpression('map()'), context) === undefined);
+  assert.deepEqual(
+    expressionFieldType(parsedExpression('array_remove(array(1), 1)'), context),
+    { type: 'list', element: 'int', 'element-required': false },
+  );
+  assert.equal(
+    expressionFieldType(parsedExpression('current_timestamp'), context),
+    'timestamptz',
+  );
+  const currentTimestamp = compileExpression(
+    parsedExpression('current_timestamp'), context,
+  )([]);
+  assert(currentTimestamp && typeof currentTimestamp === 'object');
+  assert.equal(currentTimestamp.kind, 'timestamp');
 
   const reference: ExprRef = { type: 'ref', name: 'amount' };
   const boundContext: ExpressionContext = {
@@ -206,8 +259,8 @@ test('extracts date and timestamp parts and reuses repeated date parts', async (
       "(DATE '2024-02-03'), (DATE '2024-02-03')) dates(d)",
   );
   assert.deepEqual(rows, [
-    [2024, 2, 0, 0, 3, decimal(0n, 9)],
-    [2024, 2, 0, 0, 3, decimal(0n, 9)],
+    [2024, 2, 0, 0, 3, decimal(0n, 6)],
+    [2024, 2, 0, 0, 3, decimal(0n, 6)],
   ]);
 
   const epochs = await new SqlSession().query(
@@ -226,7 +279,7 @@ test('extracts date and timestamp parts and reuses repeated date parts', async (
       "INTERVAL '1-02' YEAR TO MONTH)) parts(t, i)",
   );
   assert.deepEqual(seconds.rows, [[
-    decimal('6.123456789'), 2, 4, 5, 2024, 2,
+    decimal('6.123456'), 2, 4, 5, 2024, 2,
   ]]);
 
   await assert.rejects(
@@ -530,6 +583,16 @@ test('infers nested access and DIV types across SQL value families', () => {
   assert.equal(expressionFieldType(mapValue, context), 'long');
   assert.equal(expressionType(nested, context), 'bigint');
   assert.equal(expressionFieldType(nested, context), 'long');
+  assert.deepEqual(
+    expressionFieldType(parsedExpression('struct(id, record.amount)'), context),
+    {
+      type: 'struct',
+      fields: [
+        { name: 'id', type: 'int' },
+        { name: 'amount', type: 'long' },
+      ],
+    },
+  );
   assert.throws(() => expressionType({
     type: 'field',
     value: { type: 'ref', name: 'record' },

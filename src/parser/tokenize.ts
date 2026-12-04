@@ -1,4 +1,5 @@
 import { SqlSyntaxError } from '../shared/errors.ts';
+import { requireValue } from '../shared/require-value.ts';
 import { SqlLimitError } from '../runtime/limits.ts';
 import {
   hexadecimalRadix,
@@ -134,19 +135,15 @@ function readEscape(
       return { text: String.fromCodePoint(codePoint), end: end + length };
     }
   }
-  if (/[0-7]/.test(escape)) {
-    const maximumDigits = /[0-3]/.test(escape) ? 3 : 2;
-    let digits = escape;
-    while (
-      digits.length < maximumDigits &&
-      /[0-7]/.test(sql[offset + digits.length] ?? '')
-    ) {
-      digits += sql[offset + digits.length];
-    }
+  const octal = sql.slice(offset, offset + 3);
+  if (/^[0-3][0-7]{2}$/.test(octal)) {
     return {
-      text: String.fromCharCode(Number.parseInt(digits, octalRadix)),
-      end: offset + digits.length,
+      text: String.fromCharCode(Number.parseInt(octal, octalRadix)),
+      end: offset + octal.length,
     };
+  }
+  if (escape === '0') {
+    return { text: '\0', end };
   }
   if (escape === '%' || escape === '_') {
     return { text: '\\' + escape, end };
@@ -218,7 +215,9 @@ function readSimple(
     symbol = pair;
   }
   if (!singleSymbols.includes(char) && symbol === char) {
-    const unexpected = String.fromCodePoint(sql.codePointAt(offset)!);
+    const unexpected = String.fromCodePoint(
+      requireValue(sql.codePointAt(offset), 'Missing unexpected SQL character'),
+    );
     throw new SqlSyntaxError(
       sql,
       offset,

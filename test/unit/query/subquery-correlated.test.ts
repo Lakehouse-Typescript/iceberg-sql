@@ -30,14 +30,14 @@ function ref(name: string, table: string): ExprRef {
   return { type: 'ref', name, table: { name: table } };
 }
 
-function emptyRows(): AsyncIterable<SqlRow> {
-  return (async function* () {})();
+function emptyRows(): AsyncIterable<SqlRow, void, unknown> {
+  return (async function* (): AsyncGenerator<SqlRow, void, unknown> {})();
 }
 
 const plan: PlanQuery = (query: SelectStatement): Relation => {
   const columns = query.type === 'select'
-    ? query.columns.map(({ name }, index): ScopeColumn => ({
-      name: name ?? `value_${index}`,
+    ? query.columns.map(({ alias }, index): ScopeColumn => ({
+      name: alias?.name ?? `value_${index}`,
       type: 'integer',
     }))
     : [];

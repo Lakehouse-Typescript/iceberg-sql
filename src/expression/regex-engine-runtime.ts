@@ -1,4 +1,5 @@
 import { invalidArgument } from '../shared/errors.ts';
+import { requireValue } from '../shared/require-value.ts';
 import {
   lineTerminator,
   inputStepsPerInstruction,
@@ -17,6 +18,16 @@ import type {
   Thread,
 } from './regex-engine-support.ts';
 import { unicodeCodePoint } from '../shared/unicode-constants.ts';
+
+function codePoints(input: string): number[] {
+  return Array.from(
+    input,
+    (character) => requireValue(
+      character.codePointAt(0),
+      'Missing regular expression code point',
+    ),
+  );
+}
 
 function lineStart(position: number, input: readonly number[]): boolean {
   const previous = input[position - 1];
@@ -92,7 +103,10 @@ function addThreads(
 ): void {
   const pending: Thread[] = [{ instruction, start, captures }];
   while (pending.length) {
-    const thread = pending.pop()!;
+    const thread = requireValue(
+      pending.pop(),
+      'Missing regular expression thread',
+    );
     if (visited.has(thread.instruction)) {
       continue;
     }
@@ -156,8 +170,10 @@ function addThreads(
 
 function offsets(input: readonly number[]): number[] {
   const result = [0];
+  let offset = 0;
   for (const codePoint of input) {
-    result.push(result.at(-1)! + String.fromCodePoint(codePoint).length);
+    offset += String.fromCodePoint(codePoint).length;
+    result.push(offset);
   }
   return result;
 }
@@ -203,17 +219,13 @@ export class CompiledRegex {
   }
 
   test(input: string): boolean {
-    const points = Array.from(input, (character) =>
-      character.codePointAt(0)!
-    );
+    const points = codePoints(input);
     const budget = this.budget(points.length);
     return this.find(points, 0, budget) !== undefined;
   }
 
   matchAll(input: string): Generator<RegexMatch, void, unknown> {
-    const points = Array.from(input, (character) =>
-      character.codePointAt(0)!
-    );
+    const points = codePoints(input);
     const charOffsets = offsets(points);
     const budget = this.budget(points.length);
     const find = this.find.bind(this);
@@ -240,9 +252,7 @@ export class CompiledRegex {
   }
 
   count(input: string): number {
-    const points = Array.from(input, (character) =>
-      character.codePointAt(0)!
-    );
+    const points = codePoints(input);
     const budget = this.budget(points.length);
     let cursor = 0;
     let count = 0;
@@ -352,12 +362,21 @@ export class CompiledRegex {
       if (from === undefined || to === undefined || from < 0 || to < 0) {
         result.push(undefined);
       } else {
-        const startOffset = charOffsets[from]!;
-        const endOffset = charOffsets[to]!;
+        const startOffset = requireValue(
+          charOffsets[from],
+          'Missing regular expression start offset',
+        );
+        const endOffset = requireValue(
+          charOffsets[to],
+          'Missing regular expression end offset',
+        );
         result.push(input.slice(startOffset, endOffset));
       }
     }
-    result.index = charOffsets[start]!;
+    result.index = requireValue(
+      charOffsets[start],
+      'Missing regular expression match offset',
+    );
     if (this.groupNames.size) {
       const groups = Object.fromEntries(
         Array.from(this.groupNames, ([name, group]) => [name, result[group]]),

@@ -9,7 +9,10 @@ import {
 } from '../../../src/index.ts';
 import { parseSql } from '../../../src/parser/parse.ts';
 import type { Expr } from '../../../src/parser/ast.ts';
-import type { Evaluate } from '../../../src/expression/expression.ts';
+import type {
+  Evaluate,
+  ExpressionContext,
+} from '../../../src/expression/expression.ts';
 import type {
   SubqueryExpression,
 } from '../../../src/expression/expression-context.ts';
@@ -181,8 +184,8 @@ test('computes windows over grouped rows and preserves exact timestamp literals'
     EXTRACT(SECOND FROM TIMESTAMP '1969-12-31T23:59:59.999999999') AS seconds
     FROM groups GROUP BY name ORDER BY name`);
   assert.deepEqual(result.rows, [
-    ['a', decimal('3.30'), decimal('59.999999999')],
-    ['b', decimal('3.35'), decimal('59.999999999')],
+    ['a', decimal('3.30'), decimal('59.999999')],
+    ['b', decimal('3.35'), decimal('59.999999')],
   ]);
   assert.equal(
     formatTimestamp(timestamp('1970-01-01T00:59:59.999999999+01:00')),
@@ -493,8 +496,8 @@ test('yields cooperatively across bounded ranking and window partitions', async 
     throw new Error('Expected a SELECT statement');
   }
   const calls = windowCalls(parsed.columns.map(({ expr }) => expr));
-  const context = {
-    columns: [{ name: 'id', type: 'integer' as const }],
+  const context: ExpressionContext = {
+    columns: [{ name: 'id', type: 'integer' }],
     parameters: [],
   };
   const prepared = prepareWindows(
@@ -504,8 +507,10 @@ test('yields cooperatively across bounded ranking and window partitions', async 
   );
   assert(prepared.bounded);
   const signal = new AbortController().signal;
+  const firstCall = calls[0];
+  assert(firstCall);
   const directReader = await operation(
-    calls[0]!, context, true, undefined,
+    firstCall, context, true, undefined,
   )([[0]], () => [0, 1], signal);
   assert.equal(await directReader(0, [0, 1], 1), 1);
   const rows = (ids: readonly number[]) => (async function* () {
@@ -552,10 +557,10 @@ test('yields across many distinct window specifications', async () => {
   if (parsed.type !== 'select') {
     throw new Error('Expected a SELECT statement');
   }
-  const context = {
+  const context: ExpressionContext = {
     columns: Array.from({ length: width }, (_value, index) => ({
       name: `c${index}`,
-      type: 'integer' as const,
+      type: 'integer',
     })),
     parameters: [],
   };
@@ -573,7 +578,7 @@ test('yields across many distinct window specifications', async () => {
   assert.equal(output.length, 1);
   assert.deepEqual(output[0], [
     ...Array.from({ length: width }, (_value, index) => index),
-    ...Array(width).fill(1),
+    ...Array.from({ length: width }, () => 1),
   ]);
 });
 
@@ -766,8 +771,8 @@ test('computes multi-row percent ranks and navigation over computed references',
   assert(call);
   const operand = call.args[0];
   assert(operand);
-  const context = {
-    columns: [{ name: 'id', type: 'integer' as const }],
+  const context: ExpressionContext = {
+    columns: [{ name: 'id', type: 'integer' }],
     parameters: [],
     computed: new Map<Expr, Evaluate>([
       [operand, (row: SqlRow) => Number(row[0]) + 10],

@@ -58,7 +58,11 @@ function table(): IcebergMutationTable {
 }
 
 test('applies DELETE and UPDATE predicates through Iceberg operations', async () => {
-  const calls: unknown[] = [];
+  type MutationCall =
+    | ['delete', IcebergPredicate, unknown]
+    | ['update', IcebergPredicate, unknown, unknown]
+    | ['runtime-update', unknown, unknown];
+  const calls: MutationCall[] = [];
   const target = table();
   target.deleteWhere = async (where, options) => {
     calls.push(['delete', where, options]);
@@ -125,10 +129,11 @@ test('applies DELETE and UPDATE predicates through Iceberg operations', async ()
   await applyMutation(target, {
     type: 'delete', where: runtimeDelete, branch: 'feature',
   }, sql, native, field);
-  const directRuntimeDelete = calls.at(-1) as [
-    string, IcebergPredicate, unknown,
-  ];
-  assert.equal(directRuntimeDelete[0], 'delete');
+  const directRuntimeDelete = calls.at(-1);
+  assert(directRuntimeDelete);
+  if (directRuntimeDelete[0] !== 'delete') {
+    throw new Error('Expected a direct runtime delete call');
+  }
   assert.equal(directRuntimeDelete[1].op, 'runtime');
   if (directRuntimeDelete[1].op === 'runtime') {
     assert.equal(directRuntimeDelete[1].evaluate({
@@ -138,7 +143,7 @@ test('applies DELETE and UPDATE predicates through Iceberg operations', async ()
   }
 
   // A provider without predicate deletes uses the position-delete fallback.
-  target.deleteWhere = undefined;
+  delete target.deleteWhere;
   await applyMutation(target, {
     type: 'delete', where: runtimeDelete, branch: 'feature',
   }, sql, native, field);
@@ -201,6 +206,20 @@ test('applies DELETE and UPDATE predicates through Iceberg operations', async ()
       branch: 'feature',
     }],
   ]);
+
+  target.deleteWhere = async (boundWhere, options) => {
+    calls.push(['delete', boundWhere, options]);
+    return target;
+  };
+  const boundDeleteIndex = calls.length;
+  await applyMutation(target, {
+    type: 'delete',
+    where,
+    whereAfterBind: () => where,
+  }, sql, native, field);
+  assert.deepEqual(calls[boundDeleteIndex], [
+    'delete', where, { signal: undefined },
+  ]);
 });
 
 test('encodes MERGE source keys and delegates all matched action forms', async () => {
@@ -215,9 +234,13 @@ test('encodes MERGE source keys and delegates all matched action forms', async (
   const request: MutationRequest = {
     type: 'merge',
     keys: [{
-      column: '__iceberg_sql_source', index: 0, sourceType: 'bigint',
+      column: '__iceberg_sql_source',
+      evaluate: (row) => row[0] ?? null,
+      sourceType: 'bigint',
       nullsMatch: false,
     }],
+    onMatch: (target, source) => target[0] === source[0],
+    targetFilter: { op: 'gt', column: ['__iceberg_sql_source'], value: 0n },
     rows: (async function* () {
       yield [5n, 'from source'];
     })(),
@@ -241,6 +264,12 @@ test('encodes MERGE source keys and delegates all matched action forms', async (
   const mergeOptions = observed;
   assert.deepEqual(mergeOptions.keys, [['__iceberg_sql_source']]);
   assert.deepEqual(mergeOptions.nullKeysMatch, [false]);
+  assert.equal(mergeOptions.onMatch?.({
+    __iceberg_sql_source: 5n, label: 'old',
+  }, received[0] ?? {}), true);
+  assert.deepEqual(mergeOptions.targetFilter, {
+    op: 'gt', column: ['__iceberg_sql_source'], value: 0n,
+  });
   assert.deepEqual(mergeOptions.whenMatched?.({
     __iceberg_sql_source: 5n,
     label: 'old',
@@ -271,6 +300,26 @@ test('encodes MERGE source keys and delegates all matched action forms', async (
     { sqlCode: 'INTERNAL_ERROR' },
   );
 
+  const unconditionalDelete = table();
+  let deleteOptions: NativeMergeOptions | undefined;
+  unconditionalDelete.mergeInto = async (_rows, options) => {
+    deleteOptions = options;
+    return unconditionalDelete;
+  };
+  await applyMutation(unconditionalDelete, {
+    type: 'merge',
+    keys: [{
+      column: '__iceberg_sql_source',
+      evaluate: (row) => row[0] ?? null,
+      sourceType: 'bigint',
+      nullsMatch: false,
+    }],
+    onMatch: () => true,
+    whenMatchedIsUnconditionalDelete: true,
+    rows: (async function* () {})(),
+  }, sql, native, field);
+  assert.equal(deleteOptions?.whenMatchedIsUnconditionalDelete, true);
+
   const numericPromotion = table();
   let promotedRows: NativeRow[] = [];
   numericPromotion.mergeInto = async (rows) => {
@@ -280,7 +329,9 @@ test('encodes MERGE source keys and delegates all matched action forms', async (
   await applyMutation(numericPromotion, {
     type: 'merge',
     keys: [{
-      column: '__iceberg_sql_source', index: 0, sourceType: 'integer',
+      column: '__iceberg_sql_source',
+      evaluate: (row) => row[0] ?? null,
+      sourceType: 'integer',
       nullsMatch: false,
     }],
     rows: (async function* () {
@@ -301,13 +352,15 @@ test('encodes MERGE source keys and delegates all matched action forms', async (
   await applyMutation(nonExactNumeric, {
     type: 'merge',
     keys: [{
-      column: '__iceberg_sql_source', index: 0, sourceType: 'decimal',
+      column: '__iceberg_sql_source',
+      evaluate: (row) => row[0] ?? null,
+      sourceType: 'decimal',
       nullsMatch: true,
     }],
     rows: (async function* () {
       yield [decimal(150n, 2), 'fractional key'];
     })(),
-    byTarget: (row) => ({ label: row[1] }),
+    byTarget: (row) => ({ label: row[1] ?? null }),
   }, sql, native, field);
   assert.deepEqual(stagedFractionalRows, [{
     __iceberg_sql_source: 1n,
@@ -332,7 +385,9 @@ test('handles nullable MERGE keys only when the table advertises support', async
   await applyMutation(target, {
     type: 'merge',
     keys: [{
-      column: '__iceberg_sql_source', index: 0, sourceType: 'unknown',
+      column: '__iceberg_sql_source',
+      evaluate: (row) => row[0] ?? null,
+      sourceType: 'unknown',
       nullsMatch: false,
     }],
     rows: (async function* () {
@@ -354,7 +409,9 @@ test('handles nullable MERGE keys only when the table advertises support', async
   await assert.rejects(applyMutation(unsupported, {
     type: 'merge',
     keys: [{
-      column: '__iceberg_sql_source', index: 0, sourceType: 'bigint',
+      column: '__iceberg_sql_source',
+      evaluate: (row) => row[0] ?? null,
+      sourceType: 'bigint',
       nullsMatch: false,
     }],
     rows: (async function* () {
@@ -374,7 +431,9 @@ test('handles nullable MERGE keys only when the table advertises support', async
   await applyMutation(outOfRange, {
     type: 'merge',
     keys: [{
-      column: '__iceberg_sql_source', index: 0, sourceType: 'bigint',
+      column: '__iceberg_sql_source',
+      evaluate: (row) => row[0] ?? null,
+      sourceType: 'bigint',
       nullsMatch: false,
     }],
     rows: (async function* () {
@@ -398,7 +457,8 @@ test('handles nullable MERGE keys only when the table advertises support', async
   await applyMutation(unknownType, {
     type: 'merge',
     keys: [{
-      column: '__iceberg_sql_source', index: 0, nullsMatch: false,
+      column: '__iceberg_sql_source', evaluate: (row) => row[0] ?? null,
+      sourceType: 'unknown', nullsMatch: false,
     }],
     rows: (async function* () {
       yield [6n, 'inferred'];
@@ -425,7 +485,9 @@ test('routes MERGE through native validation without target preflight', async ()
   const request = (): MutationRequest => ({
     type: 'merge',
     keys: [{
-      column: '__iceberg_sql_source', index: 0, sourceType: 'bigint',
+      column: '__iceberg_sql_source',
+      evaluate: (row) => row[0] ?? null,
+      sourceType: 'bigint',
       nullsMatch: false,
     }],
     rows: (async function* () {
@@ -460,19 +522,28 @@ test('routes MERGE through native validation without target preflight', async ()
   assert.equal(scanCalls, 0);
 
   const emptyWithoutInsert = append(merge(table()));
-  await applyMutation(emptyWithoutInsert, {
-    ...request(),
-    byTarget: undefined,
-  }, sql, native, field);
+  const withoutTargetAction = request();
+  Reflect.deleteProperty(withoutTargetAction, 'byTarget');
+  await applyMutation(
+    emptyWithoutInsert,
+    withoutTargetAction,
+    sql,
+    native,
+    field,
+  );
   assert.equal(mergeCalls, 3);
   assert.equal(appendCalls, 0);
 });
 
 test('passes duplicate unmatched MERGE keys to Iceberg for target-aware validation', async () => {
-  for (const [values, sourceType] of [
-    [[5n, 5n], 'bigint'],
-    [[decimal('1.00'), decimal('1.0')], 'decimal'],
-  ] as const) {
+  const keyCases: readonly {
+    values: readonly [SqlValue, SqlValue];
+    sourceType: 'bigint' | 'decimal';
+  }[] = [
+    { values: [5n, 5n], sourceType: 'bigint' },
+    { values: [decimal('1.00'), decimal('1.0')], sourceType: 'decimal' },
+  ];
+  for (const { values, sourceType } of keyCases) {
     const target = table();
     let mergeCalls = 0;
     let received: NativeRow[] = [];
@@ -484,7 +555,9 @@ test('passes duplicate unmatched MERGE keys to Iceberg for target-aware validati
     await applyMutation(target, {
       type: 'merge',
       keys: [{
-        column: '__iceberg_sql_source', index: 0, sourceType,
+      column: '__iceberg_sql_source',
+      evaluate: (row) => row[0] ?? null,
+      sourceType,
         nullsMatch: false,
       }],
       rows: (async function* () {
@@ -506,7 +579,9 @@ test('passes duplicate unmatched MERGE keys to Iceberg for target-aware validati
   await applyMutation(unmatchedNulls, {
     type: 'merge',
     keys: [{
-      column: '__iceberg_sql_source', index: 0, sourceType: 'bigint',
+      column: '__iceberg_sql_source',
+      evaluate: (row) => row[0] ?? null,
+      sourceType: 'bigint',
       nullsMatch: false,
     }],
     rows: (async function* () {
@@ -514,6 +589,24 @@ test('passes duplicate unmatched MERGE keys to Iceberg for target-aware validati
       yield [null];
     })(),
   }, sql, native, field);
+});
+
+test('refuses to treat a user column as position-delete metadata', async () => {
+  for (const name of ['_file', '_pos']) {
+    const target: IcebergMutationTable = {
+      ...table(),
+      schema: { fields: [...fields, { name, type: 'long' }] },
+    };
+    target.scanColumns = () => assert.fail('Position metadata is shadowed');
+    target.deletePositions = () => assert.fail('Must preserve all rows');
+    await assert.rejects(applyMutation(target, {
+      type: 'delete',
+      where: { op: 'runtime', evaluate: () => true },
+      prepare: async () => {},
+    }, sql, native, field, fields), {
+      sqlCode: 'UNSUPPORTED_FEATURE',
+    });
+  }
 });
 
 test('checks row mutation callbacks, invalid positions, and in-flight cancellation', async () => {
@@ -604,7 +697,9 @@ test('checks row mutation callbacks, invalid positions, and in-flight cancellati
   await assert.rejects(applyMutation(abortMerge, {
     type: 'merge',
     keys: [{
-      column: '__iceberg_sql_source', index: 0, sourceType: 'bigint',
+      column: '__iceberg_sql_source',
+      evaluate: (row) => row[0] ?? null,
+      sourceType: 'bigint',
       nullsMatch: false,
     }],
     rows: (async function* () {
@@ -629,7 +724,9 @@ test('checks row mutation callbacks, invalid positions, and in-flight cancellati
   await assert.rejects(applyMutation(abortAppend, {
     type: 'merge',
     keys: [{
-      column: '__iceberg_sql_source', index: 0, sourceType: 'bigint',
+      column: '__iceberg_sql_source',
+      evaluate: (row) => row[0] ?? null,
+      sourceType: 'bigint',
       nullsMatch: false,
     }],
     rows: (async function* () {
@@ -645,7 +742,7 @@ test('checks row mutation callbacks, invalid positions, and in-flight cancellati
   schemaLess.updateWhere = async () => schemaLess;
   await applyMutation(schemaLess, {
     type: 'update',
-    where: { op: 'all' },
+    where: { op: 'is-null', column: ['label'] },
     update: () => ({}),
   }, sql, native, field);
 });
@@ -711,7 +808,9 @@ test('rejects unsupported mutations and inexact MERGE keys before writing', asyn
   await assert.rejects(applyMutation(target, {
     type: 'merge',
     keys: [{
-      column: '__iceberg_sql_source', index: 0, sourceType: 'string',
+      column: '__iceberg_sql_source',
+      evaluate: (row) => row[0] ?? null,
+      sourceType: 'string',
       nullsMatch: false,
     }],
     rows: (async function* () {
@@ -721,7 +820,10 @@ test('rejects unsupported mutations and inexact MERGE keys before writing', asyn
   await assert.rejects(applyMutation(target, {
     type: 'merge',
     keys: [{
-      column: 'missing', index: 0, sourceType: 'bigint', nullsMatch: false,
+      column: 'missing',
+      evaluate: (row) => row[0] ?? null,
+      sourceType: 'bigint',
+      nullsMatch: false,
     }],
     rows: (async function* () {
       yield [1n];
@@ -740,7 +842,10 @@ test('rejects unsupported mutations and inexact MERGE keys before writing', asyn
       {
         type: 'merge',
         keys: [{
-          column: 'key', index: 0, sourceType: 'double', nullsMatch: false,
+          column: 'key',
+          evaluate: (row) => row[0] ?? null,
+          sourceType: 'double',
+          nullsMatch: false,
         }],
         rows: (async function* () {
           yield [-0];
@@ -768,7 +873,10 @@ test('rejects unsupported mutations and inexact MERGE keys before writing', asyn
       {
         type: 'merge',
         keys: [{
-          column: 'key', index: 0, sourceType: 'string', nullsMatch: false,
+          column: 'key',
+          evaluate: (row) => row[0] ?? null,
+          sourceType: 'string',
+          nullsMatch: false,
         }],
         rows: (async function* () {
           yield ['original'];
@@ -789,7 +897,10 @@ test('rejects unsupported mutations and inexact MERGE keys before writing', asyn
       {
         type: 'merge',
         keys: [{
-          column: 'key', index: 0, sourceType: 'string', nullsMatch: false,
+          column: 'key',
+          evaluate: (row) => row[0] ?? null,
+          sourceType: 'string',
+          nullsMatch: false,
         }],
         rows: (async function* () {
           yield ['original'];

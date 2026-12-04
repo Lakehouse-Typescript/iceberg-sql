@@ -56,8 +56,8 @@ test('compares decimal infinities and compound value shapes', () => {
     orderedStruct([['left', 1], ['right', 2]]),
     orderedStruct([['right', 2], ['left', 1]]),
   ), { sqlCode: 'INVALID_ARGUMENT' });
-  const missingLeft = { kind: 'struct' as const, fields: { other: 1 } };
-  const missingRight = { kind: 'struct' as const, fields: { unrelated: 2 } };
+  const missingLeft = orderedStruct([['other', 1]]);
+  const missingRight = orderedStruct([['unrelated', 2]]);
   setStructFieldOrder(missingLeft, ['value']);
   setStructFieldOrder(missingRight, ['value']);
   assert.equal(compare(missingLeft, missingRight), 0);

@@ -130,6 +130,51 @@ test('adapts local namespace, table, and transaction operations', async () => {
   assert.deepEqual(catalog.listTables(['lake']), []);
 });
 
+test('adapts local table drops with purge and cancellation', async () => {
+  const calls: unknown[][] = [];
+  const local: IcebergLocalCatalog = {
+    listNamespaces: () => [],
+    listTables: () => [],
+    async loadTable() {
+      return { schema: { fields: [] }, async *scanColumns() {} };
+    },
+    async createTable() {
+      return {};
+    },
+    async dropTable(id, options) {
+      calls.push([id, options]);
+      abortDrop?.abort(reason);
+      return true;
+    },
+  };
+  const adapter = icebergLocalCatalog(local);
+  const drop = adapter.dropTable;
+  assert(drop);
+  let abortDrop: AbortController | undefined;
+  const reason = new Error('cancelled while dropping table');
+
+  assert.equal(await drop(identifier), true);
+  const signal = new AbortController().signal;
+  assert.equal(await drop(identifier, { purge: true, signal }), true);
+  assert.deepEqual(calls, [
+    [identifier, false],
+    [identifier, { purge: true, signal }],
+  ]);
+
+  abortDrop = new AbortController();
+  await assert.rejects(
+    async () => await drop(identifier, { signal: abortDrop?.signal }),
+    (error: unknown) => error === reason,
+  );
+  const alreadyAborted = new AbortController();
+  alreadyAborted.abort(reason);
+  await assert.rejects(
+    async () => await drop(identifier, { signal: alreadyAborted.signal }),
+    (error: unknown) => error === reason,
+  );
+  assert.equal(calls.length, 3);
+});
+
 test('adapts local view operations and preserves cancellation', async () => {
   const view: CatalogView = {
     metadata: {

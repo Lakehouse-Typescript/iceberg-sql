@@ -1,8 +1,12 @@
 # iceberg-sql
 
-Run SQL in a TypeScript or JavaScript app. Query data in your app or read
-Apache Iceberg tables. You can query a table's current version or an earlier
-saved version.
+[![npm version][npm-version]][npm-package]
+[![weekly downloads][npm-weekly]][npm-package]
+[![license][npm-license]][license]
+[![TypeScript types][npm-types]][npm-package]
+
+Run embedded SQL in TypeScript and JavaScript apps against in-memory data and
+Apache Iceberg tables. Query the current table version or a saved version.
 
 ## Quickstart
 
@@ -57,8 +61,8 @@ in `1n` marks a JavaScript `bigint`. Bigints keep large counts exact.
 
 ## Connect an Iceberg table
 
-Install both packages. Check the [compatibility guide](docs/compatibility.md)
-for Iceberg versions and setups tested with these packages.
+Install both packages. Check the [compatibility guide](./docs/compatibility.md)
+for tested Iceberg versions and setups.
 
 ```sh
 npm install iceberg-typescript iceberg-sql
@@ -78,30 +82,31 @@ console.log((await session.query('SELECT COUNT(*) FROM orders')).rows);
 
 Run `node query-orders.mjs /warehouse/orders` with your table directory.
 
-See the [API guide][iceberg-api] to find tables by name through a catalog,
+See the [API guide](./docs/api.md) to find tables by name through a catalog,
 query older snapshots, or write to a table.
 
 To query a REST catalog from a browser, use the browser storage adapter from
-`iceberg-typescript` with `SqlSession`. See the
-[browser SQL guide][doc].
+`iceberg-typescript` with `SqlSession`. See its [browser SQL guide][doc].
 
 ## Documentation
 
 - Learn how to run queries, read results a row at a time, and set query limits.
-  See the [API guide](docs/api.md).
+  See the [API guide](./docs/api.md).
+- Generate the TypeScript API reference with `npm run docs:api`. The HTML
+  output is saved in `api-docs/`.
 - Check supported runtimes and catalogs, or adapt a query from Spark or DuckDB.
-  See [Compatibility](docs/compatibility.md).
+  See [Compatibility](./docs/compatibility.md).
 - Try examples for reports, older table versions, and writes. See
-  [Iceberg workflows](docs/iceberg-workflows.md).
+  [Iceberg workflows](./docs/iceberg-workflows.md).
 - Check the installed package and read the same tables with Java. See
-  [Package checks](docs/package-interop.md).
+  [Package checks](./docs/package-interop.md).
 
 ## Development
 
 In a local copy of the repository, run `npm ci` to install dependencies and
 `npm test` to run the tests. Run `npm pack` to make a package file. Run
 `npm run lint` and `npm run lint:types` to check the code and types. The
-[benchmark guide](docs/benchmarks.md) shows how to measure browser and SQL
+[benchmark guide](./docs/benchmarks.md) shows how to measure browser and SQL
 workloads, including TPC-H and TPC-DS.
 
 - `src/session/` runs statements and manages registered tables.
@@ -118,9 +123,31 @@ workloads, including TPC-H and TPC-DS.
 - `benchmarks/` groups browser, commerce, SQL, TPC-H, and TPC-DS suites.
   Reusable tools live in `benchmarks/common/`.
 
+## Lakehouse TypeScript ecosystem
+
+Open-source data infrastructure libraries for TypeScript and JavaScript.
+
+- [iceberg-typescript][iceberg-typescript-npm] — Apache Iceberg tables.
+- [delta-typescript][delta-typescript-npm] — Delta Lake tables.
+- [iceberg-sql][iceberg-sql-npm] — Embedded SQL.
+- [iceberg-catalog][iceberg-catalog-npm] — REST catalog and SQL server.
+- [parquet-typescript][parquet-typescript-npm] — Parquet files.
+- [avro-type][avro-type-npm] — Avro files and serialization.
+
 ## License
 
-[Apache License 2.0](LICENSE)
+[Apache License 2.0](./LICENSE)
 
-[iceberg-api]: docs/api.md#work-with-iceberg
+[npm-version]: https://img.shields.io/npm/v/iceberg-sql
+[npm-weekly]: https://img.shields.io/npm/dw/iceberg-sql
+[npm-license]: https://img.shields.io/npm/l/iceberg-sql
+[npm-types]: https://img.shields.io/npm/types/iceberg-sql
+[npm-package]: https://www.npmjs.com/package/iceberg-sql
+[license]: ./LICENSE
 [doc]: https://github.com/Lakehouse-Typescript/iceberg-typescript/tree/main/docs
+[iceberg-typescript-npm]: https://www.npmjs.com/package/iceberg-typescript
+[delta-typescript-npm]: https://www.npmjs.com/package/delta-typescript
+[iceberg-sql-npm]: https://www.npmjs.com/package/iceberg-sql
+[iceberg-catalog-npm]: https://www.npmjs.com/package/iceberg-catalog
+[parquet-typescript-npm]: https://www.npmjs.com/package/parquet-typescript
+[avro-type-npm]: https://www.npmjs.com/package/avro-type

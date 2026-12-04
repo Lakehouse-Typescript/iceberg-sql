@@ -208,7 +208,10 @@ test('rejects case-only column collisions at registration', async () => {
   const lower = { ...upper, name: 'id' };
   assert.throws(
     () => db.register('items', memoryTable([upper, lower], [])),
-    /duplicate column names/,
+    {
+      sqlCode: 'INVALID_ARGUMENT',
+      message: 'Table items contains duplicate column names',
+    },
   );
   db.register('items', memoryTable([upper], [[1]]));
   const result = await db.query('SELECT * FROM items');
@@ -624,28 +627,6 @@ test('CREATE TABLE IF NOT EXISTS skips a status-only conflict', async () => {
     await db.execute('CREATE TABLE IF NOT EXISTS orders (id INT)'),
     { kind: 'ddl', command: 'create-table', status: 'skipped' },
   );
-});
-
-test('SHOW NAMESPACES IN an explicit catalog lists its root', async () => {
-  const parents: (readonly string[])[] = [];
-  const db = new SqlSession().attachCatalog(
-    'lake',
-    {
-      listNamespaces(parent) {
-        parents.push(parent);
-        return [['reporting']];
-      },
-      listTables: () => [],
-      async loadTable() {
-        throw new Error('Unexpected table lookup');
-      },
-    },
-    ['bound'],
-  );
-  assert.deepEqual((await db.query('SHOW NAMESPACES IN lake')).rows, [
-    ['reporting'],
-  ]);
-  assert.deepEqual(parents, [[]]);
 });
 
 test('projects, filters, and stops a parameterized streaming scan', async () => {

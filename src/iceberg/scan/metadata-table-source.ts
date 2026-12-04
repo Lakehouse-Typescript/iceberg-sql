@@ -1,4 +1,5 @@
 import { SqlError } from '../../shared/errors.ts';
+import { requireValue } from '../../shared/require-value.ts';
 import type {
   IcebergFieldType,
   IcebergScanTable,
@@ -192,7 +193,8 @@ function jsonText(value: unknown): string | undefined {
     return String(value);
   }
   if (Array.isArray(value)) {
-    return '[' + value.map((item) => jsonText(item) ?? 'null').join(',') + ']';
+    const items: readonly unknown[] = value;
+    return '[' + items.map((item) => jsonText(item) ?? 'null').join(',') + ']';
   }
   if (value !== null && typeof value === 'object') {
     const entries: string[] = [];
@@ -238,10 +240,13 @@ export function metadataScanTable(
           const rows = values.slice(start, start + icebergScanBatchSize);
           yield {
             rowCount: rows.length,
-            columns: Object.fromEntries(columns.map((column, index) => [
-              column,
-              rows.map((row) => row[positions[index]!]),
-            ])),
+            columns: Object.fromEntries(columns.map((column, index) => {
+              const position = requireValue(
+                positions[index],
+                'Missing metadata column position',
+              );
+              return [column, rows.map((row) => row[position])];
+            })),
           };
         }
       },

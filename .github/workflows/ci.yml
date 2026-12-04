@@ -35,6 +35,12 @@ jobs:
       - run: npm ci --no-audit --no-fund --prefer-offline
       - run: npm run lint
       - run: npm run lint:types
+      - run: npm run docs:api
+      - name: Upload the API reference
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: api-reference
+          path: api-docs
       - run: npm test
       - run: npm run test:package
 

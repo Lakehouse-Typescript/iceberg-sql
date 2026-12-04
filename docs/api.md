@@ -269,6 +269,10 @@ Attach a catalog to find tables by name and create tables. Use
 with a REST catalog. `query()`, `stream()`, and `explain()` find catalog tables
 when the query needs them.
 
+The REST adapter uses the paginated `(parent, pageSize, options)` namespace
+listing signature. For a catalog that uses `(parent, options)`, pass
+`{ namespaceListing: 'operation-options' }` as the adapter's second argument.
+
 A table returned by a REST write uses its published snapshot for scans and row
 counts by default. An explicit snapshot selection on a query takes precedence.
 
@@ -454,13 +458,15 @@ CALL lake.system.rewrite_data_files(
   table => 'reporting.orders', rewrite_all => TRUE);
 CALL lake.system.rewrite_manifests(table => 'reporting.orders');
 CALL lake.system.expire_snapshots(
-  table => 'reporting.orders', older_than => $1, retain_last => 5);
+  table => 'reporting.orders', older_than => $1, retain_last => 5,
+  clean_expired_metadata => TRUE);
 ```
 
 Schema edits keep Iceberg field IDs when you rename columns. Use `DROP COLUMN`,
 `DROP PARTITION FIELD`, or `REPLACE PARTITION FIELD ... WITH ...` to change an
 existing table. Snapshot expiration changes which snapshots remain in the
-table's history.
+table's history. Set `clean_expired_metadata => TRUE` to prune schema and
+partition spec definitions that the retained snapshots no longer use.
 
 ### Iceberg column types
 

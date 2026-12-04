@@ -32,6 +32,12 @@ function mutation(sql: string): MutationStatement {
   return statement;
 }
 
+function branchMutation(sql: string): MutationStatement {
+  const statement = mutation(sql);
+  statement.target.branch = statement.target.branchFallback?.branch;
+  return statement;
+}
+
 function sourceRelation(
   columns: readonly ScopeColumn[] = [
     { name: 'id', type: 'integer', qualifier: 's' },
@@ -87,9 +93,15 @@ test('plans DELETE and UPDATE requests with exact predicates and assignments', (
   );
   assert.equal(runtimeDelete.type, 'delete');
   if (runtimeDelete.type === 'delete') {
-    assert.equal(runtimeDelete.where.op, 'runtime');
-    assert.equal(runtimeDelete.where.evaluate([2, 'even']), true);
-    assert.equal(runtimeDelete.where.evaluate([3, 'odd']), false);
+    const { where } = runtimeDelete;
+    assert.equal(where.op, 'runtime');
+    if (where.op === 'runtime') {
+      assert.equal(where.evaluate([2, 'even']), true);
+      assert.equal(where.evaluate([3, 'odd']), false);
+      assert.throws(() => where.evaluate({}), {
+        sqlCode: 'INTERNAL_ERROR',
+      });
+    }
   }
 });
 
@@ -114,9 +126,13 @@ test('plans MERGE clauses for matched and unmatched target and source rows', asy
   if (request.type !== 'merge') {
     return;
   }
-  assert.deepEqual(request.keys, [{
-    column: 'id', index: 0, sourceType: 'integer', nullsMatch: false,
-  }]);
+  assert.equal(request.keys.length, 1);
+  const key = request.keys[0];
+  assert.equal(key?.column, 'id');
+  assert.equal(key?.sourceType, 'integer');
+  assert.equal(key?.nullsMatch, false);
+  assert.equal(key?.evaluate([2, 'new']), 2);
+  assert.equal(request.onMatch?.([2, 'old'], [2, 'new']), true);
   assert.deepEqual(request.matched?.([2, 'old'], [2, 'new']), {
     type: 'update', values: { label: 'new' },
   });
@@ -159,13 +175,48 @@ test('plans conditional MERGE clauses and preserves target source key order', ()
   assert.equal(reversedKeys.type, 'merge');
   if (reversedKeys.type === 'merge') {
     assert.equal(reversedKeys.whenMatchedIsUnconditionalDelete, undefined);
-    assert.deepEqual(reversedKeys.keys, [{
-      column: 'id', index: 0, sourceType: 'integer', nullsMatch: false,
-    }]);
+    assert.equal(reversedKeys.keys.length, 1);
+    assert.equal(reversedKeys.keys[0]?.evaluate([2, 'new']), 2);
+    assert.equal(reversedKeys.onMatch?.([2, 'old'], [2, 'new']), true);
     assert.deepEqual(reversedKeys.matched?.([2, 'old'], [2, 'new']), {
       type: 'delete',
     });
     assert.equal(reversedKeys.matched?.([-1, 'old'], [2, 'new']), undefined);
+  }
+
+  const residualOn = mutationRequest(
+    mutation(
+      'MERGE INTO target t USING (SELECT 2 AS id, \'new\' AS label) s ' +
+        'ON t.id = s.id + 1 AND t.id = s.id + 1 ' +
+        'AND t.label IS NOT DISTINCT FROM s.label ' +
+        'AND t.id + 1 = s.id + 2 ' +
+        'AND t.id > 0 AND t.label <> \'blocked\' ' +
+        'WHEN MATCHED THEN UPDATE SET label = s.label',
+    ),
+    provider,
+    [],
+    sourceRelation(),
+  );
+  assert.equal(residualOn.type, 'merge');
+  if (residualOn.type === 'merge') {
+    assert.equal(residualOn.keys.length, 2);
+    assert.equal(residualOn.keys[0]?.evaluate([2, 'new']), 3);
+    assert.equal(residualOn.keys[1]?.nullsMatch, true);
+    assert.deepEqual(residualOn.targetFilter, {
+      op: 'and',
+      predicates: [
+        { op: 'gt', column: ['id'], value: 0 },
+        {
+          op: 'and',
+          predicates: [
+            { op: 'not-null', column: ['label'] },
+            { op: 'neq', column: ['label'], value: 'blocked' },
+          ],
+        },
+      ],
+    });
+    assert.equal(residualOn.onMatch?.([3, 'new'], [2, 'new']), true);
+    assert.equal(residualOn.onMatch?.([0, 'new'], [2, 'new']), false);
   }
 
   const conditionalInsert = mutationRequest(
@@ -185,6 +236,22 @@ test('plans conditional MERGE clauses and preserves target source key order', ()
       id: 2, label: 'new',
     });
     assert.equal(conditionalInsert.byTarget?.([-1, 'new']), undefined);
+  }
+
+  const singleTargetFilter = mutationRequest(
+    mutation(
+      'MERGE INTO target t USING (SELECT 2 AS id, \'new\' AS label) s ' +
+        'ON t.id = s.id AND t.id > 0 WHEN MATCHED THEN DELETE',
+    ),
+    provider,
+    [],
+    sourceRelation(),
+  );
+  assert.equal(singleTargetFilter.type, 'merge');
+  if (singleTargetFilter.type === 'merge') {
+    assert.deepEqual(singleTargetFilter.targetFilter, {
+      op: 'gt', column: ['id'], value: 0,
+    });
   }
 });
 
@@ -211,6 +278,7 @@ test('prepares global and correlated subqueries for DELETE requests', async () =
     type: 'integer',
     outerExpressions,
     compile: () => () => 1,
+    membershipValues: () => label === 'global' ? [2] : undefined,
     async bind(_signal, rows) {
       calls.push(`${label}:${rows ? 'row' : 'global'}`);
     },
@@ -234,13 +302,88 @@ test('prepares global and correlated subqueries for DELETE requests', async () =
     assert(request.prepare);
     await request.bind();
     await request.prepare([2, 'row']);
+    assert.deepEqual(request.whereAfterBind?.(), {
+      op: 'eq', column: ['id'], value: 2,
+    });
+  }
+  const noMembershipValues = mutationRequest(
+    statement,
+    provider,
+    [],
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    new Map([[
+      correlatedExpression,
+      subquery([{ type: 'ref', name: 'id' }], 'correlated'),
+    ]]),
+  );
+  assert.equal(noMembershipValues.type, 'delete');
+  if (noMembershipValues.type === 'delete') {
+    assert.equal(noMembershipValues.whereAfterBind?.(), undefined);
   }
   assert.deepEqual(calls, ['global:global', 'correlated:row']);
 });
 
+test('binds global UPDATE subqueries and rejects correlated conditions', async () => {
+  const statement = mutation(
+    "UPDATE target SET label = 'next' WHERE id = 2",
+  );
+  const expression: Expr = { type: 'integer', value: '1' };
+  const calls: string[] = [];
+  const subquery = (outerExpressions: readonly Expr[]): SubqueryExpression => ({
+    type: 'integer',
+    outerExpressions,
+    compile: () => () => 1,
+    async bind() {
+      calls.push('bind');
+    },
+    async prepare() {
+      return 1;
+    },
+  });
+  const global = mutationRequest(
+    statement,
+    provider,
+    [],
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    new Map([[expression, subquery([])]]),
+  );
+  assert.equal(global.type, 'update');
+  if (global.type === 'update') {
+    await global.bind?.();
+  }
+  assert.deepEqual(calls, ['bind']);
+
+  const correlated = mutationRequest(
+    statement,
+    provider,
+    [],
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    new Map([[
+      expression,
+      subquery([{ type: 'ref', name: 'id' }]),
+    ]]),
+  );
+  assert.equal(correlated.type, 'update');
+  if (correlated.type === 'update') {
+    assert(correlated.bind);
+    await assert.rejects(correlated.bind(), {
+      sqlCode: 'UNSUPPORTED_FEATURE',
+    });
+  }
+});
+
 test('preserves mutation branches and default UPDATE options', () => {
   const branchDelete = mutationRequest(
-    mutation('DELETE FROM target.branch_draft WHERE id = 2'),
+    branchMutation('DELETE FROM target.branch_draft WHERE id = 2'),
     provider,
     [],
   );
@@ -248,7 +391,7 @@ test('preserves mutation branches and default UPDATE options', () => {
   assert.equal(branchDelete.branch, 'draft');
 
   const branchUpdate = mutationRequest(
-    mutation("UPDATE target.branch_draft SET label = 'new' WHERE id = 2"),
+    branchMutation("UPDATE target.branch_draft SET label = 'new' WHERE id = 2"),
     provider,
     [],
   );
@@ -259,7 +402,7 @@ test('preserves mutation branches and default UPDATE options', () => {
   }
 
   const branchMerge = mutationRequest(
-    mutation(
+    branchMutation(
       'MERGE INTO target.branch_draft t ' +
         'USING (SELECT 2 AS id, \'new\' AS label) s ON t.id = s.id ' +
         'WHEN MATCHED THEN DELETE',
@@ -285,6 +428,17 @@ test('rejects invalid MERGE keys, duplicate assignments, and omitted required fi
     provider,
     [],
     sourceRelation([{ name: 'id', type: 'integer', qualifier: 's' }]),
+  ), { sqlCode: 'INVALID_ARGUMENT' });
+
+  const incompatibleKeys = mutation(
+    'MERGE INTO target t USING (SELECT 2 AS id, \'new\' AS label) s ' +
+      'ON t.id = s.label WHEN NOT MATCHED BY TARGET THEN INSERT *',
+  );
+  assert.throws(() => mutationRequest(
+    incompatibleKeys,
+    provider,
+    [],
+    sourceRelation(),
   ), { sqlCode: 'INVALID_ARGUMENT' });
 
   const sameSide = mutation(

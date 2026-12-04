@@ -9,8 +9,10 @@ import type {
   AggregateKernel,
   AggregateName,
 } from './aggregate-functions.ts';
-import { statisticsArity, statisticsKernel } from './aggregate-statistics.ts';
-import type { StatisticsName } from './aggregate-statistics.ts';
+import {
+  isStatisticsName,
+  statisticsKernel,
+} from './aggregate-statistics.ts';
 import {
   arithmetic,
   compare,
@@ -485,11 +487,10 @@ export function aggregateKernel(
         ),
       );
     default: {
-      const dimensions = statisticsArity(name);
-      if (!dimensions) {
+      if (!isStatisticsName(name)) {
         throw new SqlError('INTERNAL_ERROR', `Unknown aggregate: ${name}`);
       }
-      return statisticsKernel(name as StatisticsName);
+      return statisticsKernel(name);
     }
   }
 }

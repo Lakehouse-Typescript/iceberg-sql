@@ -622,6 +622,29 @@ test('merges bounded scan partitions using hidden sort keys and stable ties befo
     capacity: 2,
   });
   assert.deepEqual(visibleKey.map(({ row }) => row), [[1], [2]]);
+
+  const label: Expr = { type: 'ref', name: 'label' };
+  const projectedColumns: readonly ScopeColumn[] = [
+    ...visibleColumns,
+    { name: 'label', type: 'string', icebergType: 'string' },
+  ];
+  const projectedRows = await runTopNPartition((async function* () {
+    yield {
+      rowCount: 3,
+      columns: { id: [3, 1, 2], label: ['c', 'a', 'b'] },
+    };
+  })(), {
+    columns: projectedColumns,
+    parameters: [],
+    projections: [id, label],
+    orderItems: [{ by: id }],
+    orderSlots: [0],
+    capacity: 2,
+  });
+  assert.deepEqual(projectedRows.map(({ row }) => row), [
+    [1, 'a'],
+    [2, 'b'],
+  ]);
 });
 
 test('skips column values outside an unordered page through derived projections', async () => {

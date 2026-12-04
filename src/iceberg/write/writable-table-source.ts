@@ -200,58 +200,18 @@ async function appendRows(
   }: AppendRequest,
   overwrite: boolean,
 ) {
-  const metadata = overwrite && current.metadata;
-  if (
-    metadata &&
-    (metadata['partition-specs'] || metadata['partition-spec']) &&
-    !partitionFields(metadata).some((field) => field.transform !== 'void')
-  ) {
-    throw new SqlError(
-      'INVALID_OPERATION',
-      'PARTITIONS requires a partitioned Iceberg table',
-    );
-  }
+  const metadata = overwrite ? current.metadata : undefined;
   const fieldsByName = new Map(
     icebergSourceFields(current, projection).map((field) => [
       field.name,
       field,
     ]),
   );
-  if (partitionSpecColumns?.length || overwriteByRowFilter) {
-    if (
-      !metadata ||
-      (overwriteByRowFilter && !staticPartitionColumns?.length) ||
-      !partitionFields(metadata).some((field) => field.transform !== 'void')
-    ) {
-      throw new SqlError(
-        'INVALID_OPERATION',
-        'PARTITION overwrite requires a partitioned Iceberg table',
-      );
-    }
-    const partitionSourceIds = new Set(
-      partitionFields(metadata)
-        .filter((field) => field.transform !== 'void')
-        .flatMap((field) =>
-          field['source-id'] !== undefined
-            ? [field['source-id']]
-            : field['source-ids'],
-        ),
-    );
-    const columnsToValidate = new Set([
-      ...(partitionSpecColumns ?? []),
-      ...(staticPartitionColumns ?? []),
-    ]);
-    const invalidColumn = [...columnsToValidate].find((name) => {
-      const field = fieldsByName.get(name);
-      return field?.id === undefined || !partitionSourceIds.has(field.id);
-    });
-    if (invalidColumn) {
-      throw new SqlError(
-        'INVALID_ARGUMENT',
-        'PARTITION column is not a partition source: ' + invalidColumn,
-      );
-    }
-  }
+  validatePartitionOverwrite(metadata, fieldsByName, {
+    overwriteByRowFilter,
+    staticPartitionColumns,
+    partitionSpecColumns,
+  });
   const selected = columns.map(({ name }) => {
     const field = fieldsByName.get(name);
     if (!field) {
@@ -277,12 +237,87 @@ async function appendRows(
     ...(branch !== undefined && { branch }),
   };
   const table = overwrite
-    ? await current.replacePartitions!.call(current, input, {
+    ? await requireValue(
+      current.replacePartitions,
+      'Missing partition replacement operation',
+    ).call(current, input, {
       ...writeOptions,
       ...(overwriteByRowFilter && { overwriteByRowFilter }),
     })
-    : await current.append!.call(current, input, writeOptions);
+    : await requireValue(
+      current.append,
+      'Missing append operation',
+    ).call(current, input, writeOptions);
   return { table, count: input.count };
+}
+
+function validatePartitionOverwrite(
+  metadata: IcebergAppendTable['metadata'],
+  fieldsByName: ReadonlyMap<string, IcebergField>,
+  {
+    overwriteByRowFilter,
+    staticPartitionColumns,
+    partitionSpecColumns,
+  }: Pick<
+    AppendRequest,
+    'overwriteByRowFilter' | 'staticPartitionColumns' | 'partitionSpecColumns'
+  >,
+) {
+  const wholeTableOverwrite = overwriteByRowFilter === true;
+  const partitionFieldsInMetadata = metadata ? partitionFields(metadata) : [];
+  const hasPartitionFields = partitionFieldsInMetadata.some(
+    (field) => field.transform !== 'void',
+  );
+  if (
+    !wholeTableOverwrite &&
+    metadata &&
+    (metadata['partition-specs'] || metadata['partition-spec']) &&
+    !hasPartitionFields
+  ) {
+    throw new SqlError(
+      'INVALID_OPERATION',
+      'PARTITIONS requires a partitioned Iceberg table',
+    );
+  }
+  if (
+    !partitionSpecColumns?.length &&
+    (overwriteByRowFilter === undefined || wholeTableOverwrite)
+  ) {
+    return;
+  }
+  if (
+    !metadata ||
+    (overwriteByRowFilter && !staticPartitionColumns?.length) ||
+    !hasPartitionFields
+  ) {
+    throw new SqlError(
+      'INVALID_OPERATION',
+      'PARTITION overwrite requires a partitioned Iceberg table',
+    );
+  }
+  const partitionSourceIds = new Set(
+    partitionFieldsInMetadata
+      .filter((field) => field.transform !== 'void')
+      .flatMap((field) =>
+        field['source-id'] !== undefined
+          ? [field['source-id']]
+          : field['source-ids'],
+      ),
+  );
+  const columnsToValidate = new Set([
+    ...(partitionSpecColumns ?? []),
+    ...(staticPartitionColumns ?? []),
+  ]);
+  const invalidColumn = [...columnsToValidate].find((name) => {
+    const field = fieldsByName.get(name);
+    return field?.id === undefined || !partitionSourceIds.has(field.id);
+  });
+  if (invalidColumn) {
+    throw new SqlError(
+      'INVALID_ARGUMENT',
+      'PARTITION column is not a partition source: ' + invalidColumn,
+    );
+  }
 }
 
 type WritableIcebergSourceOptions = Pick<

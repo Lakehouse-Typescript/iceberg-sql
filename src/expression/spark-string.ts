@@ -57,6 +57,7 @@ function concatWithSeparator(
   args: readonly SqlType[],
   maximum: number,
   floatArguments?: readonly boolean[],
+  argumentFields?: readonly (IcebergFieldType | undefined)[],
 ): ScalarCall {
   const [separator, ...inputs] = args;
   if (!separator) {
@@ -78,13 +79,24 @@ function concatWithSeparator(
       const parts: string[] = [];
       let length = 0;
       for (const [index, item] of values.entries()) {
-        const type = inputs[index]!;
-        for (const value of isList(item) ? item.elements : [item]) {
+        const type = requireValue(
+          inputs[index],
+          'Missing CONCAT_WS input type',
+        );
+        const list = isList(item);
+        const fieldType = icebergNestedType(argumentFields?.[index + 1]);
+        const element = fieldType?.type === 'list'
+          ? fieldType.element
+          : undefined;
+        const elementType = element === 'double' || element === 'float'
+          ? 'double'
+          : undefined;
+        for (const value of list ? item.elements : [item]) {
           if (value !== null) {
             const part = text(
               value,
-              isList(item) ? undefined : type,
-              floatArguments?.[index + 1],
+              list ? elementType : type,
+              element === 'float' || floatArguments?.[index + 1],
             );
             if (parts.length) {
               length += separatorText.length;
@@ -233,12 +245,23 @@ function locate(input: string, needle: string, start = 1): number {
   if (start < 1) {
     return 0;
   }
-  const offset = input.indexOf(needle, start - 1);
+  if (needle === '') {
+    return 1;
+  }
+  let from = 0;
+  let position = 1;
+  for (const character of input) {
+    if (position === start) {
+      break;
+    }
+    from += character.length;
+    position++;
+  }
+  const offset = input.indexOf(needle, from);
   if (offset < 0) {
     return 0;
   }
-  let position = 1;
-  for (const _ of input.slice(0, offset)) {
+  for (const _ of input.slice(from, offset)) {
     position++;
   }
   return position;
@@ -336,17 +359,17 @@ function stringCharacterCall(
       requireType(name, args, textTypes, 'string');
       return strict('integer', ([value]) => {
         const input = text(value, args[0], floatArguments?.[0]);
-        return new TextEncoder().encode(input)[0] ?? 0;
+        return input.codePointAt(0) ?? 0;
       });
     case 'chr':
       arity(name, args, 1);
       requireType(name, args, integerTypes, 'integer');
       return strict('string', ([value]) => {
         const point = integer(value);
-        if (point < 0 || point > 0x10ffff) {
+        if (point < 0) {
           return '';
         }
-        return String.fromCodePoint(point);
+        return String.fromCharCode(point & 0xff);
       });
     case 'octet_length':
       arity(name, args, 1);
@@ -443,22 +466,23 @@ export function stringCall(
   args: readonly SqlType[],
   maximum = defaultMaxStringLength,
   floatArguments?: readonly boolean[],
+  argumentFields?: readonly (IcebergFieldType | undefined)[],
 ): ScalarCall | undefined {
+  if (name === 'concat_ws') {
+    return concatWithSeparator(args, maximum, floatArguments, argumentFields);
+  }
   return stringSearchCall(name, args, floatArguments) ??
     stringCharacterCall(name, args, maximum, floatArguments) ??
     stringTransformCall(name, args, maximum, floatArguments) ??
-    finalStringCall(name, args, maximum, floatArguments);
+    finalStringCall(name, args, floatArguments);
 }
 
 function finalStringCall(
   name: string,
   args: readonly SqlType[],
-  maximum: number,
   floatArguments?: readonly boolean[],
 ): ScalarCall | undefined {
   switch (name) {
-    case 'concat_ws':
-      return concatWithSeparator(args, maximum, floatArguments);
     case 'reverse':
       arity(name, args, 1);
       requireType(name, args, textOrList, 'string or list');
@@ -478,3 +502,5 @@ function finalStringCall(
       return undefined;
   }
 }
+import type { IcebergFieldType } from '../table-source/source.ts';
+import { icebergNestedType } from '../iceberg/scan/read-values.ts';

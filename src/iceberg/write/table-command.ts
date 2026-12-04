@@ -22,6 +22,7 @@ import type { SqlRow } from '../../values/values.ts';
 import {
   minimumIcebergFormatVersion,
 } from '../format-version.ts';
+import type { UpgradeableIcebergFormatVersion } from '../format-version.ts';
 import { runV4TableAction } from './table-command-v4.ts';
 import type { TableAction } from './table-command-procedures.ts';
 export type { TableAction } from './table-command-procedures.ts';
@@ -52,6 +53,7 @@ export interface ExpireOptions extends SqlOperationOptions {
   olderThan?: bigint | undefined;
   retainLast?: number | undefined;
   cleanupLevel?: 'none' | 'metadata-only' | 'all' | undefined;
+  cleanExpiredMetadata?: boolean | undefined;
 }
 export interface RemoveOrphanFilesOptions extends SqlOperationOptions {
   olderThan?: bigint | undefined;

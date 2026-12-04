@@ -11,3 +11,14 @@ export function requireValue<T>(
   }
   return value;
 }
+
+export function requireBigint(
+  value: unknown,
+  message = 'Expected a bigint',
+  code: SqlErrorCode = 'INTERNAL_ERROR',
+): bigint {
+  if (typeof value !== 'bigint') {
+    throw new SqlError(code, message);
+  }
+  return value;
+}

@@ -2,7 +2,11 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { parseSql } from '../../../src/parser/parse.ts';
 import { selectRelation } from '../../../src/query/select/select.ts';
-import type { Relation, RowBatch } from '../../../src/query-plan/plan.ts';
+import type {
+  PlanStep,
+  Relation,
+  RowBatch,
+} from '../../../src/query-plan/plan.ts';
 import type { ScopeColumn } from '../../../src/expression/expression.ts';
 import type { SqlRow } from '../../../src/values/values.ts';
 
@@ -14,12 +18,16 @@ function statement(sql: string) {
   return parsed;
 }
 
-async function* rowStream(...rows: SqlRow[]) {
+async function* rowStream(
+  ...rows: SqlRow[]
+): AsyncGenerator<SqlRow, void, unknown> {
   yield* rows;
 }
 
-function rowBatches(...rows: SqlRow[]): AsyncIterable<RowBatch> {
-  return (async function* () {
+function rowBatches(
+  ...rows: SqlRow[]
+): AsyncIterable<RowBatch, unknown, unknown> {
+  return (async function* (): AsyncGenerator<RowBatch, void, unknown> {
     yield rows;
   })();
 }
@@ -44,15 +52,21 @@ function select(sql: string, source: Relation): Relation {
 
 test('uses partitioned top-N output and falls back to source rows or batches', async () => {
   const partitioned = relation({
-    async runColumnPartitions<T>(_program, _input, _signal, profileSteps) {
+    async runColumnPartitions<T>(
+      _program: URL,
+      _input: unknown,
+      _signal?: AbortSignal,
+      profileSteps?: readonly PlanStep[],
+    ): Promise<readonly T[] | undefined> {
       assert.deepEqual(profileSteps?.map(({ operator }) => operator), [
         'Project',
       ]);
-      return [[
+      const partitionRows = [[
         { row: [3], keys: [3] },
         { row: [1], keys: [1] },
         { row: [2], keys: [2] },
-      ]] as unknown as readonly T[];
+      ]];
+      return partitionRows as unknown as readonly T[];
     },
   });
   assert.deepEqual(
@@ -64,8 +78,8 @@ test('uses partitioned top-N output and falls back to source rows or batches', a
 
   const batched = relation({
     batches: () => rowBatches([3], [1], [2]),
-    async runColumnPartitions<T>() {
-      return undefined as readonly T[] | undefined;
+    async runColumnPartitions<T>(): Promise<readonly T[] | undefined> {
+      return undefined;
     },
   });
   assert.deepEqual(
@@ -76,8 +90,8 @@ test('uses partitioned top-N output and falls back to source rows or batches', a
   );
 
   const rowOnly = relation({
-    async runColumnPartitions<T>() {
-      return undefined as readonly T[] | undefined;
+    async runColumnPartitions<T>(): Promise<readonly T[] | undefined> {
+      return undefined;
     },
   });
   assert.deepEqual(
@@ -88,11 +102,16 @@ test('uses partitioned top-N output and falls back to source rows or batches', a
   );
 
   const pushedFilter = relation({
-    async runColumnPartitions<T>(_program, _input, _signal, profileSteps) {
+    async runColumnPartitions<T>(
+      _program: URL,
+      _input: unknown,
+      _signal?: AbortSignal,
+      profileSteps?: readonly PlanStep[],
+    ): Promise<readonly T[] | undefined> {
       assert.deepEqual(profileSteps?.map(({ operator }) => operator), [
         'Filter', 'Project',
       ]);
-      return undefined as readonly T[] | undefined;
+      return undefined;
     },
   });
   const pushedResult = selectRelation(
@@ -113,9 +132,9 @@ test('uses partitioned top-N output and falls back to source rows or batches', a
 
   let partitionCalls = 0;
   const signaled = relation({
-    async runColumnPartitions<T>() {
+    async runColumnPartitions<T>(): Promise<readonly T[] | undefined> {
       partitionCalls++;
-      return undefined as readonly T[] | undefined;
+      return undefined;
     },
   });
   const signal = new AbortController().signal;

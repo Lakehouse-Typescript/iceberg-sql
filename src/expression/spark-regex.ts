@@ -1,4 +1,5 @@
 import { invalidArgument } from '../shared/errors.ts';
+import { requireValue } from '../shared/require-value.ts';
 import {
   checkStringLength,
   defaultMaxStringLength,
@@ -76,9 +77,9 @@ function replaceGroup(
   };
   const tokens = /\\(.)|\$(\d+)|\$\{(\w+)\}|\$/gs;
   for (const token of replacement.matchAll(tokens)) {
-    const index = token.index!;
+    const index = requireValue(token.index, 'Missing replacement token index');
     append(replacement.slice(offset, index));
-    const matched = token[0]!;
+    const matched = requireValue(token[0], 'Missing replacement token');
     const escape = token[1];
     const number = token[2];
     const name = token[3];
@@ -156,10 +157,10 @@ function replaceRegex(
   let offset = start;
   append(input.slice(0, start));
   for (const match of regex(pattern).matchAll(input.slice(start))) {
-    const index = start + match.index!;
+    const index = start + requireValue(match.index, 'Missing match index');
     append(input.slice(offset, index));
     append(replaceGroup(match, replacement, maximum));
-    offset = index + match[0]!.length;
+    offset = index + requireValue(match[0], 'Missing match text').length;
   }
   append(input.slice(offset));
   return result.join('');
@@ -172,8 +173,8 @@ function split(input: string, pattern: string, limit: number): SqlValue {
   const elements: string[] = [];
   let offset = 0;
   for (const match of regex(pattern).matchAll(input)) {
-    const index = match.index!;
-    const length = match[0]!.length;
+    const index = requireValue(match.index, 'Missing match index');
+    const length = requireValue(match[0], 'Missing match text').length;
     if (!pattern && index === input.length) {
       break;
     }

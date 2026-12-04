@@ -6,15 +6,21 @@ import type {
 } from './aggregate-functions.ts';
 import { sqlNumber } from '../../values/values.ts';
 
-const univariateNames = [
+function defineAggregateNames<const Names extends readonly AggregateName[]>(
+  names: Names,
+): Names {
+  return names;
+}
+
+const univariateNames = defineAggregateNames([
   'var_pop',
   'var_samp',
   'stddev_pop',
   'stddev_samp',
   'skewness',
   'kurtosis',
-] as const satisfies readonly AggregateName[];
-const bivariateNames = [
+]);
+const bivariateNames = defineAggregateNames([
   'covar_pop',
   'covar_samp',
   'corr',
@@ -26,7 +32,7 @@ const bivariateNames = [
   'regr_sxx',
   'regr_sxy',
   'regr_syy',
-] as const satisfies readonly AggregateName[];
+]);
 type UnivariateAggregate = typeof univariateNames[number];
 type BivariateAggregate = typeof bivariateNames[number];
 export type StatisticsName = UnivariateAggregate | BivariateAggregate;
@@ -40,6 +46,10 @@ function isUnivariate(name: AggregateName): name is UnivariateAggregate {
 
 function isBivariate(name: AggregateName): name is BivariateAggregate {
   return bivariate.has(name);
+}
+
+export function isStatisticsName(name: AggregateName): name is StatisticsName {
+  return isUnivariate(name) || isBivariate(name);
 }
 
 export function statisticsArity(name: AggregateName): 1 | 2 | undefined {

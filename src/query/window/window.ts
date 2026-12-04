@@ -22,6 +22,7 @@ import type {
 } from '../../parser/ast.ts';
 import { hashKey, rowKey } from '../../values/values.ts';
 import type { HashKey, SqlRow, SqlValue } from '../../values/values.ts';
+import { requireValue } from '../../shared/require-value.ts';
 import { compileFrame, frameEdge } from './window-frame.ts';
 import type { Frame, Position } from './window-frame.ts';
 import { operation } from './window-operation.ts';
@@ -43,7 +44,9 @@ function partitionKey(
   row: SqlRow,
 ): HashKey {
   if (partition.length === 1) {
-    return hashKey(partition[0]!(row));
+    return hashKey(
+      requireValue(partition[0], 'Missing window partition expression')(row),
+    );
   }
   if (partition.length) {
     return rowKey(partition.map((evaluate) => evaluate(row)));
@@ -82,14 +85,15 @@ function windowsByName(windows: SelectFromStatement['windows']) {
     if (base === undefined) {
       return specification;
     }
-    if (visiting.has(base)) {
+    const key = identifierKey(base);
+    if (visiting.has(key)) {
       throw invalidArgument(`Circular window reference: ${base}`);
     }
-    const previous = byName.get(base);
+    const previous = byName.get(key);
     if (!previous) {
       throw invalidArgument(`Unknown window: ${base}`);
     }
-    const inherited = resolve(previous, new Set(visiting).add(base));
+    const inherited = resolve(previous, new Set(visiting).add(key));
     if (
       (partitionBy && inherited.partitionBy) ||
       (orderBy && inherited.orderBy) ||
@@ -107,10 +111,11 @@ function windowsByName(windows: SelectFromStatement['windows']) {
     };
   }
   for (const { name, specification } of windows ?? []) {
-    if (byName.has(name)) {
+    const key = identifierKey(name);
+    if (byName.has(key)) {
       throw invalidArgument(`Duplicate window: ${name}`);
     }
-    byName.set(name, specification);
+    byName.set(key, specification);
   }
   for (const specification of byName.values()) {
     resolve(specification);
@@ -307,7 +312,7 @@ async function evaluatePartition(
       if (cooperativeYieldDue(signal, ++work)) {
         await cooperativeYield(signal);
       }
-      const row = group[index]!;
+      const row = requireValue(group[index], 'Missing window partition row');
       const pending = evaluate(index, [start, end], denseRank);
       const result = pending instanceof Promise ? await pending : pending;
       outputMemory?.value(result, memoryEstimateBytes.valueSlot);
@@ -324,7 +329,7 @@ async function evaluateWindows(
   signal: AbortSignal | undefined,
   outputMemory: MemoryReservation | undefined,
 ): Promise<void> {
-  const first = specs[0]!;
+  const first = requireValue(specs[0], 'Missing window specification');
   const budget = workingMemory(signal);
   const index = budget?.reserve('Window');
   try {
@@ -347,7 +352,9 @@ async function evaluateWindows(
         if (cooperativeYieldDue(signal, ++work)) {
           await cooperativeYield(signal);
         }
-        partitionRows.push(group[row]!.output.row);
+        partitionRows.push(
+          requireValue(group[row], 'Missing window partition row').output.row,
+        );
       }
       for (const spec of specs) {
         if (cooperativeYieldDue(signal, ++work)) {
@@ -376,7 +383,12 @@ export function prepareWindows(
   const computed = new Map(context.computed);
   const grouped = new Map<string, WindowSpec[]>();
   const specs = calls.map((call, index): WindowSpec => {
-    computed.set(call, (row) => row[row.length - calls.length + index]!);
+    computed.set(call, (row) =>
+      requireValue(
+        row[row.length - calls.length + index],
+        'Missing computed window value',
+      )
+    );
     const specification = resolve(call.over);
     const partitionExpressions = specification.partitionBy ?? [];
     const orderExpressions = specification.orderBy ?? [];
@@ -404,7 +416,10 @@ export function prepareWindows(
           peerSensitiveFunctions.has(call.function.name)),
       rowNumber: call.function.name === 'row_number',
     };
-    const key = JSON.stringify([partitionExpressions, orderExpressions])!;
+    const key = requireValue(
+      JSON.stringify([partitionExpressions, orderExpressions]),
+      'Could not create a window group key',
+    );
     const group = grouped.get(key);
     if (group) {
       group.push(prepared);
@@ -414,10 +429,10 @@ export function prepareWindows(
     return prepared;
   });
   const windowGroups = [...grouped.values()];
-  const [first] = specs;
+  const first = requireValue(specs[0], 'Missing window specification');
   const bounded =
-    specs.length === 1 && first!.rowNumber
-      ? boundedRanking(first!)
+    specs.length === 1 && first.rowNumber
+      ? boundedRanking(first)
       : undefined;
   return {
     context: { ...context, computed },
@@ -448,7 +463,10 @@ export function prepareWindows(
           if (cooperativeYieldDue(signal, index + 1)) {
             await cooperativeYield(signal);
           }
-          const { row, values } = output[index]!;
+          const { row, values } = requireValue(
+            output[index],
+            'Missing window output row',
+          );
           output[index] = undefined;
           const result = [...row, ...values];
           memory?.adjust(
@@ -464,3 +482,4 @@ export function prepareWindows(
 }
 
 export { windowsByName };
+import { identifierKey } from '../../parser/identifiers.ts';

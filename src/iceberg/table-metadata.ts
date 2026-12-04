@@ -116,7 +116,7 @@ function snapshotIdAt(
   let latest: Long | undefined;
   for (const entry of metadata['snapshot-log'] ?? []) {
     const timestamp = entry['timestamp-ms'];
-    if (timestamp <= time && (latest === undefined || timestamp > latest)) {
+    if (timestamp <= time && (latest === undefined || timestamp >= latest)) {
       latest = timestamp;
       id = entry['snapshot-id'];
     }

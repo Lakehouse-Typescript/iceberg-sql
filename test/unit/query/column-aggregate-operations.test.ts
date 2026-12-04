@@ -24,7 +24,15 @@ function total(
   read: CoefficientReader,
   options: Partial<Omit<ColumnAggregateTotal, 'scale' | 'read'>> = {},
 ): ColumnAggregateTotal {
-  return { scale: 0, count: false, read, ...options };
+  const bind: ColumnAggregateTotal['bind'] = options.bind ??
+    ((vectors) => (row) => read(vectors, row));
+  return {
+    scale: 0,
+    count: false,
+    read,
+    ...options,
+    bind,
+  };
 }
 
 function vector(values: readonly SqlValue[]): ColumnVector {

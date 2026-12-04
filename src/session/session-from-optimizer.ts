@@ -1,4 +1,5 @@
 import { SqlError } from '../shared/errors.ts';
+import { requireValue } from '../shared/require-value.ts';
 import type {
   Expr,
   ExprRef,
@@ -42,7 +43,7 @@ function requiredColumns(
   for (const reference of references) {
     const index = findColumnIndex(columns, reference);
     if (index >= 0) {
-      required.add(columns[index]!);
+      required.add(requireValue(columns[index], 'Missing resolved column'));
     }
   }
   return required;
@@ -90,9 +91,9 @@ function outerDimensionCandidate(
   }
   const [preserved, fanout, dimension] = inputs;
   return {
-    preserved: preserved!,
-    fanout: fanout!,
-    dimension: dimension!,
+    preserved: requireValue(preserved, 'Missing preserved join input'),
+    fanout: requireValue(fanout, 'Missing fanout join input'),
+    dimension: requireValue(dimension, 'Missing dimension join input'),
     innerJoin,
     outerJoin,
   };

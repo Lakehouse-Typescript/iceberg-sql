@@ -279,6 +279,15 @@ function bindExpressionValue<Input>(
         decimalTypeOf,
         maxStringLength: context.maxStringLength,
         isConstant: (argument) => isConstant(argument, context),
+        fieldTypeOf: (argument) => {
+          if (typeOf(argument) === 'decimal') {
+            const type = decimalTypeOf(argument);
+            if (type) {
+              return `decimal(${type.precision},${type.scale})`;
+            }
+          }
+          return expressionFieldType(argument, context);
+        },
         isFloat: (argument) =>
           expressionFieldType(argument, context) === 'float',
       });

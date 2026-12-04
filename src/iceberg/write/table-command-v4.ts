@@ -1,6 +1,10 @@
 import { invalidArgument, SqlError } from '../../shared/errors.ts';
 import { requireValue } from '../../shared/require-value.ts';
 import {
+  hasScanBudget,
+  recordScannedRows,
+} from '../../runtime/query-limits.ts';
+import {
   icebergConstraintInput,
   icebergDefaultValue,
   icebergType,
@@ -9,7 +13,6 @@ import type {
   SqlConstraintEdit, SqlConstraintInput,
   SqlOperationOptions,
 } from '../catalog/catalog.ts';
-import type { IcebergSqlPrimitive } from '../catalog/catalog-primitives.ts';
 import { sameIdentifier } from '../../parser/identifiers.ts';
 import type {
   IcebergField,
@@ -336,7 +339,7 @@ function runColumnTypeOrNullability<T>(
             'This Iceberg table does not support column type promotion',
           );
         }
-        edit.updateColumn(field.name, type as IcebergSqlPrimitive);
+        edit.updateColumn(field.name, type);
       }, options);
     }
     if (!action.required) {
@@ -356,6 +359,9 @@ function runColumnTypeOrNullability<T>(
           columns: [field.name], signal: options.signal,
         })) {
           options.signal?.throwIfAborted();
+          if (options.signal && hasScanBudget(options.signal)) {
+            recordScannedRows(options.signal, batch.rowCount);
+          }
           const values = batch.columns[field.name];
           if (!values || values.length < batch.rowCount) {
             throw new SqlError(

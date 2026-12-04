@@ -24,6 +24,7 @@ import { identifierKey, sameIdentifier } from '../parser/identifiers.ts';
 import { parseSql } from '../parser/parse.ts';
 import { requireValue } from '../shared/require-value.ts';
 import type { SqlRow } from '../values/values.ts';
+import type { Relation } from '../query-plan/plan.ts';
 import { SessionPlanner } from './session-plan.ts';
 import type { DdlResult, ExecuteOptions } from './session.ts';
 import type { ResolvedSqlLimits } from '../runtime/limits.ts';
@@ -32,7 +33,7 @@ import type {
   CatalogBindings,
   TableRegistry,
 } from './session-catalogs.ts';
-import type { TableProvider } from '../table-source/source.ts';
+import type { Column, TableProvider } from '../table-source/source.ts';
 
 export type ViewStack = readonly {
   readonly catalog: SqlCatalog;
@@ -58,6 +59,60 @@ type ResolveTables = (
   signal?: AbortSignal,
   limits?: ResolvedSqlLimits,
 ) => Promise<TableRegistry>;
+
+/** Produced column types a view may declare as a wider type, as Spark does. */
+const safeViewWidenings: Partial<Record<string, readonly string[]>> = {
+  integer: ['bigint', 'double', 'decimal'],
+  bigint: ['decimal'],
+  date: ['timestamp', 'timestamptz'],
+};
+
+function viewColumnSlots(
+  columns: readonly Column[],
+  relationColumns: Relation['columns'],
+): number[] {
+  if (columns.length === 0) {
+    throw new SqlError(
+      'INVALID_RESPONSE',
+      'View schema must contain at least one column',
+    );
+  }
+  if (
+    new Set(columns.map(({ name }) => identifierKey(name))).size !==
+      columns.length
+  ) {
+    throw new SqlError(
+      'INVALID_RESPONSE',
+      'View schema contains duplicate columns',
+    );
+  }
+  return columns.map((column) => {
+    const index = relationColumns.findIndex((candidate) =>
+      sameIdentifier(candidate.name, column.name)
+    );
+    if (index < 0) {
+      throw new SqlError(
+        'INVALID_RESPONSE',
+        `View schema column ${column.name} is not produced by its SQL ` +
+          'representation',
+      );
+    }
+    // A base table rebuilt with another column type must not hand out
+    // values under the type the view promises. Like Spark, accept only
+    // widenings that cannot lose information.
+    const produced = relationColumns[index]?.type;
+    if (produced !== undefined && produced !== 'unknown' &&
+      produced !== column.type &&
+      !safeViewWidenings[produced]?.includes(column.type)) {
+      throw new SqlError(
+        'INVALID_OPERATION',
+        `View column ${column.name} is declared as ${column.type} but its ` +
+          `SQL produces ${produced}`,
+      );
+    }
+    return index;
+  });
+}
 
 function writableCatalogTable(
   table: CatalogTable,
@@ -203,28 +258,17 @@ async function viewSource(
     new Map(),
   );
   const columns = schema.fields.map(icebergColumn);
-  if (columns.length > relation.columns.length) {
-    throw new SqlError(
-      'INVALID_RESPONSE',
-      `View schema has ${columns.length} columns but its SQL representation ` +
-        `produces only ${relation.columns.length}`,
-    );
-  }
-  if (
-    new Set(columns.map(({ name }) => identifierKey(name))).size !==
-      columns.length
-  ) {
-    throw new SqlError(
-      'INVALID_RESPONSE',
-      'View schema contains duplicate columns',
-    );
-  }
+  const relationColumns = viewColumnSlots(columns, relation.columns);
   return {
     columns,
     async *scan(request) {
       const projection = request.columns.map(({ name }) => {
-        return columns.findIndex((column) =>
+        const index = columns.findIndex((column) =>
           sameIdentifier(column.name, name)
+        );
+        return requireValue(
+          relationColumns[index],
+          `Missing view column ${name}`,
         );
       });
       const scanSignal = request.signal ?? signal;

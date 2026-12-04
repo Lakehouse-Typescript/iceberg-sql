@@ -273,7 +273,10 @@ export function valuesRelation(
   maxStringLength?: number,
 ): Relation {
   const context = { columns: [], parameters, maxStringLength };
-  const width = statement.values[0]!.length;
+  const width = requireValue(
+    statement.values[0],
+    'VALUES statement has no rows',
+  ).length;
   if (statement.values.some((row) => row.length !== width)) {
     throw invalidArgument('VALUES rows must have equal width');
   }
@@ -285,7 +288,10 @@ export function valuesRelation(
       const value = compileExpression(expression, context)([]);
       const inferred = expressionType(expression, context);
       const type = inferred === 'unknown' ? valueType(value) : inferred;
-      types[index] = mergeTypes(types[index]!, type);
+      types[index] = mergeTypes(
+        requireValue(types[index], 'Missing VALUES column type'),
+        type,
+      );
       if (type !== 'unknown' && !nonFloatColumns.has(index) && (
         type !== 'double' ||
         outputColumn('', expression, context).icebergType !== 'float'
@@ -329,7 +335,7 @@ export function valuesRelation(
       for (const row of rows) {
         signal?.throwIfAborted();
         yield row.map((value, index) => {
-          const type = types[index]!;
+          const type = requireValue(types[index], 'Missing VALUES column type');
           const fixed = decimals[index];
           return type === 'decimal' && fixed
             ? promoteDecimalValue(value, fixed)

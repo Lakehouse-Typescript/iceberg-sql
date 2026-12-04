@@ -1,5 +1,6 @@
 import type { JoinType, Name, QName } from './ast.ts';
 import { SqlError, SqlSyntaxError } from '../shared/errors.ts';
+import { requireValue } from '../shared/require-value.ts';
 import { tokenize } from './tokenize.ts';
 import type { Token } from './tokenize.ts';
 import { maximumSqlNestingDepth } from './parser-limits.ts';
@@ -107,9 +108,12 @@ export abstract class TokenParser {
   }
 
   protected peek(ahead = 0): Token {
-    return this.#tokens[
-      Math.min(this.position + ahead, this.#tokens.length - 1)
-    ]!;
+    return requireValue(
+      this.#tokens[
+        Math.min(this.position + ahead, this.#tokens.length - 1)
+      ],
+      'Missing current SQL token',
+    );
   }
 
   protected has(text: string, ahead = 0): boolean {
@@ -162,7 +166,9 @@ export abstract class TokenParser {
     const token = this.peek();
     this.position++;
     return {
-      name: token.text,
+      name: token.kind === 'word'
+        ? this.sql.slice(token.offset, token.end)
+        : token.text,
     };
   }
 
@@ -188,6 +194,8 @@ export abstract class TokenParser {
       ['semi', 'join'],
       ['anti', 'join'],
       ['left', 'join'],
+      ['left', 'semi', 'join'],
+      ['left', 'anti', 'join'],
       ['left', 'outer', 'join'],
       ['right', 'join'],
       ['right', 'outer', 'join'],

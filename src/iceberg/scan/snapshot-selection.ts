@@ -15,7 +15,11 @@ import { isDate, isTimestamp } from '../../values/values.ts';
 import type { SqlRow } from '../../values/values.ts';
 
 type ExactVersionSelection =
-  | { readonly snapshotId: bigint; readonly ref?: never }
+  | {
+    readonly snapshotId: bigint;
+    readonly ref?: never;
+    readonly versionName?: string;
+  }
   | { readonly ref: string; readonly snapshotId?: never };
 type ExactTimestampSelection = { readonly asOf: bigint };
 type ExactSnapshotSelection =
@@ -49,7 +53,7 @@ export function snapshotSelection(
       }
       const numeric = exactLong(BigInt(value));
       if (numeric !== undefined) {
-        return { snapshotId: numeric };
+        return { snapshotId: numeric, versionName: value };
       }
     }
     const snapshotId = exactLong(value);
