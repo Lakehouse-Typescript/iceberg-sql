@@ -58,7 +58,7 @@ unknown.
 ## Register a custom table provider
 
 A table provider is the code that lets SQL read a table from a source you
-choose. Implement `TableProvider` to connect your source.
+choose. The core `TableProvider` contract requires `columns` and `scan`.
 
 1. Put the column names and types in `columns`.
 2. Add a `scan(request)` method. Return one batch at a time. For each batch,
@@ -69,9 +69,41 @@ choose. Implement `TableProvider` to connect your source.
    `request.signal` during the scan so it can stop if the signal is aborted.
 4. Call `session.register(name, provider)` to give the table a name for SQL.
 
-You can also provide `countRows(request)`. Return the exact number of visible
-rows that match the requested filter. This method is optional because the
-session can count rows in scan batches.
+```ts
+import { columnVector, SqlSession } from 'iceberg-sql';
+import type { Column, SqlRow, TableProvider } from 'iceberg-sql';
+
+const session = new SqlSession();
+const columns: readonly Column[] = [
+  { name: 'id', type: 'bigint' },
+  { name: 'category', type: 'string' },
+];
+const rows: readonly SqlRow[] = [[1n, 'view'], [2n, 'purchase']];
+const events: TableProvider = {
+  columns,
+  async *scan({ columns: requested, signal }) {
+    signal?.throwIfAborted();
+    yield {
+      rowCount: rows.length,
+      vectors: requested.map(({ name }) => {
+        const index = columns.findIndex((column) => column.name === name);
+        return columnVector(rows.map((row) => row[index] ?? null));
+      }),
+    };
+  },
+};
+
+session.register('events', events);
+```
+
+Add `TableProviderOptimizationCapabilities` for row estimates, exact counts,
+predicate pushdown, or column partition execution. Add
+`TableProviderSnapshotCapabilities` for snapshot and metadata reads, and
+`TableProviderWriteCapabilities` for append, partition replacement, and table
+commands. Iceberg write adapters also provide SQL row mutation support. These
+capabilities are separate from the core read contract. Use `IcebergColumn`
+when a column needs Iceberg storage metadata such as its field type or write
+default.
 
 ## Set session limits
 
@@ -151,7 +183,9 @@ Use `getSqlErrorCode(error)` to handle SQL errors by category. For example,
 `TABLE_NOT_FOUND`, `MISSING_PARAMETER`, and `DIVISION_BY_ZERO` identify errors
 in lookup, parameter binding, and query evaluation.
 
-`SqlSyntaxError` gives the start (`offset`, `line`, `column`) and end
+`SqlSyntaxError` is a JavaScript `SyntaxError` with SQL code `SYNTAX_ERROR`.
+It gives the start
+(`offset`, `line`, `column`) and end
 (`endOffset`, `endLine`, `endColumn`) of the error. The end position points to
 the first character after the error. Use `sql.slice(offset, endOffset)` to
 highlight the text. Offsets start at zero and count UTF-16 code units. Lines
@@ -269,9 +303,15 @@ Attach a catalog to find tables by name and create tables. Use
 with a REST catalog. `query()`, `stream()`, and `explain()` find catalog tables
 when the query needs them.
 
-The REST adapter uses the paginated `(parent, pageSize, options)` namespace
-listing signature. For a catalog that uses `(parent, options)`, pass
-`{ namespaceListing: 'operation-options' }` as the adapter's second argument.
+Catalog adapters use `iterateNamespaces()` and `iterateTables()` when the
+catalog provides them, streaming pages into SQL listings. A custom catalog can
+continue to provide `listNamespaces()` and `listTables()` alone.
+
+Use `SqlCatalogTable` and `SqlCatalogView` for SQL adapter return types. The
+`CatalogTable` and `CatalogView` names remain available as aliases.
+
+The REST adapter uses the `(parent, options)` namespace listing signature and
+forwards the abort signal to catalog operations.
 
 A table returned by a REST write uses its published snapshot for scans and row
 counts by default. An explicit snapshot selection on a query takes precedence.
@@ -394,12 +434,15 @@ If a queued write uses an older table schema, the session reports
 First check that the target columns still match the intended write.
 
 Check the `kind` field in `ExecuteResult` to see the result type. A `write`
-result includes `rowsAffected` for an append or when the provider gives an
-exact count. A partition overwrite reports `rowsWritten`. A `ddl` result
+result also has an `operation` field: `append` reports `rowsAffected`,
+`overwrite` reports `rowsWritten`, and `delete`, `update`, and `merge` report
+`rowsAffected` when the provider gives an exact count. A `ddl` result
 includes the command and says whether it was applied or skipped. An applied
 `CREATE TABLE AS SELECT` result also includes `rowsWritten`. A `maintenance`
 result means the procedure call completed. The result includes
-`metadataLocation` when the provider supplies it.
+`metadataLocation` when the provider supplies it. A `remove_orphan_files`
+result also includes `orphanFileCleanup` with the cleanup metadata location
+and the candidate, deleted, and skipped file paths.
 
 Timestamp values keep microsecond and nanosecond precision. In SQL, use
 timestamp literals, casts, and `EXTRACT`. In TypeScript, use `timestamp()` and
@@ -460,6 +503,8 @@ CALL lake.system.rewrite_manifests(table => 'reporting.orders');
 CALL lake.system.expire_snapshots(
   table => 'reporting.orders', older_than => $1, retain_last => 5,
   clean_expired_metadata => TRUE);
+CALL lake.system.remove_orphan_files(
+  table => 'reporting.orders', older_than => $1, dry_run => TRUE);
 ```
 
 Schema edits keep Iceberg field IDs when you rename columns. Use `DROP COLUMN`,
@@ -467,6 +512,8 @@ Schema edits keep Iceberg field IDs when you rename columns. Use `DROP COLUMN`,
 existing table. Snapshot expiration changes which snapshots remain in the
 table's history. Set `clean_expired_metadata => TRUE` to prune schema and
 partition spec definitions that the retained snapshots no longer use.
+Use `dry_run => TRUE` to inspect orphan cleanup candidates before deleting
+files. The `execute()` result returns those paths in `orphanFileCleanup`.
 
 ### Iceberg column types
 

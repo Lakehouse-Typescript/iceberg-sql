@@ -22,11 +22,11 @@ The code gives it the value `2`, then counts events with ID 2 or higher in each
 category.
 
 ```js
-import { SqlSession, memoryTable } from 'iceberg-sql';
+import { SqlSession, memorySource } from 'iceberg-sql';
 
 const session = new SqlSession().register(
   'events',
-  memoryTable(
+  memorySource(
     [
       { name: 'id', type: 'integer' },
       { name: 'category', type: 'string' },

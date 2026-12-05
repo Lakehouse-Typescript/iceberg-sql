@@ -11,7 +11,7 @@ Markdown guides in `docs/`.
 ```sh
 npm ci
 npm run test:package
-npm run test:package -- /path/to/iceberg-sql-0.1.0.tgz
+npm run test:package -- /path/to/iceberg-sql-0.3.0.tgz
 ```
 
 On this page
@@ -33,7 +33,7 @@ specific release candidate.
 npm ci
 npx --no-install playwright-core install chromium firefox webkit
 npm run test:runtime
-npm run test:runtime -- /path/to/iceberg-sql-0.1.0.tgz
+npm run test:runtime -- /path/to/iceberg-sql-0.3.0.tgz
 ```
 
 On a new Linux machine, add `--with-deps` to the Playwright install command.
@@ -41,7 +41,7 @@ This installs the browser libraries used by CI.
 
 ## Verify Iceberg interoperability
 
-Use the verified `iceberg-typescript` 0.1.0 package archive from its
+Use the verified `iceberg-typescript` 0.3.0 package archive from its
 release build. The interoperability command packs `iceberg-sql`, installs
 both packages in a clean project, and checks their public types and runtime
 behavior through package imports. It also runs the README example against a
@@ -50,9 +50,9 @@ temporary Iceberg table. Pass a second archive to check an existing
 
 ```sh
 npm ci
-npm run test:interop -- /path/to/iceberg-typescript-0.1.0.tgz
-npm run test:interop -- /path/to/iceberg-typescript-0.1.0.tgz \
-  /path/to/iceberg-sql-0.1.0.tgz
+npm run test:interop -- /path/to/iceberg-typescript-0.3.0.tgz
+npm run test:interop -- /path/to/iceberg-typescript-0.3.0.tgz \
+  /path/to/iceberg-sql-0.3.0.tgz
 ```
 
 The suite checks that the SQL and TypeScript APIs can exchange Iceberg v1, v2,
@@ -80,7 +80,7 @@ authentication, set `ICEBERG_REST_TEST_TOKEN`.
 export ICEBERG_POSTGRES_TEST_URL=postgresql://localhost:5432/iceberg_test
 export ICEBERG_REST_TEST_URL=http://localhost:8181
 export ICEBERG_INTEROP_REQUIRE_CATALOGS=1
-npm run test:interop -- /path/to/iceberg-typescript-0.1.0.tgz
+npm run test:interop -- /path/to/iceberg-typescript-0.3.0.tgz
 ```
 
 In CI, set `ICEBERG_INTEROP_REQUIRE_CATALOGS=1` to require both test
@@ -96,7 +96,7 @@ overwrites a table during a REST commit and checks the final history
 independently of the TypeScript packages.
 
 ```sh
-npm run test:interop:reference -- /path/to/iceberg-typescript-0.1.0.tgz
+npm run test:interop:reference -- /path/to/iceberg-typescript-0.3.0.tgz
 ```
 
 The reference command also runs the package exchange checks. Set
@@ -115,7 +115,7 @@ package archive and the `SHA256SUMS` file.
 
 ```sh
 sha256sum --check SHA256SUMS
-npm install /path/to/iceberg-sql-0.1.0.tgz
+npm install /path/to/iceberg-sql-0.3.0.tgz
 ```
 
 ## Verify a release candidate in GitHub Actions
@@ -145,5 +145,5 @@ Publish the matching Iceberg TypeScript version first.
 
 ```sh
 sha256sum --check SHA256SUMS
-npm publish --access public --tag latest ./iceberg-sql-0.1.0.tgz
+npm publish --access public --tag latest ./iceberg-sql-0.3.0.tgz
 ```
