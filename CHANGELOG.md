@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.3.0 — 2026-12-05
+
+- Separate the core table provider from optional optimization, snapshot, and
+  write capabilities, with dedicated Iceberg provider and column types.
+- Use `memorySource()` and options objects for Iceberg table projections.
+- Return operation-specific results from append, overwrite, and row mutations.
+- Stream catalog namespace and table listings when adapters provide iterators.
+- Align REST catalog create, drop, and cleanup options with REST operations.
+- Expand the public SQL types for catalogs, table administration, and Iceberg
+  writes.
+- Keep SQL syntax errors compatible with JavaScript `SyntaxError` while
+  exposing the stable `SYNTAX_ERROR` code.
+
 ## 0.2.0 — 2026-12-04
 
 - Read Iceberg tables at a chosen snapshot, timestamp, branch, or tag, with

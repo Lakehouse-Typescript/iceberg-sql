@@ -1,6 +1,6 @@
 {
   "name": "iceberg-sql",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Embedded SQL engine for Iceberg tables and in-memory data.",
   "repository": {
     "type": "git",
@@ -76,7 +76,7 @@
     "commerce:compare": "node benchmarks/commerce-workloads/compare.mjs"
   },
   "peerDependencies": {
-    "iceberg-typescript": ">=0.1.0 <1"
+    "iceberg-typescript": "^0.3.0"
   },
   "peerDependenciesMeta": {
     "iceberg-typescript": {

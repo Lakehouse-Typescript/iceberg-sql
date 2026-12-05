@@ -68,6 +68,8 @@ try {
     join(root, 'node_modules', 'typescript', 'bin', 'tsc'),
     '--noEmit',
     '--strict',
+    // Iceberg's optional cloud adapters have type imports absent in this test.
+    '--skipLibCheck',
     '--module',
     'NodeNext',
     '--target',
