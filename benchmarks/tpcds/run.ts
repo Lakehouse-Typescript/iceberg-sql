@@ -120,7 +120,10 @@ for (const source of fixture.tables) {
   const table = await icebergTable.fromMetadata(source.metadataLocation);
   session.register(
     source.name,
-    icebergSource(table, source.fields, { estimatedRows: source.count }),
+    icebergSource(table, {
+      fields: source.fields,
+      estimatedRows: source.count,
+    }),
   );
 }
 

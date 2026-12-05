@@ -9,7 +9,7 @@ import type {
   Statement,
 } from '../parser/ast.ts';
 import type { Relation } from '../query-plan/plan.ts';
-import type { Column, TableProvider } from '../table-source/source.ts';
+import type { Column, RuntimeTableProvider } from '../table-source/source.ts';
 import {
   isMetadataTable,
   type IcebergMetadataTable,
@@ -58,7 +58,7 @@ export type {
   CatalogBindings,
 } from './session-catalog-bindings.ts';
 
-export type TableRegistry = ReadonlyMap<string, TableProvider>;
+export type TableRegistry = ReadonlyMap<string, RuntimeTableProvider>;
 export async function resolveTables(
   tables: TableRegistry,
   catalogs: CatalogBindings,
@@ -86,7 +86,7 @@ function catalogTableLoader(
   loading: TableLoads,
   viewStack: ViewStack,
   resolveInScope: typeof resolveTablesInScope,
-): (parts: string[]) => Promise<TableProvider> {
+): (parts: string[]) => Promise<RuntimeTableProvider> {
   return (parts) => {
     const { catalog, id, binding } = tableIdentifier(catalogs, [...parts]);
     return loadCatalogProvider(
@@ -190,8 +190,8 @@ async function resolveBranchFallback(
   key: string,
   name: QName,
   signal: AbortSignal | undefined,
-  load: (parts: string[]) => Promise<TableProvider>,
-  scope: Map<string, TableProvider>,
+  load: (parts: string[]) => Promise<RuntimeTableProvider>,
+  scope: Map<string, RuntimeTableProvider>,
   error: unknown,
 ): Promise<boolean> {
   const fallback = name.branchFallback;
@@ -204,7 +204,7 @@ async function resolveBranchFallback(
       'Use either a branch suffix or an explicit snapshot clause',
     );
   }
-  let provider: TableProvider;
+  let provider: RuntimeTableProvider;
   try {
     provider = resolvedTable(tables, fallback.target) ??
       await load(nameParts(fallback.target));
@@ -241,9 +241,9 @@ async function resolveBranchFallback(
 async function metadataTableFallback(
   metadata: IcebergMetadataTable,
   parts: string[],
-  load: (parts: string[]) => Promise<TableProvider>,
+  load: (parts: string[]) => Promise<RuntimeTableProvider>,
   error: unknown,
-): Promise<TableProvider> {
+): Promise<RuntimeTableProvider> {
   const parent = await load(parts.slice(0, -1));
   const provider = parent.metadataTable?.(metadata);
   if (!provider) {

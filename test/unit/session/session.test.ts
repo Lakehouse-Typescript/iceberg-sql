@@ -9,7 +9,7 @@ import {
   decimal,
   getSqlErrorCode,
   icebergSource,
-  memoryTable,
+  memorySource,
   time,
   writableIcebergSource,
 } from '../../../src/index.ts';
@@ -21,6 +21,7 @@ import type {
   SqlErrorCode,
   SqlRow,
   TableProvider,
+  TableProviderWithCapabilities,
 } from '../../../src/index.ts';
 import { parseSql } from '../../../src/parser/parse.ts';
 import { mutationRequest } from '../../../src/session/mutation.ts';
@@ -139,11 +140,11 @@ test('relabels and reuses relations while retaining VALUES type metadata', async
 
 test('plans correlated subqueries over derived and UNNEST sources', async () => {
   const db = new SqlSession()
-    .register('outer_values', memoryTable(
+    .register('outer_values', memorySource(
       [{ name: 'id', type: 'integer' }],
       [[1], [3]],
     ))
-    .register('inner_values', memoryTable(
+    .register('inner_values', memorySource(
       [{ name: 'id', type: 'integer' }],
       [[1], [3]],
     ));
@@ -169,7 +170,7 @@ test('plans correlated subqueries over derived and UNNEST sources', async () => 
 });
 
 test('uses distinct statistics for eligible approximate counts', async () => {
-  const table = memoryTable([
+  const table = memorySource([
     { name: 'id', type: 'integer', distinctValues: 4 },
   ], [[1], [2]]);
   let scans = 0;
@@ -207,13 +208,13 @@ test('rejects case-only column collisions at registration', async () => {
   const upper: Column = { name: 'ID', type: 'integer' };
   const lower = { ...upper, name: 'id' };
   assert.throws(
-    () => db.register('items', memoryTable([upper, lower], [])),
+    () => db.register('items', memorySource([upper, lower], [])),
     {
       sqlCode: 'INVALID_ARGUMENT',
       message: 'Table items contains duplicate column names',
     },
   );
-  db.register('items', memoryTable([upper], [[1]]));
+  db.register('items', memorySource([upper], [[1]]));
   const result = await db.query('SELECT * FROM items');
   assert.equal(result.columns[0]?.name, 'ID');
   assert.deepEqual((await db.query('SELECT id FROM items')).rows, [[1]]);
@@ -260,8 +261,8 @@ test('pushes exact scan terms and retains unsupported filters locally', async ()
 
 test('pushes every exact join filter and removes the residual WHERE clause', async () => {
   const pushed: (ScanRequest['where'])[] = [];
-  const pushable = (): TableProvider => {
-    const table = memoryTable([{ name: 'id', type: 'integer' }], [[1], [2]]);
+  const pushable = (): TableProviderWithCapabilities => {
+    const table = memorySource([{ name: 'id', type: 'integer' }], [[1], [2]]);
     return {
       ...table,
       supportsPredicatePushdown: true,
@@ -297,9 +298,9 @@ test('pushes every exact join filter and removes the residual WHERE clause', asy
 
 test('captures one registered table provider view per statement', async () => {
   const columns: readonly Column[] = [{ name: 'id', type: 'integer' }];
-  let current = memoryTable(columns, [[1]]);
+  let current = memorySource(columns, [[1]]);
   let snapshots = 0;
-  const provider: TableProvider = {
+  const provider: TableProviderWithCapabilities = {
     get columns() {
       return current.columns;
     },
@@ -322,14 +323,14 @@ test('captures one registered table provider view per statement', async () => {
   assert.deepEqual((await db.query(query)).rows, [[1, 1]]);
   assert.equal(snapshots, 1);
 
-  current = memoryTable(columns, [[2]]);
+  current = memorySource(columns, [[2]]);
   assert.deepEqual((await db.query(query)).rows, [[2, 2]]);
   assert.equal(snapshots, 2);
 });
 
 test('keeps Iceberg UUID string predicates local', async () => {
   const uuid = 'f79c3e09-677c-4bbd-a479-3f349cb785e7';
-  const table = memoryTable(
+  const table = memorySource(
     [{ name: 'id', type: 'string', icebergType: 'uuid' }],
     [[uuid]],
   );
@@ -360,7 +361,7 @@ test('keeps Iceberg UUID string predicates local', async () => {
 
 test('evaluates UUID DELETE predicates locally when Iceberg cannot push them', () => {
   const uuid = 'f79c3e09-677c-4bbd-a479-3f349cb785e7';
-  const table = memoryTable(
+  const table = memorySource(
     [{ name: 'id', type: 'string', icebergType: 'uuid' }],
     [],
   );
@@ -475,7 +476,7 @@ function session(): SqlSession {
   return new SqlSession()
     .register(
       'orders',
-      memoryTable(
+      memorySource(
         [
           { name: 'id', type: 'integer' },
           { name: 'customer', type: 'string' },
@@ -490,7 +491,7 @@ function session(): SqlSession {
     )
     .register(
       'items',
-      memoryTable(
+      memorySource(
         [
           { name: 'order_id', type: 'integer' },
           { name: 'price', type: 'decimal' },
@@ -546,7 +547,7 @@ test('reports stable codes from parsing, planning and streaming', async () => {
 
 test('query caps collection, closes the scan, and leaves streaming available', async () => {
   let closed = 0;
-  const table = memoryTable([{ name: 'n', type: 'integer' }],
+  const table = memorySource([{ name: 'n', type: 'integer' }],
     [[1], [2], [3]], 1);
   const limits = { maxResultRows: 2 };
   const db = new SqlSession({ limits }).register('numbers', {
@@ -649,11 +650,11 @@ test('yields while testing join candidates so aborts stay responsive', async () 
   const db = new SqlSession()
     .register(
       'left_rows',
-      memoryTable([{ name: 'id', type: 'integer' }], rows),
+      memorySource([{ name: 'id', type: 'integer' }], rows),
     )
     .register(
       'right_rows',
-      memoryTable([{ name: 'id', type: 'integer' }], rows),
+      memorySource([{ name: 'id', type: 'integer' }], rows),
     );
   const controller = new AbortController();
   const reason = new Error('join cancelled');
@@ -766,6 +767,7 @@ test('cancels a queued write and still reports an in-flight commit', async () =>
   commit.resolve();
   const completed = await first;
   assert(completed.kind === 'write');
+  assert.equal(completed.operation, 'append');
   assert.equal(completed.rowsAffected, 1n);
   await db.execute('INSERT INTO orders VALUES (3)');
   assert.deepEqual(written, [1n, 3n]);
@@ -817,7 +819,7 @@ test('preserves unknown IN results when the subquery produces NULL', async () =>
 test('correlated EXISTS with inequality recognizes distinct witnesses and ignores NULL', async () => {
   const db = new SqlSession().register(
     'pairs',
-    memoryTable(
+    memorySource(
       [
         { name: 'k', type: 'integer' },
         { name: 'v', type: 'string' },

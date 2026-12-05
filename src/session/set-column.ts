@@ -4,7 +4,7 @@ import {
   icebergColumn, icebergNestedType,
 } from '../iceberg/scan/read-values.ts';
 import type {
-  Column, IcebergFieldType, IcebergNestedType,
+  EngineColumn, IcebergFieldType, IcebergNestedType,
 } from '../table-source/source.ts';
 import { identifierKey, sameIdentifier } from '../parser/identifiers.ts';
 import {
@@ -30,7 +30,7 @@ import type { HashKey, SqlType, SqlValue } from '../values/values.ts';
 import { orderedStruct } from '../values/struct-order.ts';
 import { asDecimal } from '../values/values-core.ts';
 
-function commonStorage(a: Column, b: Column, type: SqlType) {
+function commonStorage(a: EngineColumn, b: EngineColumn, type: SqlType) {
   if (type === 'decimal') {
     const left = decimalType(a.icebergType) ?? integralDecimalType(a.type);
     const right = decimalType(b.icebergType) ?? integralDecimalType(b.type);
@@ -128,7 +128,7 @@ function commonNested(
   throw invalidArgument('Set operation has incompatible nested field types');
 }
 
-export function setColumn(a: Column, b: Column): Column {
+export function setColumn(a: EngineColumn, b: EngineColumn): EngineColumn {
   const type = setType(a.type, b.type);
   const left = a.icebergFieldType;
   const right = b.icebergFieldType;
@@ -241,7 +241,7 @@ function promoteNested(nested: IcebergNestedType): Promote {
 }
 
 export function setPromoter(
-  { type, icebergType, icebergFieldType }: Column,
+  { type, icebergType, icebergFieldType }: EngineColumn,
 ): Promote {
   if (icebergFieldType) {
     return promoteNested(icebergFieldType);

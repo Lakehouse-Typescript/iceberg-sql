@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   getSqlErrorCode,
-  memoryTable,
+  memorySource,
   SqlSession,
 } from '../../../src/index.ts';
 import type {
@@ -11,7 +11,7 @@ import type {
 import { parseSql } from '../../../src/parser/parse.ts';
 
 const denied = { sqlCode: 'ACCESS_DENIED' };
-const orders = memoryTable([
+const orders = memorySource([
   { name: 'id', type: 'integer' },
   { name: 'reference', type: 'string' },
 ], [[1, "O'Reilly; report"], [2, 'web']]);
@@ -127,7 +127,7 @@ test('restricted sessions reject write and discovery entry points', async () => 
 });
 
 test('restricted sessions use registered views without discovering metadata or history', async () => {
-  const history = memoryTable([{ name: 'snapshot_id', type: 'integer' }],
+  const history = memorySource([{ name: 'snapshot_id', type: 'integer' }],
     [[42]]);
   let called = 0;
   const provider = {
@@ -223,7 +223,7 @@ test('restricted output limits cover streams and analyzed queries', async () => 
 
 test('restricted sessions apply default result and scan caps', async () => {
   const columns = orders.columns.slice(0, 1);
-  const table = memoryTable(columns,
+  const table = memorySource(columns,
     Array.from({ length: 10_001 }, () => [1]));
   const reader = new SqlSession({ access: 'restricted' })
     .register('t', table)

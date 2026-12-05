@@ -6,11 +6,13 @@ import {
   date,
   decimal,
   icebergSource,
-  memoryTable,
+  memorySource,
   writableIcebergSource,
 } from '../../../src/index.ts';
 import type {
   Column,
+  CountRequest,
+  IcebergColumn,
   IcebergField,
   IcebergScanOptions,
   IcebergSnapshotMetadata,
@@ -38,11 +40,11 @@ import { loadPartitionProgram } from '../../helpers/fixture-values.ts';
 function session(): SqlSession {
   const keys: readonly Column[] = [{ name: 'k', type: 'integer' }];
   return new SqlSession()
-    .register('e', memoryTable(keys, []))
-    .register('b', memoryTable(keys, [[1], [2], [null]]))
+    .register('e', memorySource(keys, []))
+    .register('b', memorySource(keys, [[1], [2], [null]]))
     .register(
       'r',
-      memoryTable(
+      memorySource(
         [...keys, { name: 'x', type: 'integer' }],
         [
           [1, 5],
@@ -53,12 +55,12 @@ function session(): SqlSession {
     )
     .register(
       'd',
-      memoryTable([{ name: 'day', type: 'date' }], [[date('1998-01-01')]]),
+      memorySource([{ name: 'day', type: 'date' }], [[date('1998-01-01')]]),
     )
-    .register('s', memoryTable([{ name: 'k', type: 'string' }], [['1']]))
+    .register('s', memorySource([{ name: 'k', type: 'string' }], [['1']]))
     .register(
       'f',
-      memoryTable([{ name: 'v', type: 'double' }], [[1], [1.5]]),
+      memorySource([{ name: 'v', type: 'double' }], [[1], [1.5]]),
     );
 }
 
@@ -81,11 +83,11 @@ test('hash joins preserve exact integral keys across numeric types', async () =>
 });
 
 test('outer joins mark null-extended output columns nullable', async () => {
-  const left = memoryTable(
+  const left = memorySource(
     [{ name: 'id', type: 'integer', nullable: false }],
     [[1], [2]],
   );
-  const right = memoryTable(
+  const right = memorySource(
     [
       { name: 'id', type: 'integer', nullable: false },
       { name: 'label', type: 'string', nullable: false },
@@ -131,15 +133,15 @@ test('outer joins mark null-extended output columns nullable', async () => {
 
 test('keeps a left dimension join ahead of a fanout join', async () => {
   const sql = new SqlSession()
-    .register('orders', memoryTable([
+    .register('orders', memorySource([
       { name: 'id', type: 'integer' },
       { name: 'dimension_id', type: 'integer' },
     ], [[1, 10], [2, 20]]))
-    .register('items', memoryTable([
+    .register('items', memorySource([
       { name: 'order_id', type: 'integer' },
       { name: 'item_id', type: 'integer' },
     ], [[1, 101], [1, 102], [2, 201]]))
-    .register('dimensions', memoryTable([
+    .register('dimensions', memorySource([
       { name: 'id', type: 'integer' },
       { name: 'label', type: 'string' },
     ], [[10, 'ten']]));
@@ -294,13 +296,13 @@ test('keeps a left dimension join ahead of a fanout join', async () => {
 test('uses small subqueries as hash join build inputs without column stats', async () => {
   const columns: readonly Column[] = [{ name: 'id', type: 'integer' }];
   const rows = Array.from({ length: 256 }, (_, index) => [index + 1]);
-  const events = memoryTable(columns, rows);
+  const events = memorySource(columns, rows);
   const db = new SqlSession({ limits: { maxWorkingMemoryBytes: 1024 } })
-    .register('facts', memoryTable(columns, rows.slice(0, 128)))
+    .register('facts', memorySource(columns, rows.slice(0, 128)))
     .register('events', { ...events, estimatedRows: undefined })
     .register('counted_events', events)
     .register('unknown_keys', {
-      ...memoryTable(columns, [[2]]),
+      ...memorySource(columns, [[2]]),
       estimatedRows: undefined,
     });
   const cases: [input: string, expected: number[][]][] = [
@@ -353,7 +355,7 @@ test('preserves multi-column set multiplicities and empty pages', async () => {
 
 test('passes small hash key sets to an Iceberg-style probe and keeps outer rows', async () => {
   const columns: readonly Column[] = [{ name: 'id', type: 'bigint' }];
-  const probe = memoryTable(
+  const probe = memorySource(
     columns,
     [[1n], [2n], [9007199254740993n], [null]],
     2,
@@ -371,7 +373,7 @@ test('passes small hash key sets to an Iceberg-style probe and keeps outer rows'
     })
     .register(
       'build',
-      memoryTable(columns, [[null], [2n], [9007199254740993n]]),
+      memorySource(columns, [[null], [2n], [9007199254740993n]]),
     );
   const on = 'FROM probe p JOIN build b ON p.id = b.id ORDER BY p.id';
   assert.deepEqual((await sql.query(`SELECT p.id ${on}`)).rows, [
@@ -399,7 +401,7 @@ test('pushes key sets from two joins to the same scan', async () => {
     { name: 'supplier', type: 'integer', distinctValues: 500 },
     { name: 'amount', type: 'integer' },
   ];
-  const facts = memoryTable(columns, [
+  const facts = memorySource(columns, [
     [1, 2, 20],
     [1, 9, 99],
     [4, 2, 99],
@@ -417,8 +419,8 @@ test('pushes key sets from two joins to the same scan', async () => {
         return facts.scan(request);
       },
     })
-    .register('parts', memoryTable(key, [[1]]))
-    .register('suppliers', memoryTable(key, [[2]]));
+    .register('parts', memorySource(key, [[1]]))
+    .register('suppliers', memorySource(key, [[2]]));
   const { rows } =
     await sql.query(`SELECT f.amount FROM facts f, parts p, suppliers s
     WHERE f.part = p.id AND f.supplier = s.id`);
@@ -727,7 +729,7 @@ test('SELECT * preserves duplicate names from a derived relation', async () => {
 });
 
 test('projects nested join references from their root columns', async () => {
-  const columns: readonly Column[] = [
+  const columns: readonly IcebergColumn[] = [
     { name: 'id', type: 'integer' },
     {
       name: 'addr',
@@ -740,7 +742,7 @@ test('projects nested join references from their root columns', async () => {
   ];
   const db = new SqlSession().register(
     'people',
-    memoryTable(columns, [[1, { kind: 'struct', fields: { city: 'Paris' } }]]),
+    memorySource(columns, [[1, { kind: 'struct', fields: { city: 'Paris' } }]]),
   );
   const result = await db.query(
     'SELECT o.addr.city FROM people o JOIN (VALUES (1)) i(id) ' +
@@ -822,11 +824,11 @@ test('join reordering preserves original ON-clause name bindings', async () => {
 
 test('composite ON equalities retain a hash join', async () => {
   const db = new SqlSession()
-    .register('left_rows', memoryTable([
+    .register('left_rows', memorySource([
       { name: 'id', type: 'integer' },
       { name: 'day', type: 'integer' },
     ], [[1, 10], [2, 10]]))
-    .register('right_rows', memoryTable([
+    .register('right_rows', memorySource([
       { name: 'id', type: 'integer' },
       { name: 'day', type: 'integer' },
     ], [[1, 10], [1, 11], [2, 11]]));
@@ -888,7 +890,7 @@ test('keeps later named join keys through earlier ON joins', async () => {
   const db = new SqlSession()
     .register(
       'a',
-      memoryTable(
+      memorySource(
         [
           { name: 'id', type: 'integer' },
           { name: 'k', type: 'integer' },
@@ -898,11 +900,11 @@ test('keeps later named join keys through earlier ON joins', async () => {
     )
     .register(
       'b',
-      memoryTable([{ name: 'x', type: 'integer' }], [[1], [2]]),
+      memorySource([{ name: 'x', type: 'integer' }], [[1], [2]]),
     )
     .register(
       'c',
-      memoryTable([{ name: 'k', type: 'integer' }], [[10]]),
+      memorySource([{ name: 'k', type: 'integer' }], [[10]]),
     );
 
   assert.deepEqual(
@@ -925,7 +927,7 @@ test('keeps later named join keys through earlier ON joins', async () => {
 
 test('plans nested derived join inputs once when resolving their schemas', async () => {
   const columns: readonly Column[] = [{ name: 'id', type: 'integer' }];
-  const table = memoryTable(columns, [[1]]);
+  const table = memorySource(columns, [[1]]);
   let plans = 0;
   const reads: (boolean | undefined)[] = [];
   const db = new SqlSession()
@@ -971,7 +973,7 @@ test('pushes required output slots through derived projections and aliases', asy
     { name: 'rank', type: 'integer' },
     { name: 'payload', type: 'string' },
   ];
-  const table = memoryTable(columns, [
+  const table = memorySource(columns, [
     [1, 9, 'a'],
     [2, 7, 'b'],
     [3, 8, 'c'],
@@ -1024,7 +1026,7 @@ test('pushes required output slots through derived projections and aliases', asy
 test('keeps derived expressions and columns needed by sort and distinct', async () => {
   const db = new SqlSession().register(
     'events',
-    memoryTable(
+    memorySource(
       [
         { name: 'id', type: 'integer' },
         { name: 'rank', type: 'integer' },
@@ -1062,7 +1064,7 @@ test('keeps derived expressions and columns needed by sort and distinct', async 
 
 test('shares derived inputs between subquery binding and execution planning', async () => {
   const columns: readonly Column[] = [{ name: 'id', type: 'integer' }];
-  const table = memoryTable(columns, [[1]]);
+  const table = memorySource(columns, [[1]]);
   const scans: (boolean | undefined)[] = [];
   let plans = 0;
   const db = new SqlSession().register('leaf', {
@@ -1114,7 +1116,7 @@ test('shares derived inputs between subquery binding and execution planning', as
 });
 
 test('binds nested fields on both sides of a correlated subquery', async () => {
-  const columns: readonly Column[] = [
+  const columns: readonly IcebergColumn[] = [
     {
       name: 'payload',
       type: 'struct',
@@ -1125,7 +1127,7 @@ test('binds nested fields on both sides of a correlated subquery', async () => {
     },
   ];
   const table = (ids: readonly (number | null)[]) =>
-    memoryTable(
+    memorySource(
       columns,
       ids.map((id) => [{ kind: 'struct', fields: { id } }]),
     );
@@ -1150,7 +1152,7 @@ test('binds nested fields on both sides of a correlated subquery', async () => {
 test('a local filter only exposes execution capabilities that respect the filter', async () => {
   const columns: readonly Column[] = [{ name: 'id', type: 'integer' }];
   const provider = {
-    ...memoryTable(columns, [[1], [2]]),
+    ...memorySource(columns, [[1], [2]]),
     supportsPredicatePushdown: true,
     exposesDecimalCoefficients: true,
     async countRows() {
@@ -1247,10 +1249,10 @@ test('normalizes negative zero for UNION DISTINCT', async () => {
 
 test('joins a column scan against a small index with mixed key expressions', async () => {
   const id: Column = { name: 'id', type: 'integer' };
-  const big = memoryTable([id, { name: 'a', type: 'integer' }], [
+  const big = memorySource([id, { name: 'a', type: 'integer' }], [
     [1, 10], [1, 12], [2, 20], [3, 30],
   ]);
-  const small = memoryTable([id, { name: 'b', type: 'integer' }], [
+  const small = memorySource([id, { name: 'b', type: 'integer' }], [
     [1, 11], [2, 99],
   ]);
   const db = new SqlSession()
@@ -1278,7 +1280,7 @@ test('sizes runtime join filters for narrow scans below one million distinct key
     { name: 'b', type: 'integer' },
   ];
   const { relation: scan } = lowerScan({
-    provider: memoryTable(columns, []),
+    provider: memorySource(columns, []),
     tableName: 'items',
     qualifier: 'items',
     columns,
@@ -1305,7 +1307,7 @@ test('estimates emitted scan rows for enforced point predicates', () => {
   ) =>
     lowerScan({
       provider: {
-        ...memoryTable(columns, []),
+        ...memorySource(columns, []),
         estimatedRows,
         exactColumnPredicates,
       },
@@ -1415,7 +1417,7 @@ test('combines SQL point filters on the same input column', async () => {
   const columns: readonly Column[] = [
     { name: 'id', type: 'integer', distinctValues: 4 },
   ];
-  const provider = memoryTable(columns, [
+  const provider = memorySource(columns, [
     [1],
     [2],
     [3],
@@ -1525,7 +1527,7 @@ test('combines SQL point filters on the same input column', async () => {
 
 test('uses an exact count on a pruning-only provider and scans to apply a residual filter', async () => {
   const columns: readonly Column[] = [{ name: 'id', type: 'integer' }];
-  const table = memoryTable(columns, [[1], [2], [3]]);
+  const table = memorySource(columns, [[1], [2], [3]]);
   const reads: (ScanPredicate | undefined)[] = [];
   const counts: (ScanPredicate | undefined)[] = [];
   const db = new SqlSession().register('items', {
@@ -1535,7 +1537,7 @@ test('uses an exact count on a pruning-only provider and scans to apply a residu
       reads.push(request.where);
       return table.scan(request);
     },
-    async countRows({ where }) {
+    async countRows({ where }: CountRequest) {
       counts.push(where);
       return 2n;
     },
@@ -1586,7 +1588,7 @@ test('uses snapshot summary row estimates for the selected Iceberg version', asy
       return 65n;
     },
   };
-  const provider = icebergSource(table, fields);
+  const provider = icebergSource(table, { fields });
   assert.equal(provider.estimatedRows, 70);
   assert(provider.atSnapshot);
   assert.equal(provider.atSnapshot({ snapshotId: old }).estimatedRows, 12);
@@ -1598,13 +1600,13 @@ test('uses snapshot summary row estimates for the selected Iceberg version', asy
     12,
   );
   assert.equal(
-    icebergSource(table, fields, { estimatedRows: 66 }).estimatedRows,
+    icebergSource(table, { fields, estimatedRows: 66 }).estimatedRows,
     66,
   );
   assert.equal(
     icebergSource(
       { ...table, metadata: { 'current-snapshot-id': -1 } },
-      fields,
+      { fields },
     ).estimatedRows,
     0,
   );
@@ -1622,7 +1624,7 @@ test('uses snapshot summary row estimates for the selected Iceberg version', asy
           ],
         },
       },
-      fields,
+      { fields },
     ).estimatedRows,
     undefined,
   );
@@ -1674,7 +1676,7 @@ test('uses the last snapshot-log entry for schema and estimates when timestamps 
       assert.fail('Snapshot summary estimates require no scan');
     },
   };
-  const provider = icebergSource(table, fields);
+  const provider = icebergSource(table, { fields });
   assert(provider.atSnapshot);
   assert.equal(
     icebergSource(table, { asOf: new Date(1000) }).columns[0]?.name,
@@ -1692,7 +1694,7 @@ test('uses the last snapshot-log entry for schema and estimates when timestamps 
     90,
   );
   assert.throws(
-    () => icebergSource(table, fields, { asOf: new Date(999) }),
+    () => icebergSource(table, { fields, asOf: new Date(999) }),
     { sqlCode: 'SNAPSHOT_NOT_FOUND' },
   );
 });
@@ -2000,10 +2002,10 @@ test('Iceberg integer fields truncate numeric inputs and retain range checks', a
   };
   const db = session().register(
     'out',
-    writableIcebergSource(table, [
+    writableIcebergSource(table, { fields: [
       { name: 'i', type: 'int' },
       { name: 'l', type: 'long' },
-    ]),
+    ] }),
   );
   await db.execute('INSERT INTO out VALUES (4.00, 9223372036854775807.00)');
   await db.execute('INSERT INTO out VALUES (4.01, -4.99)');
@@ -2079,7 +2081,7 @@ test('correlated HAVING distinguishes rejected groups from empty input', async (
 });
 
 test('EXISTS evaluates row presence without evaluating selected values', async () => {
-  const db = new SqlSession().register('items', memoryTable(
+  const db = new SqlSession().register('items', memorySource(
     [{ name: 'n', type: 'integer' }], [[1], [2]],
   ));
   const { rows } = await db.query(
@@ -2099,7 +2101,7 @@ test('EXISTS evaluates row presence without evaluating selected values', async (
 });
 
 test('constant conditional branches skip scalar subquery execution', async () => {
-  const db = new SqlSession().register('items', memoryTable(
+  const db = new SqlSession().register('items', memorySource(
     [{ name: 'n', type: 'integer' }], [[1], [2]],
   ));
   const prepared = await db.query(

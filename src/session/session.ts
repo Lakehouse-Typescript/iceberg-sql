@@ -7,7 +7,7 @@ import type {
 } from '../parser/ast.ts';
 import type { PlanStep, Relation } from '../query-plan/plan.ts';
 import type {
-  Column, MutationResult, TableProvider,
+  IcebergColumn, RuntimeTableProvider, TableProvider,
 } from '../table-source/source.ts';
 import { isQuery } from '../query/subquery/subquery.ts';
 import type {
@@ -58,23 +58,23 @@ export interface ExecuteOptions extends ReadOptions {
 }
 
 /**
- * @deprecated Use QueryExecutionOptions for reads and ExecuteOptions for
- * execute().
+ * @deprecated Use `QueryExecutionOptions` for reads and `ExecuteOptions` for
+ * `execute()`.
  */
 export interface QueryOptions extends ExecuteOptions {}
 
 export interface QueryResult {
-  readonly columns: readonly Column[];
+  readonly columns: readonly IcebergColumn[];
   readonly rows: readonly SqlRow[];
 }
 
 export interface QueryStream {
-  readonly columns: readonly Column[];
+  readonly columns: readonly IcebergColumn[];
   readonly rows: AsyncIterable<SqlRow, unknown, unknown>;
 }
 
 interface OpenedQueryStream {
-  readonly columns: readonly Column[];
+  readonly columns: readonly IcebergColumn[];
   rows(signal?: AbortSignal): AsyncIterable<SqlRow, unknown, unknown>;
 }
 
@@ -122,18 +122,38 @@ export type DdlResult = {
 );
 
 export type ExecuteResult =
-  | ({
-      readonly kind: 'write';
-      readonly rowsWritten?: bigint;
-    } & MutationResult)
+  | WriteResult
   | DdlResult
   | {
       readonly kind: 'maintenance';
       readonly metadataLocation?: string | undefined;
+      readonly orphanFileCleanup?: import(
+        '../iceberg/write/table-command.ts'
+      ).RemoveOrphanFilesResult | undefined;
+    };
+
+export type WriteResult =
+  | ({
+      readonly kind: 'write';
+      readonly operation: 'append';
+      readonly rowsAffected: bigint;
+      readonly metadataLocation?: string | undefined;
+    })
+  | {
+      readonly kind: 'write';
+      readonly operation: 'overwrite';
+      readonly rowsWritten: bigint;
+      readonly metadataLocation?: string | undefined;
+    }
+  | {
+      readonly kind: 'write';
+      readonly operation: 'delete' | 'update' | 'merge';
+      readonly rowsAffected?: bigint | undefined;
+      readonly metadataLocation?: string | undefined;
     };
 
 export class SqlSession {
-  readonly #tables = new Map<string, TableProvider>();
+  readonly #tables = new Map<string, RuntimeTableProvider>();
 
   readonly #catalogs = new Map<string, CatalogBinding>();
 
@@ -173,7 +193,10 @@ export class SqlSession {
     return this;
   }
 
-  register(name: string, table: TableProvider): this {
+  register<Provider extends TableProvider>(
+    name: string,
+    table: Provider,
+  ): this {
     const key = registeredTableKey(name);
     if (!name || this.#tables.has(key)) {
       throw invalidArgument(
@@ -305,7 +328,7 @@ export class SqlSession {
     const signal = executionSignal(options.signal, this.#limits);
     const budget = workingMemory(signal);
     try {
-      let columns: readonly Column[];
+      let columns: readonly IcebergColumn[];
       let stream: AsyncIterable<SqlRow, unknown, unknown>;
       if (signal === options.signal) {
         const opened = await this.stream(sql, options);
@@ -443,14 +466,22 @@ export class SqlSession {
       );
     }
     signal?.throwIfAborted();
-    const { status = 'applied', metadataLocation } = await table.manage(
+    const {
+      status = 'applied',
+      metadataLocation,
+      orphanFileCleanup,
+    } = await table.manage(
       action,
       parameters,
       signal,
     );
     return statement.type === 'alter-table'
       ? { kind: 'ddl', command: 'alter-table', status, metadataLocation }
-      : { kind: 'maintenance', metadataLocation };
+      : {
+        kind: 'maintenance',
+        metadataLocation,
+        ...(orphanFileCleanup && { orphanFileCleanup }),
+      };
   }
 
   #readStatement(sql: string): Statement {

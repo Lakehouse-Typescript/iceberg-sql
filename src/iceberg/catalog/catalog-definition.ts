@@ -12,7 +12,10 @@ import {
   icebergDefaultValue, icebergTableConstraint,
 } from './catalog-v4.ts';
 import type { SqlConstraintInput } from './catalog-v4.ts';
-import type { Column, IcebergFieldType } from '../../table-source/source.ts';
+import type {
+  EngineColumn,
+  IcebergFieldType,
+} from '../../table-source/source.ts';
 import type {
   ColumnDefinition,
   CreateTableStatement,
@@ -41,7 +44,7 @@ export type IcebergSqlColumnType =
       value: IcebergSqlColumnType;
       'value-required': boolean;
     };
-interface IcebergSqlField {
+export interface IcebergSqlField {
   id: number;
   name: string;
   type: IcebergSqlColumnType;
@@ -269,7 +272,7 @@ function reassignType(
 }
 
 function inferredColumn(
-  { type, icebergType: native, icebergFieldType, name }: Column,
+  { type, icebergType: native, icebergFieldType, name }: EngineColumn,
   next: () => number,
 ): IcebergSqlColumnType {
   if (icebergFieldType) {
@@ -305,7 +308,7 @@ function containsFile(type: IcebergSqlColumnType): boolean {
 
 export function tableDefinition(
   statement: CreateTableStatement,
-  source?: readonly Column[],
+  source?: readonly EngineColumn[],
 ): SqlTableDefinition {
   const next = ids();
   const formatVersion = Number(

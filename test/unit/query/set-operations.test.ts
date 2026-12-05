@@ -1,7 +1,7 @@
-import type { Column } from '../../../src/index.ts';
+import type { Column, IcebergColumn } from '../../../src/index.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { SqlSession, decimal, memoryTable } from '../../../src/index.ts';
+import { SqlSession, decimal, memorySource } from '../../../src/index.ts';
 
 test('set operators resolve precedence and compare promoted values and NULLs', async () => {
   const db = new SqlSession();
@@ -112,7 +112,11 @@ test('set operation pagination uses the same NULL ordering as SELECT', async () 
 });
 
 test('set operations normalize nested struct names and promote map values', async () => {
-  const fields = (name: string, key: string, value: string): Column => ({
+  const fields = (
+    name: string,
+    key: string,
+    value: string,
+  ): IcebergColumn => ({
     name: 'item',
     type: 'struct',
     icebergFieldType: {
@@ -121,19 +125,19 @@ test('set operations normalize nested struct names and promote map values', asyn
     },
   });
   const db = new SqlSession()
-    .register('ints', memoryTable([fields('Amounts', 'int', 'int')], [
+    .register('ints', memorySource([fields('Amounts', 'int', 'int')], [
       [{ kind: 'struct', fields: {
         Amounts: { kind: 'map', entries: [[1, 2]] },
       } }],
     ]))
-    .register('decimals', memoryTable([
+    .register('decimals', memorySource([
       fields('amounts', 'long', 'decimal(4,1)'),
     ], [
       [{ kind: 'struct', fields: {
         amounts: { kind: 'map', entries: [[1n, decimal('2.0')]] },
       } }],
     ]))
-    .register('mismatched', memoryTable([fields('other', 'int', 'int')], []));
+    .register('mismatched', memorySource([fields('other', 'int', 'int')], []));
   const result = await db.query(
     'SELECT item FROM ints UNION SELECT item FROM decimals',
   );
@@ -150,7 +154,7 @@ test('set operations normalize nested struct names and promote map values', asyn
 test('a limit on UNION ALL can finish before opening the second input', async () => {
   const columns: readonly Column[] = [{ name: 'n', type: 'integer' }];
   const db = new SqlSession()
-    .register('first', memoryTable(columns, [[1]]))
+    .register('first', memorySource(columns, [[1]]))
     .register('second', {
       columns,
       scan() {
@@ -185,7 +189,7 @@ test('a limit on INTERSECT stops inside the current input batch', async () => {
         }
       },
     })
-    .register('second', memoryTable(columns, [[2], [3]]));
+    .register('second', memorySource(columns, [[2], [3]]));
   const sql = 'SELECT n FROM first INTERSECT SELECT n FROM second LIMIT 1';
   assert.deepEqual((await db.query(sql)).rows, [[2]]);
   assert.deepEqual(reads, [0, 1, 2]);

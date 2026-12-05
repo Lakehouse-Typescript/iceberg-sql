@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { memoryTable, SqlSession } from '../../../src/index.ts';
+import { memorySource, SqlSession } from '../../../src/index.ts';
 import type {
   CatalogTable,
   CatalogView,
@@ -27,7 +27,7 @@ import {
   tableKey,
 } from '../../../src/session/table-references.ts';
 import type {
-  TableProvider,
+  TableProviderWithCapabilities,
 } from '../../../src/table-source/source.ts';
 
 function catalog(overrides: Partial<SqlCatalog> = {}): SqlCatalog {
@@ -113,7 +113,7 @@ test('lists catalog namespaces and tables at root and nested locations', async (
 });
 
 test('keeps registered mutation targets during catalog resolution', async () => {
-  const table = memoryTable([{ name: 'id', type: 'integer' }], [[1]]);
+  const table = memorySource([{ name: 'id', type: 'integer' }], [[1]]);
   const tables = new Map([[tableKey({ name: 'target' }), table]]);
   const binding = { catalog: catalog(), namespace: [], name: 'lake' };
   const catalogs = new Map([['lake', binding]]);
@@ -669,7 +669,7 @@ test('streams large catalog views in full and partial batches', async () => {
   const inputRows = Array.from({ length: 1_025 }, (_, id) => [id]);
   const missing = Object.assign(new Error('Table not found'), { status: 404 });
   const db = new SqlSession()
-    .register('input', memoryTable([
+    .register('input', memorySource([
       { name: 'id', type: 'integer' },
     ], inputRows))
     .attachCatalog('lake', catalog({
@@ -716,11 +716,11 @@ test('resolves repeated catalog table references with a single load', async () =
 
 test('resolves metadata table suffixes against registered and physical tables', async () => {
   const missing = Object.assign(new Error('Table not found'), { status: 404 });
-  const history = memoryTable(
+  const history = memorySource(
     [{ name: 'snapshot_id', type: 'bigint' }], [[42n]],
   );
-  const provider: TableProvider = {
-    ...memoryTable([{ name: 'id', type: 'integer' }], [[1]]),
+  const provider: TableProviderWithCapabilities = {
+    ...memorySource([{ name: 'id', type: 'integer' }], [[1]]),
     metadataTable(name) {
       return name === 'snapshots' ? history : undefined;
     },
@@ -783,10 +783,10 @@ test('resolves metadata table suffixes against registered and physical tables', 
 
 test('resolves and rebases catalog branch references through registered base tables', async () => {
   const missing = Object.assign(new Error('Table not found'), { status: 404 });
-  const branch = memoryTable([{ name: 'id', type: 'integer' }], [[2]]);
+  const branch = memorySource([{ name: 'id', type: 'integer' }], [[2]]);
   const refs: string[] = [];
-  const provider: TableProvider = {
-    ...memoryTable([{ name: 'id', type: 'integer' }], [[1]]),
+  const provider: TableProviderWithCapabilities = {
+    ...memorySource([{ name: 'id', type: 'integer' }], [[1]]),
     atSnapshot({ ref }) {
       refs.push(ref ?? '');
       return branch;
@@ -903,7 +903,7 @@ test('reports missing catalog branch fallbacks and invalid branch providers', as
     },
   );
 
-  const regular = memoryTable([{ name: 'id', type: 'integer' }], [[1]]);
+  const regular = memorySource([{ name: 'id', type: 'integer' }], [[1]]);
   await assert.rejects(
     resolveTables(
       new Map([[registeredTableKey('lake.reporting.events'), regular]]),

@@ -5,7 +5,7 @@ import {
   decimal,
   formatInterval,
   interval,
-  memoryTable,
+  memorySource,
   SqlSession,
   SqlSyntaxError,
   timestamp,
@@ -156,7 +156,7 @@ test('parses timestamp literals after their complete type spelling', async () =>
 
   const namedColumn = new SqlSession().register(
     'source',
-    memoryTable([{ name: 'timestamp', type: 'string' }], [['column value']]),
+    memorySource([{ name: 'timestamp', type: 'string' }], [['column value']]),
   );
   assert.deepEqual(
     (await namedColumn.query('SELECT timestamp FROM source')).rows,

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { memoryTable } from '../../../src/index.ts';
+import { memorySource } from '../../../src/index.ts';
 import type { QName, Statement } from '../../../src/parser/ast.ts';
 import { parseSql } from '../../../src/parser/parse.ts';
 import {
@@ -15,7 +15,9 @@ import {
   registeredTableKey,
   tableKey,
 } from '../../../src/session/table-references.ts';
-import type { TableProvider } from '../../../src/table-source/source.ts';
+import type {
+  TableProviderWithCapabilities,
+} from '../../../src/table-source/source.ts';
 
 function branchReference(sql: string): { statement: Statement; name: QName } {
   const statement = parseSql(sql);
@@ -27,10 +29,10 @@ function branchReference(sql: string): { statement: Statement; name: QName } {
 }
 
 function branchTables() {
-  const table = memoryTable([{ name: 'id', type: 'integer' }], [[1]]);
-  const branch = memoryTable([{ name: 'id', type: 'integer' }], [[2]]);
+  const table = memorySource([{ name: 'id', type: 'integer' }], [[1]]);
+  const branch = memorySource([{ name: 'id', type: 'integer' }], [[2]]);
   const refs: string[] = [];
-  const provider: TableProvider = {
+  const provider: TableProviderWithCapabilities = {
     ...table,
     atSnapshot({ ref }) {
       refs.push(ref ?? '');
@@ -123,7 +125,7 @@ test('rejects branch reads with snapshot clauses or without snapshot support', (
     },
   );
 
-  const regular = memoryTable([{ name: 'id', type: 'integer' }], [[1]]);
+  const regular = memorySource([{ name: 'id', type: 'integer' }], [[1]]);
   const noHistory = branchReference('SELECT * FROM s.branch_draft');
   assert.throws(
     () => resolveRegisteredBranchFallbacks(
@@ -175,7 +177,7 @@ test('rebases registered branch mutations and carries branch write options', () 
   }
   assert.deepEqual(refs, ['draft', 'draft', 'draft', 'draft']);
 
-  const noSnapshot = memoryTable([{ name: 'id', type: 'integer' }], [[1]]);
+  const noSnapshot = memorySource([{ name: 'id', type: 'integer' }], [[1]]);
   const insert = parseSql('INSERT INTO s.branch_draft VALUES (2)');
   const insertTarget = statementTarget(insert);
   const branchKey = tableKey(insertTarget);

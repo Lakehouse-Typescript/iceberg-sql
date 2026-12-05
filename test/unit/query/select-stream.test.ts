@@ -9,7 +9,7 @@ import type {
 } from '../../../src/expression/expression.ts';
 import type { Expr } from '../../../src/parser/ast.ts';
 import type { SqlRow } from '../../../src/values/values.ts';
-import { memoryTable, SqlSession } from '../../../src/index.ts';
+import { memorySource, SqlSession } from '../../../src/index.ts';
 import {
   bindWhere,
   canonicalDistinctRow,
@@ -119,7 +119,7 @@ test('normalizes signed zero in nested distinct values', async () => {
 test('SELECT DISTINCT returns canonical zero for signed-zero inputs', async () => {
   const sql = new SqlSession().register(
     'signed_zeros',
-    memoryTable([{ name: 'value', type: 'double' }], [[-0], [0]]),
+    memorySource([{ name: 'value', type: 'double' }], [[-0], [0]]),
   );
   const result = await sql.query('SELECT DISTINCT value FROM signed_zeros');
   assert.equal(result.rows.length, 1);

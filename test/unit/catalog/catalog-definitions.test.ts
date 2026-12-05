@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import type {
   ColumnDefinition, CreateTableStatement, DataType,
 } from '../../../src/parser/ast.ts';
-import type { Column } from '../../../src/table-source/source.ts';
+import type { IcebergColumn } from '../../../src/table-source/source.ts';
 import {
   icebergType,
   partitionField,
@@ -221,7 +221,7 @@ test('reassigns nested CTAS field IDs and parses native Iceberg types', () => {
     columns: [],
     properties: { 'format-version': '4' },
   };
-  const source: readonly Column[] = [
+  const source: readonly IcebergColumn[] = [
     {
       name: 'nested',
       type: 'struct',

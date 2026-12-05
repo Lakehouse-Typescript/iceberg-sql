@@ -1,13 +1,16 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { memoryTable, SqlSession } from '../../../src/index.ts';
-import type { TableProvider } from '../../../src/index.ts';
+import { memorySource, SqlSession } from '../../../src/index.ts';
+import type {
+  TableProvider,
+  TableProviderWriteCapabilities,
+} from '../../../src/index.ts';
 
 function managedTable(
-  manage: NonNullable<TableProvider['manage']>,
-): TableProvider {
+  manage: NonNullable<TableProviderWriteCapabilities['manage']>,
+): TableProvider & TableProviderWriteCapabilities {
   return {
-    ...memoryTable([{ name: 'id', type: 'integer' }], [[1]]),
+    ...memorySource([{ name: 'id', type: 'integer' }], [[1]]),
     manage,
   };
 }
@@ -51,7 +54,7 @@ test('executes ALTER TABLE and procedure actions through the table provider', as
 test('defaults applied status and reports missing or unmanaged targets', async () => {
   const db = new SqlSession()
     .register('items', managedTable(async () => ({})))
-    .register('bare', memoryTable([{ name: 'id', type: 'integer' }], []));
+    .register('bare', memorySource([{ name: 'id', type: 'integer' }], []));
 
   assert.deepEqual(await db.execute(
     "ALTER TABLE items SET TBLPROPERTIES ('owner' = 'analytics')",
@@ -72,4 +75,28 @@ test('defaults applied status and reports missing or unmanaged targets', async (
       message: 'Table management is unavailable: bare',
     },
   );
+});
+
+test('returns orphan cleanup details from a maintenance procedure', async () => {
+  const report = {
+    metadataLocation: 'file:///items/metadata/v1.json',
+    candidates: ['orphan.parquet'],
+    deleted: ['orphan.parquet'],
+    skipped: [],
+  };
+  const db = new SqlSession().register(
+    'items',
+    managedTable(async (action) => {
+      assert.equal(action.type, 'remove-orphan-files');
+      return { orphanFileCleanup: report };
+    }),
+  );
+
+  assert.deepEqual(await db.execute(
+    "CALL system.remove_orphan_files(table => 'items', dry_run => TRUE)",
+  ), {
+    kind: 'maintenance',
+    metadataLocation: undefined,
+    orphanFileCleanup: report,
+  });
 });

@@ -1,5 +1,6 @@
 export { SqlSession } from './session/session.ts';
 export type {
+  DdlResult,
   ExecuteResult,
   ExecuteOptions,
   QueryExecutionOptions,
@@ -7,11 +8,13 @@ export type {
   QueryResult,
   QueryStream,
   ReadOptions,
+  WriteResult,
 } from './session/session.ts';
 export type { PlanStep } from './query-plan/plan.ts';
 export type { AnalyzedPlanStep } from './runtime/profile.ts';
 export type { ScanTelemetry } from './table-source/source.ts';
-export { columnVector, memoryTable } from './table-source/source.ts';
+export { columnVector, memorySource, memoryTable } from
+  './table-source/source.ts';
 export { icebergSource } from './iceberg/scan/table-source.ts';
 export type {
   AppendRequest,
@@ -20,6 +23,8 @@ export type {
   ColumnBatch,
   ColumnVector,
   CountRequest,
+  IcebergColumn,
+  IcebergColumnBatch,
   IcebergCountOptions,
   IcebergField,
   IcebergScanOptions,
@@ -30,6 +35,12 @@ export type {
   ScanRequest,
   TableCommandResult,
   TableProvider,
+  TableProviderOptimizationCapabilities,
+  TableProviderSnapshotCapabilities,
+  TableProviderWithCapabilities,
+  TableProviderWriteCapabilities,
+  IcebergTableProvider,
+  WritableIcebergTableProvider,
 } from './table-source/source.ts';
 export type {
   IcebergPredicate,
@@ -55,12 +66,17 @@ export {
 } from './iceberg/catalog/catalog.ts';
 export type {
   IcebergLocalCatalog,
+  IcebergLocalTableDefinitionOptions,
   IcebergRestCatalog,
-  IcebergRestCatalogOptions,
   CatalogTable,
+  Listing,
+  CreateNamespace,
+  AppendDraft,
   PublishedTable,
   SqlCatalog,
   CatalogView,
+  SqlCatalogTable,
+  SqlCatalogView,
   SqlCatalogViewMetadata,
   SqlViewDefinition,
   SqlOperationOptions,
@@ -71,6 +87,8 @@ export type {
   SqlConstraintInput,
   SqlTableDefinition,
   SqlTableIdentifier,
+  IcebergSqlColumnType,
+  IcebergSqlField,
 } from './iceberg/catalog/catalog.ts';
 export {
   writableIcebergSource,
@@ -79,18 +97,42 @@ export type {
   IcebergAppendTable,
 } from './iceberg/write/writable-table-source.ts';
 export type {
+  IcebergRow,
+  IcebergValue,
+  WritableIcebergSourceOptions,
+} from './iceberg/write/writable-table-source.ts';
+export type {
+  IcebergTableAdmin,
   RemoveOrphanFilesOptions,
+  RemoveOrphanFilesResult,
+  ExpireOptions,
+  RewriteOptions,
+  CompactOptions,
+  SchemaEdit,
+  SchemaEditor,
+  TableAction,
 } from './iceberg/write/table-command.ts';
+export type {
+  IcebergFormatVersion,
+  UpgradeableIcebergFormatVersion,
+} from './iceberg/format-version.ts';
+export type { IcebergPartitionField } from './iceberg/table-metadata.ts';
+export type {
+  IcebergSqlPrimitive,
+} from './iceberg/catalog/catalog-primitives.ts';
+export type {
+  MutationRequest,
+  RowAction,
+  RowPatch,
+} from './session/mutation.ts';
 export type {
   IcebergMutationTable,
   NativeMergeOptions,
   NativeMergeAction,
+  NativePositionDelete,
   NativeRow,
   NativeUpdate,
 } from './iceberg/write/row-mutations.ts';
-export type {
-  MutationRequest, RowAction, RowPatch,
-} from './session/mutation.ts';
 export { getSqlErrorCode, SqlError, SqlSyntaxError } from './shared/errors.ts';
 export type { SqlErrorCode } from './shared/errors.ts';
 export { SqlLimitError, validateSqlLimits } from './runtime/limits.ts';

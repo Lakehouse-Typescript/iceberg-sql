@@ -2,7 +2,7 @@ import { SqlError } from '../shared/errors.ts';
 import type {
   Column,
   ColumnBatch,
-  TableProvider,
+  RuntimeTableProvider,
 } from '../table-source/source.ts';
 import type { ScopeColumn } from '../expression/expression.ts';
 import type { SqlRow } from '../values/values.ts';
@@ -319,7 +319,7 @@ type ScanFilter =
     };
 
 export interface ScanPlan {
-  readonly provider: TableProvider;
+  readonly provider: RuntimeTableProvider;
   readonly tableName: string;
   readonly qualifier: string;
   readonly columns: readonly Column[];
@@ -329,7 +329,7 @@ export interface ScanPlan {
 }
 
 function estimateScan(
-  provider: TableProvider,
+  provider: RuntimeTableProvider,
   filter: ScanFilter,
 ): number | undefined {
   const estimated = provider.estimatedRows;
@@ -373,7 +373,7 @@ function scanPredicate(
 }
 
 function countScan(
-  provider: TableProvider,
+  provider: RuntimeTableProvider,
   plan: PlanStep,
   where: ScanPredicate | undefined,
 ): ReadCount {

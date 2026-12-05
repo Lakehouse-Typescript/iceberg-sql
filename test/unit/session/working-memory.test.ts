@@ -3,15 +3,21 @@ import { test } from 'node:test';
 import {
   binary,
   file,
-  memoryTable,
+  memorySource,
   SqlLimitError,
   SqlSession,
 } from '../../../src/index.ts';
-import type { Column, ScanRequest, SqlValue } from '../../../src/index.ts';
+import type {
+  AppendRequest,
+  Column,
+  ScanRequest,
+  SqlValue,
+} from '../../../src/index.ts';
+import type { MutationRequest } from '../../../src/session/mutation.ts';
 import { valueBytes } from '../../../src/runtime/working-memory.ts';
 
 const columns: readonly Column[] = [{ name: 'n', type: 'integer' }];
-const numbers = memoryTable(columns, [[4], [1], [3], [2]], 1);
+const numbers = memorySource(columns, [[4], [1], [3], [2]], 1);
 const maxWorkingMemoryBytes = 200;
 const order = 'SELECT n FROM numbers ORDER BY n';
 const join = 'SELECT a.n FROM numbers a JOIN numbers b ON a.n = b.n';
@@ -73,7 +79,7 @@ test('null disables the default working memory budget', async () => {
 });
 
 test('query collection counts value bytes and closes a scan on exhaustion', async () => {
-  const table = memoryTable([{ name: 'text', type: 'string' }],
+  const table = memorySource([{ name: 'text', type: 'string' }],
     [['x'.repeat(1024)], ['second']], 1);
   let closed = 0;
   const source = {
@@ -147,7 +153,7 @@ test('budgeted top-N falls back from collected worker results', async () => {
 });
 
 test('top-N releases the reservation for a displaced row', async () => {
-  const table = memoryTable([
+  const table = memorySource([
     { name: 'n', type: 'integer' }, { name: 'text', type: 'string' },
   ], [[3, 'x'.repeat(32)], [2, 'second'], [1, 'first']], 1);
   const db = new SqlSession({ limits: { maxWorkingMemoryBytes: 256 } });
@@ -169,7 +175,7 @@ test('sorted output transfers its memory reservation to the collector', async ()
 
 test('window output transfers its memory reservation to the collector', async () => {
   const text = 'x'.repeat(1024);
-  const events = memoryTable([{ name: 'text', type: 'string' }],
+  const events = memorySource([{ name: 'text', type: 'string' }],
     [[text], [text], [text], [text]]);
   const db = new SqlSession({ limits: { maxWorkingMemoryBytes: 18_000 } })
     .register('events', events);
@@ -214,7 +220,7 @@ test('grouped aggregates and grouping sets share the statement budget', async ()
 
 test('aggregate budgets charge retained entries and release replaced values', async () => {
   const text = 'x'.repeat(128);
-  const table = memoryTable([
+  const table = memorySource([
     { name: 'n', type: 'integer' }, { name: 'text', type: 'string' },
   ], Array.from({ length: 100 }, (_, index) => [index, text]), 10);
   const db = new SqlSession({ limits: { maxWorkingMemoryBytes: 1024 } })
@@ -284,8 +290,8 @@ test('an over-budget INSERT source stops before publication', async () => {
   const db = new SqlSession({ limits: { maxWorkingMemoryBytes } })
     .register('numbers', numbers)
     .register('output', {
-      ...memoryTable(columns, []),
-      async append({ rows }) {
+      ...memorySource(columns, []),
+      async append({ rows }: AppendRequest) {
         const result = await Array.fromAsync(rows);
         published += result.length;
         return { rowsWritten: BigInt(result.length) };
@@ -305,8 +311,8 @@ test('CTAS and MERGE sources run in the statement budget', async () => {
   const db = new SqlSession({ limits: { maxWorkingMemoryBytes } })
     .register('numbers', numbers)
     .register('output', {
-      ...memoryTable(columns, []),
-      async mutate(request) {
+      ...memorySource(columns, []),
+      async mutate(request: MutationRequest) {
         assert.equal(request.type, 'merge');
         await Array.fromAsync(request.rows);
         published++;
@@ -352,7 +358,7 @@ test('independent and correlated subqueries charge retained state', async () => 
 test('recursive rounds release subquery membership state', async () => {
   const db = new SqlSession({
     limits: { maxWorkingMemoryBytes: 2000 },
-  }).register('allowed', memoryTable(
+  }).register('allowed', memorySource(
     columns, Array.from({ length: 12 }, (_, index) => [index + 1]),
   ));
   const result = await db.explainAnalyze(

@@ -3,7 +3,7 @@ import test from 'node:test';
 import {
   decimal,
   formatTimestamp,
-  memoryTable,
+  memorySource,
   SqlSession,
   timestamp,
 } from '../../../src/index.ts';
@@ -46,7 +46,7 @@ test('requires ordering for ranking windows and accepts aggregate filters', asyn
 test('prepares scalar subqueries in window aggregate arguments', async () => {
   const db = new SqlSession().register(
     'window_values',
-    memoryTable(
+    memorySource(
       [{ name: 'value', type: 'integer' }],
       [[1], [2]],
       1,
@@ -81,7 +81,7 @@ test('first_value respects its ordered prefix frame with filters and nulls', asy
 test('compares RANGE and ROWS frames across descending peers and NULLs', async () => {
   const db = new SqlSession().register(
     'scores',
-    memoryTable(
+    memorySource(
       [
         { name: 'id', type: 'integer' },
         { name: 'score', type: 'integer' },
@@ -167,7 +167,7 @@ test('uses both peer edges for RANGE CURRENT ROW bounds', async () => {
 test('computes windows over grouped rows and preserves exact timestamp literals', async () => {
   const db = new SqlSession().register(
     'groups',
-    memoryTable(
+    memorySource(
       [
         { name: 'name', type: 'string' },
         { name: 'amount', type: 'decimal' },
@@ -196,7 +196,7 @@ test('computes windows over grouped rows and preserves exact timestamp literals'
 test('keeps row numbers and input order when bounding a partitioned ranking', async () => {
   const db = new SqlSession().register(
     'scores',
-    memoryTable(
+    memorySource(
       [
         { name: 'id', type: 'integer' },
         { name: 'team', type: 'string' },
@@ -438,7 +438,7 @@ test('handles zero and negative navigation offsets across a full partition', asy
 });
 
 test('evaluates a large multi-key partition cooperatively', async () => {
-  const db = new SqlSession().register('window_rows', memoryTable(
+  const db = new SqlSession().register('window_rows', memorySource(
     [
       { name: 'id', type: 'integer' },
       { name: 'bucket', type: 'integer' },
@@ -585,7 +585,7 @@ test('yields across many distinct window specifications', async () => {
 test('prepares bounded aggregate frames cooperatively', async () => {
   const db = new SqlSession().register(
     'bounded_window_rows',
-    memoryTable(
+    memorySource(
       [
         { name: 'id', type: 'integer' },
         { name: 'value', type: 'integer' },

@@ -5,7 +5,7 @@ import type { ScopeColumn } from '../expression/expression.ts';
 import { localScanConditions } from '../query/join/join.ts';
 import { lowerScan } from '../query-plan/plan.ts';
 import type { ScanPlan } from '../query-plan/plan.ts';
-import type { TableProvider } from '../table-source/source.ts';
+import type { RuntimeTableProvider } from '../table-source/source.ts';
 import { translatePredicate } from '../table-source/scan-predicate.ts';
 import type {
   ScanPredicate,
@@ -167,7 +167,7 @@ function bindSource(
 }
 
 function scanInput(
-  provider: TableProvider,
+  provider: RuntimeTableProvider,
   aliases: readonly Name[] | undefined,
   qualifier: string,
   namespace: string | undefined,
@@ -298,7 +298,7 @@ function joinScanPredicates(
   columns: readonly ScopeColumn[],
   scope: readonly ScopeColumn[],
   options: ScanBinding,
-  provider: TableProvider,
+  provider: RuntimeTableProvider,
   enforced: Map<number, ScanPredicate>,
 ): TranslatedPredicate[] {
   const { joinKeys, parameters } = options;

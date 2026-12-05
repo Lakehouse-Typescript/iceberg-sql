@@ -19,12 +19,6 @@ import { selectRelation } from '../../../src/query/select/select.ts';
 import {
   prepareColumnAggregation,
 } from '../../../src/query/aggregate/column-aggregate.ts';
-import type {
-  ColumnGroup, OrderedColumnGroups,
-} from '../../../src/query/aggregate/column-aggregate.ts';
-import type {
-  GroupedRowCounts,
-} from '../../../src/query/aggregate/column-aggregate-partitions.ts';
 import {
   puffinDistinctAggregateRow,
 } from '../../../src/query/select/select-runtime-distinct.ts';
@@ -45,6 +39,7 @@ import { executionSignal } from '../../../src/runtime/working-memory.ts';
 import { resolveLimits } from '../../../src/runtime/limits.ts';
 import type { SqlRow, SqlValue } from '../../../src/values/values.ts';
 import { decimal } from '../../../src/values/values.ts';
+import { loadPartitionProgram } from '../../helpers/fixture-values.ts';
 
 function statement(sql: string): SelectFromStatement {
   const parsed = parseSql(sql);
@@ -690,7 +685,9 @@ test('rejects factorized grouping with unsupported selection features', () => {
 
 test('uses grouped-count partitions and falls back when workers decline them', async () => {
   const columns: readonly ScopeColumn[] = [
-    { name: 'id', type: 'integer', distinctValues: 4 },
+    {
+      name: 'id', type: 'integer', distinctValues: 4, icebergType: 'int',
+    },
   ];
   let jobs: unknown[] = [];
   const partitioned = relation(columns, {
@@ -699,15 +696,15 @@ test('uses grouped-count partitions and falls back when workers decline them', a
       yield columnBatch([[1, 1, 2]]);
     },
     async runColumnPartitions<T>(
-      _program: URL,
+      program: URL,
       input: unknown,
     ): Promise<readonly T[] | undefined> {
       jobs.push(input);
-      const part: GroupedRowCounts = {
-        columns: [{ values: Float64Array.of(1, 2) }],
-        rowCounts: Float64Array.of(2, 1),
-      };
-      return [part] as unknown as readonly T[];
+      const run = await loadPartitionProgram<T>(program);
+      async function* batches() {
+        yield { rowCount: 3, columns: { id: [1, 1, 2] } };
+      }
+      return [await run(batches(), input)];
     },
   });
   const resultPlan = prepare(
@@ -821,7 +818,9 @@ test('merges parallel and ordered aggregate partitions', async () => {
   );
 
   const orderedColumns: readonly ScopeColumn[] = [
-    { name: 'id', type: 'integer', distinctValues: 40_000 },
+    {
+      name: 'id', type: 'integer', distinctValues: 40_000, icebergType: 'int',
+    },
     { name: 'amount', type: 'decimal', icebergType: 'decimal(8,2)' },
   ];
   let orderedJob: unknown;
@@ -840,15 +839,14 @@ test('merges parallel and ordered aggregate partitions', async () => {
       assert.deepEqual(profileSteps?.map(({ operator }) => operator), [
         'Filter',
       ]);
-      const first: ColumnGroup = {
-        example: [1, decimal('1.00')],
-        totals: [100n],
-        small: new Float64Array(1),
-        counts: [0n],
-        rows: 1,
-      };
-      const part: OrderedColumnGroups = { first, passed: [] };
-      return [part] as unknown as T[];
+      const run = await loadPartitionProgram<T>(_program);
+      async function* batches() {
+        yield {
+          rowCount: 1,
+          columns: { id: [1], amount: [100n] },
+        };
+      }
+      return [await run(batches(), input)];
     },
   });
   const orderedPlan = prepare(

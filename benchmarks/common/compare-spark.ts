@@ -8,7 +8,7 @@ import {
   icebergSource,
   SqlSession,
 } from '../../src/index.ts';
-import type { Column, SqlValue } from '../../src/index.ts';
+import type { IcebergColumn, SqlValue } from '../../src/index.ts';
 import { parseSql } from '../../src/parser/parse.ts';
 import {
   isList,
@@ -17,7 +17,7 @@ import {
   loadIcebergTable,
 } from './fixture-data.ts';
 
-function sparkType({ type, icebergType }: Column): string {
+function sparkType({ type, icebergType }: IcebergColumn): string {
   if (type === 'integer') {
     return 'int';
   }
@@ -149,7 +149,10 @@ for (const table of reference.tables) {
   const provider = await iceberg.fromMetadata(table.metadataLocation);
   session.register(
     table.name,
-    icebergSource(provider, table.fields, { estimatedRows: table.count }),
+    icebergSource(provider, {
+      fields: table.fields,
+      estimatedRows: table.count,
+    }),
   );
 }
 

@@ -4,6 +4,8 @@ import { pathToFileURL } from 'node:url';
 import { icebergRestCatalog, SqlSession } from '../../src/index.ts';
 import type {
   IcebergRestCatalog,
+  Listing,
+  SqlOperationOptions,
   SqlTableIdentifier,
 } from '../../src/iceberg/catalog/catalog.ts';
 import type {
@@ -25,7 +27,15 @@ interface RestCatalogOptions {
   }): unknown[];
 }
 
-interface RestCatalogApi extends IcebergRestCatalog {
+type UpstreamRestCatalog = Omit<IcebergRestCatalog, 'listNamespaces'> & {
+  listNamespaces(
+    parent: readonly string[],
+    pageSize?: number,
+    options?: SqlOperationOptions,
+  ): Listing<readonly string[]>;
+};
+
+interface RestCatalogApi extends UpstreamRestCatalog {
   append: NonNullable<IcebergRestCatalog['append']>;
   updateConstraints: NonNullable<IcebergRestCatalog['updateConstraints']>;
 }
@@ -200,8 +210,8 @@ export const restCatalogV4: Workflow[] = [{
       },
     );
     const sqlCatalog = {
-      listNamespaces: (parent, pageSize, options) =>
-        catalog.listNamespaces(parent, pageSize, options),
+      listNamespaces: (parent, options) =>
+        catalog.listNamespaces(parent, undefined, options),
       listTables: (namespace, options) =>
         catalog.listTables(namespace, options),
       append: (identifier, rows, options) =>

@@ -28,7 +28,7 @@ import type { TableAction } from './table-command-procedures.ts';
 export type { TableAction } from './table-command-procedures.ts';
 export { resolveProcedure } from './table-command-procedures.ts';
 
-type SchemaEditor = {
+export type SchemaEditor = {
   addColumn(
     name: string,
     type: IcebergSqlColumnType,
@@ -56,10 +56,16 @@ export interface ExpireOptions extends SqlOperationOptions {
   cleanExpiredMetadata?: boolean | undefined;
 }
 export interface RemoveOrphanFilesOptions extends SqlOperationOptions {
-  olderThan?: bigint | undefined;
+  olderThan?: number | Date | undefined;
   location?: string | undefined;
   dryRun?: boolean | undefined;
   trustedLocation?: string | undefined;
+}
+export interface RemoveOrphanFilesResult {
+  readonly metadataLocation: string;
+  readonly candidates: readonly string[];
+  readonly deleted: readonly string[];
+  readonly skipped: readonly string[];
 }
 export type RewriteOptions = SqlOperationOptions;
 export interface CompactOptions extends RewriteOptions {
@@ -107,7 +113,7 @@ export interface IcebergTableAdmin<T> {
   expireSnapshots?(options?: ExpireOptions): Promise<T>;
   removeOrphanFiles?(
     options?: RemoveOrphanFilesOptions,
-  ): Promise<T>;
+  ): Promise<RemoveOrphanFilesResult>;
 }
 
 type TableEdit = AlterTableStatement['action'];
@@ -204,14 +210,16 @@ function referenceSnapshot(
   return BigInt(snapshot);
 }
 
-function runEditAction<T>(
-  table: IcebergTableAdmin<T> & TableSchema,
+type TableAdminProvider<Result> = IcebergTableAdmin<Result> & TableSchema;
+
+function runEditAction<Result>(
+  table: TableAdminProvider<Result>,
   action: TableAction,
   parameters: SqlRow,
   signal?: AbortSignal,
-): Promise<T> | undefined {
+): Promise<Result | TableAdminProvider<Result>> | undefined {
   const options = { signal };
-  let result: Promise<T> | undefined;
+  let result: Promise<Result> | undefined;
   switch (action.type) {
     case 'add-partition':
     case 'drop-partition':
@@ -238,7 +246,7 @@ function runEditAction<T>(
         );
       }
       if (!ref && action.ifExists) {
-        return Promise.resolve(table as unknown as T);
+        return Promise.resolve(table);
       }
       result = table.removeRef?.(action.name, options);
       break;
@@ -252,11 +260,11 @@ function runEditAction<T>(
   return result;
 }
 
-function runProcedureAction<T>(
-  table: IcebergTableAdmin<T> & TableSchema,
+function runProcedureAction<Result>(
+  table: TableAdminProvider<Result>,
   action: TableAction,
   signal?: AbortSignal,
-): Promise<T> | undefined {
+): Promise<Result | RemoveOrphanFilesResult> | undefined {
   const options = { signal };
   switch (action.type) {
     case 'fast-forward':
@@ -281,12 +289,30 @@ function runProcedureAction<T>(
   }
 }
 
-export function runTableAction<T>(
-  table: IcebergTableAdmin<T> & TableSchema,
+export function runTableAction<Result>(
+  table: TableAdminProvider<Result>,
+  action: Extract<TableAction, { type: 'remove-orphan-files' }>,
+  parameters: SqlRow,
+  signal?: AbortSignal,
+): Promise<RemoveOrphanFilesResult>;
+export function runTableAction<Result>(
+  table: TableAdminProvider<Result>,
+  action: Exclude<TableAction, { type: 'remove-orphan-files' }>,
+  parameters: SqlRow,
+  signal?: AbortSignal,
+): Promise<Result | TableAdminProvider<Result>>;
+export function runTableAction<Result>(
+  table: TableAdminProvider<Result>,
   action: TableAction,
   parameters: SqlRow,
   signal?: AbortSignal,
-): Promise<T> {
+): Promise<Result | TableAdminProvider<Result> | RemoveOrphanFilesResult>;
+export function runTableAction<Result>(
+  table: TableAdminProvider<Result>,
+  action: TableAction,
+  parameters: SqlRow,
+  signal?: AbortSignal,
+): Promise<Result | TableAdminProvider<Result> | RemoveOrphanFilesResult> {
   signal?.throwIfAborted();
   const v4Action = runV4TableAction(table, action, signal);
   if (v4Action.handled) {

@@ -3,18 +3,16 @@ import { convertIcebergField } from '../scan/read-values.ts';
 import {
   icebergSource,
   icebergSourceFields,
-  icebergSourceOptions,
 } from '../scan/table-source.ts';
 import type {
   AppendRequest,
   CountRequest,
-  Column,
+  IcebergColumn,
   IcebergField,
   IcebergRangeRead,
   IcebergScanTable,
   IcebergSourceOptions,
-  TableCommandResult,
-  TableProvider,
+  WritableIcebergTableProvider,
 } from '../../table-source/source.ts';
 import type {
   SqlReplacePartitionsOptions,
@@ -31,11 +29,10 @@ import type { SqlRow, SqlValue } from '../../values/values.ts';
 import { writeValue } from './write-values.ts';
 import type { IcebergRow, IcebergValue } from './write-values.ts';
 export type { IcebergRow, IcebergValue } from './write-values.ts';
-import { runTableAction } from './table-command.ts';
-import type { IcebergTableAdmin, TableAction } from './table-command.ts';
+import type { IcebergTableAdmin } from './table-command.ts';
+import { createManageHandler } from './writable-table-actions.ts';
 import {
   partitionFields,
-  rebindFields,
   snapshotRowEstimate,
 } from '../table-metadata.ts';
 
@@ -56,7 +53,7 @@ export function icebergWriteRows(
   rows: AsyncIterable<SqlRow, unknown, unknown>,
   fields: readonly IcebergField[],
   signal?: AbortSignal,
-  sourceColumns?: readonly Column[],
+  sourceColumns?: readonly IcebergColumn[],
 ) {
   let count = 0n;
   return {
@@ -320,7 +317,7 @@ function validatePartitionOverwrite(
   }
 }
 
-type WritableIcebergSourceOptions = Pick<
+export type WritableIcebergSourceOptions = Pick<
   IcebergSourceOptions,
   'fields' | 'estimatedRows'
 >;
@@ -336,23 +333,6 @@ function appendEstimate(
   return estimatedRows === undefined
     ? undefined
     : estimatedRows + Number(written);
-}
-
-function actionResult(
-  before: IcebergAppendTable,
-  current: IcebergAppendTable,
-  action: TableAction,
-): TableCommandResult {
-  const location = current.metadataLocation;
-  const unchanged =
-    before === current ||
-    (location !== undefined && before.metadataLocation === location);
-  const skipped =
-    action.type === 'create-ref' && action.ifNotExists && unchanged;
-  return {
-    status: skipped ? 'skipped' : 'applied',
-    metadataLocation: location,
-  };
 }
 
 function mutateTable(
@@ -376,19 +356,27 @@ function mutateTable(
 export function writableIcebergSource(
   table: IcebergMutationTable,
   options?: WritableIcebergSourceOptions,
-): TableProvider;
+): WritableIcebergTableProvider;
+/**
+ * @deprecated Pass the projection in the options object's `fields` property.
+ */
 export function writableIcebergSource(
   table: IcebergMutationTable,
   fields: readonly IcebergField[],
   options?: WritableIcebergSourceOptions,
-): TableProvider;
+): WritableIcebergTableProvider;
 export function writableIcebergSource(
   table: IcebergMutationTable,
-  options: WritableIcebergSourceOptions | readonly IcebergField[] = {},
-  legacy: WritableIcebergSourceOptions = {},
-): TableProvider {
+  optionsOrFields: WritableIcebergSourceOptions | readonly IcebergField[] = {},
+  legacyOptions: WritableIcebergSourceOptions = {},
+): WritableIcebergTableProvider {
+  const isProjection = (
+    value: WritableIcebergSourceOptions | readonly IcebergField[],
+  ): value is readonly IcebergField[] => Array.isArray(value);
   let current: IcebergMutationTable = table;
-  const settings = icebergSourceOptions(options, legacy);
+  const settings: WritableIcebergSourceOptions = isProjection(optionsOrFields)
+    ? { ...legacyOptions, fields: optionsOrFields }
+    : optionsOrFields;
   let projection = settings.fields;
   icebergSourceFields(table, projection);
   let estimatedRows = settings.estimatedRows;
@@ -427,6 +415,17 @@ export function writableIcebergSource(
         metadataLocation: current.metadataLocation,
       };
     });
+  const manage = createManageHandler(
+    enqueue,
+    () => ({ table: current, projection }),
+    (table, fields) => {
+      current = table;
+      projection = fields;
+    },
+    () => {
+      estimatedRows = undefined;
+    },
+  );
   return {
     snapshotForStatement() {
       return source();
@@ -481,24 +480,6 @@ export function writableIcebergSource(
     ...(table.replacePartitions && {
       replacePartitions: (request: AppendRequest) => write(request, true),
     }),
-    manage: (
-      action: TableAction,
-      parameters: SqlRow,
-      signal?: AbortSignal,
-    ) =>
-      enqueue(signal, async (): Promise<TableCommandResult> => {
-        const before = current;
-        current = await runTableAction(before, action, parameters, signal);
-        const after = current.schema?.fields;
-        if (projection && after) {
-          projection = rebindFields(
-            projection,
-            before.schema?.fields,
-            after,
-          );
-        }
-        estimatedRows = undefined;
-        return actionResult(before, current, action);
-      }),
+    manage,
   };
 }

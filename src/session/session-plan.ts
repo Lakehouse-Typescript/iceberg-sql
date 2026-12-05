@@ -14,7 +14,7 @@ import { namedJoinColumns } from '../query/join/join.ts';
 import type { ReadCount, Relation } from '../query-plan/plan.ts';
 import { selectRelation } from '../query/select/select.ts';
 import type { SelectInput } from '../query/select/select.ts';
-import type { TableProvider } from '../table-source/source.ts';
+import type { RuntimeTableProvider } from '../table-source/source.ts';
 import type {
   IcebergMetadataTable,
 } from '../iceberg/scan/metadata-table-source.ts';
@@ -73,7 +73,10 @@ export class SessionPlanner {
   readonly #limits: ResolvedSqlLimits;
   readonly #restricted: boolean;
   readonly #ctes: SessionCtePlanner;
-  readonly #statementProviders = new WeakMap<TableProvider, TableProvider>();
+  readonly #statementProviders = new WeakMap<
+    RuntimeTableProvider,
+    RuntimeTableProvider
+  >();
 
   constructor(
     tables: TableRegistry,
@@ -315,7 +318,7 @@ export class SessionPlanner {
     snapshot: SnapshotClause | undefined,
     parameters: SqlRow,
     range?: SnapshotRangeClause,
-  ): TableProvider {
+  ): RuntimeTableProvider {
     const registeredSource = resolvedTable(this.#tables, name);
     const registered = registeredSource
       ? this.#snapshotProvider(registeredSource)
@@ -365,7 +368,7 @@ export class SessionPlanner {
     return provider.atSnapshot(snapshotSelection(snapshot, parameters));
   }
 
-  #snapshotProvider(provider: TableProvider): TableProvider {
+  #snapshotProvider(provider: RuntimeTableProvider): RuntimeTableProvider {
     const known = this.#statementProviders.get(provider);
     if (known) {
       return known;
@@ -378,7 +381,7 @@ export class SessionPlanner {
   #metadataTable(
     schema: string,
     name: IcebergMetadataTable,
-  ): TableProvider | undefined {
+  ): RuntimeTableProvider | undefined {
     const parent = this.#tables.get(registeredTableKey(schema));
     return parent && this.#snapshotProvider(parent).metadataTable?.(name);
   }

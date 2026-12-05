@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { memoryTable, SqlSession } from '../../../src/index.ts';
-import type { TableProvider } from '../../../src/index.ts';
+import { memorySource, SqlSession } from '../../../src/index.ts';
+import type { TableProviderWithCapabilities } from '../../../src/index.ts';
 
 test('SEMI and ANTI joins to UNNEST return each matching left row once', async () => {
   const sql = new SqlSession();
@@ -70,7 +70,7 @@ test('moves subquery predicates out of inner joins and rejects outer joins', asy
       JOIN c ON b.id = c.id WHERE a.id > 0 ORDER BY a.id`);
   assert.deepEqual(reorderedJoin.rows, [[1], [2]]);
 
-  const emptySource = memoryTable([], [[]]);
+  const emptySource = memorySource([], [[]]);
   const emptySources = new SqlSession()
     .register('empty_left', emptySource)
     .register('empty_right', emptySource);
@@ -92,8 +92,8 @@ test('moves subquery predicates out of inner joins and rejects outer joins', asy
 });
 
 test('SEMI and ANTI WHERE clauses cannot read the hidden right side', async () => {
-  const left = memoryTable([{ name: 'id', type: 'integer' }], [[1], [2]]);
-  const right = memoryTable(
+  const left = memorySource([{ name: 'id', type: 'integer' }], [[1], [2]]);
+  const right = memorySource(
     [
       { name: 'id', type: 'integer' },
       { name: 'flag', type: 'boolean' },
@@ -101,7 +101,7 @@ test('SEMI and ANTI WHERE clauses cannot read the hidden right side', async () =
     [[1, false], [2, false]],
   );
   const pushed: unknown[] = [];
-  const provider: TableProvider = {
+  const provider: TableProviderWithCapabilities = {
     ...right,
     supportsPredicatePushdown: true,
     exactColumnPredicates: true,
@@ -126,14 +126,14 @@ test('SEMI and ANTI WHERE clauses cannot read the hidden right side', async () =
 });
 
 test('checks every USING key when some join columns have unknown types', async () => {
-  const left = memoryTable(
+  const left = memorySource(
     [
       { name: 'x', type: 'integer' },
       { name: 'y', type: 'unknown' },
     ],
     [[1, 1], [1, 2]],
   );
-  const right = memoryTable(
+  const right = memorySource(
     [
       { name: 'x', type: 'integer' },
       { name: 'y', type: 'unknown' },
@@ -151,7 +151,7 @@ test('checks every USING key when some join columns have unknown types', async (
 });
 
 test('rejects map UNNEST when the source column has no map schema', async () => {
-  const table = memoryTable([{ name: 'payload', type: 'unknown' }], [[{
+  const table = memorySource([{ name: 'payload', type: 'unknown' }], [[{
     kind: 'map', entries: [['key', 'value']],
   }]]);
   const sql = new SqlSession().register('unknown_maps', table);

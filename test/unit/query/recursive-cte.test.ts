@@ -1,7 +1,7 @@
-import type { Column } from '../../../src/index.ts';
+import type { Column, IcebergColumn } from '../../../src/index.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { SqlSession, decimal, memoryTable } from '../../../src/index.ts';
+import { SqlSession, decimal, memorySource } from '../../../src/index.ts';
 import type { Relation } from '../../../src/query-plan/plan.ts';
 import { resolveLimits } from '../../../src/runtime/limits.ts';
 import { recursiveRelation } from '../../../src/session/recursive-cte.ts';
@@ -56,7 +56,7 @@ test('recursive scopes respect shadowing and bind local helpers and subqueries f
   const columns: readonly Column[] = [{ name: 'n', type: 'integer' }];
   const db = new SqlSession().register(
     'app.walk',
-    memoryTable(columns, [[1]]),
+    memorySource(columns, [[1]]),
   );
   assert.deepEqual(
     (
@@ -418,10 +418,10 @@ test('recursive bindings compare nested Iceberg field types', () => {
 });
 
 test('recursive bindings widen timestamp precision and run without memory scope', async () => {
-  const anchorColumns: readonly Column[] = [{
+  const anchorColumns: readonly IcebergColumn[] = [{
     name: 'value', type: 'timestamp', icebergType: 'timestamp',
   }];
-  const stepColumns: readonly Column[] = [{
+  const stepColumns: readonly IcebergColumn[] = [{
     name: 'value', type: 'timestamp', icebergType: 'timestamp_ns',
   }];
   const anchor: Relation = {

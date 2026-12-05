@@ -8,7 +8,7 @@ import { valueChoices } from '../expression/expression-float.ts';
 import type { ExpressionContext } from '../expression/expression.ts';
 import { getSqlErrorCode } from '../shared/errors.ts';
 import { icebergNestedType } from '../iceberg/scan/read-values.ts';
-import type { Column, IcebergFieldType } from '../table-source/source.ts';
+import type { EngineColumn, IcebergFieldType } from '../table-source/source.ts';
 import type { Expr } from '../parser/ast.ts';
 import { isTimestamp } from '../values/values.ts';
 import {
@@ -167,7 +167,7 @@ export function outputColumn(
   name: string,
   expression: Expr,
   context: ExpressionContext,
-): Column {
+): EngineColumn {
   const type = expressionType(expression, context);
   const fieldType = storageType(expression, context, type);
   const nested = icebergNestedType(fieldType);

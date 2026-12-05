@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { columnVector, memoryTable, SqlSession } from '../../../src/index.ts';
-import type { TableProvider } from '../../../src/index.ts';
+import { columnVector, memorySource, SqlSession } from '../../../src/index.ts';
+import type { TableProviderWithCapabilities } from '../../../src/index.ts';
 
 const catalog = {
   listNamespaces: () => [],
@@ -16,22 +16,22 @@ test('validates memory table inputs and column vector access', () => {
     sqlCode: 'INTERNAL_ERROR',
     message: 'Missing column value',
   });
-  assert.throws(() => memoryTable([], [], 1.5), {
+  assert.throws(() => memorySource([], [], 1.5), {
     sqlCode: 'INVALID_ARGUMENT',
     message: 'Batch size must be a positive integer',
   });
-  assert.throws(() => memoryTable([], [], 0), {
+  assert.throws(() => memorySource([], [], 0), {
     sqlCode: 'INVALID_ARGUMENT',
     message: 'Batch size must be a positive integer',
   });
-  assert.throws(() => memoryTable([
+  assert.throws(() => memorySource([
     { name: 'id', type: 'integer' },
     { name: 'id', type: 'integer' },
   ], []), {
     sqlCode: 'INVALID_ARGUMENT',
     message: 'Table column names must be unique',
   });
-  assert.throws(() => memoryTable([
+  assert.throws(() => memorySource([
     { name: 'id', type: 'integer' },
   ], [[1, 2]]), {
     sqlCode: 'INVALID_ARGUMENT',
@@ -40,7 +40,7 @@ test('validates memory table inputs and column vector access', () => {
 });
 
 test('rejects empty and duplicate catalog or table names', () => {
-  const table = memoryTable([{ name: 'id', type: 'integer' }], []);
+  const table = memorySource([{ name: 'id', type: 'integer' }], []);
   const db = new SqlSession().attachCatalog('lake', catalog)
     .register('items', table);
 
@@ -84,11 +84,11 @@ test('rejects write statements on read-only session methods', async () => {
 
 test('checks the catalog name for management procedures', async () => {
   const db = new SqlSession().register('items', {
-    ...memoryTable([{ name: 'id', type: 'integer' }], []),
+    ...memorySource([{ name: 'id', type: 'integer' }], []),
     async manage() {
       return {};
     },
-  } satisfies TableProvider);
+  } satisfies TableProviderWithCapabilities);
   await assert.rejects(
     db.execute("CALL ghost.system.rewrite_manifests(table => 'items')"),
     {
@@ -99,8 +99,8 @@ test('checks the catalog name for management procedures', async () => {
 });
 
 test('routes Iceberg snapshot and range reads through provider methods', async () => {
-  const current = memoryTable([{ name: 'id', type: 'integer' }], [[1]]);
-  const snapshot = memoryTable([{ name: 'id', type: 'integer' }], [[2]]);
+  const current = memorySource([{ name: 'id', type: 'integer' }], [[1]]);
+  const snapshot = memorySource([{ name: 'id', type: 'integer' }], [[2]]);
   const provider = {
     ...current,
     atSnapshot() {
@@ -109,7 +109,7 @@ test('routes Iceberg snapshot and range reads through provider methods', async (
     snapshotRange() {
       return snapshot;
     },
-  } satisfies TableProvider;
+  } satisfies TableProviderWithCapabilities;
   const db = new SqlSession().register('items', provider);
 
   assert.deepEqual(
@@ -124,7 +124,7 @@ test('routes Iceberg snapshot and range reads through provider methods', async (
 
 test('rejects snapshot reads on providers without Iceberg history', async () => {
   const db = new SqlSession().register(
-    'items', memoryTable([{ name: 'id', type: 'integer' }], [[1]]),
+    'items', memorySource([{ name: 'id', type: 'integer' }], [[1]]),
   );
 
   await assert.rejects(
@@ -155,11 +155,11 @@ test('rejects snapshot reads on providers without Iceberg history', async () => 
 test('checks cancellation after resolving a management target', async () => {
   const db = new SqlSession({ limits: { maxWorkingMemoryBytes: null } })
     .register('items', {
-    ...memoryTable([{ name: 'id', type: 'integer' }], []),
+    ...memorySource([{ name: 'id', type: 'integer' }], []),
     async manage() {
       return {};
     },
-  } satisfies TableProvider);
+  } satisfies TableProviderWithCapabilities);
   let calls = 0;
   const controller = new AbortController();
   Object.defineProperty(controller.signal, 'throwIfAborted', {

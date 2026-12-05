@@ -181,6 +181,7 @@ for (const version of versions) {
       );
       const reopened = await LocalTable.open(path);
       assert(published.kind === 'write');
+      assert.equal(published.operation, 'append');
       assert.equal(published.rowsAffected, 1n);
       assert.equal(published.metadataLocation, reopened.metadataLocation);
       assert.equal(reopened.metadata['format-version'], version);
@@ -463,7 +464,7 @@ for (const version of versions) {
       await sql.execute(`CREATE NAMESPACE lake.${namespace[0]}`);
       context.after(async () => {
         for await (const id of observer.iterateTables(namespace)) {
-          await observer.dropTable(id, true);
+          await observer.dropTable(id, { purge: true });
         }
         await observer.dropNamespace(namespace);
       });
@@ -471,7 +472,9 @@ for (const version of versions) {
         sql,
         version,
         (name) => observer.loadTable({ namespace, name }),
-        (name, row) => observer.append({ namespace, name }, [row]),
+        async (name, row) => {
+          await (await observer.loadTable({ namespace, name })).append([row]);
+        },
       );
     },
   );
@@ -494,13 +497,13 @@ test(
     await observer.createNamespace(namespace);
     context.after(async () => {
       for await (const id of observer.iterateTables(namespace)) {
-        await observer.dropTable(id, true);
+        await observer.dropTable(id, { purge: true });
       }
       await observer.dropNamespace(namespace);
     });
-    await observer.createTable(target, {
-      properties: { 'format-version': '3' },
-      schema: {
+    await observer.createTable(
+      target,
+      {
         type: 'struct',
         'schema-id': 0,
         fields: [
@@ -508,8 +511,9 @@ test(
           { id: 2, name: 'note', type: 'string', required: true },
         ],
       },
-    });
-    await observer.append(target, [
+      { properties: { 'format-version': '3' } },
+    );
+    await (await observer.loadTable(target)).append([
       { id: 1n, note: 'original' },
       { id: 2n, note: 'keep' },
     ]);
@@ -527,8 +531,7 @@ test(
           return fetch(resource, init);
         }
         if (!statuses.length) {
-          await observer.updateWhere(
-            target,
+          await (await observer.loadTable(target)).updateWhere(
             { op: 'eq', column: 'id', value: 1n },
             { note: 'native' },
           );

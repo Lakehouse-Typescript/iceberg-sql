@@ -1,9 +1,9 @@
 import {
-  SqlSession, decimal, formatDecimal, getSqlErrorCode, memoryTable,
+  SqlSession, decimal, formatDecimal, getSqlErrorCode, memorySource,
 } from 'iceberg-sql';
 
 export async function exercisePackage() {
-  const table = memoryTable([
+  const table = memorySource([
     { name: 'id', type: 'bigint' },
     { name: 'region', type: 'string' },
     { name: 'amount', type: 'decimal', icebergType: 'decimal(12,2)' },

@@ -5,10 +5,14 @@ import { SessionPlanner } from '../../../src/session/session-plan.ts';
 import {
   date,
   decimal,
-  memoryTable,
+  memorySource,
   SqlSession,
 } from '../../../src/index.ts';
-import type { AppendRequest, TableProvider } from '../../../src/index.ts';
+import type {
+  AppendRequest,
+  TableProviderWithCapabilities,
+} from '../../../src/index.ts';
+import type { RuntimeTableProvider } from '../../../src/table-source/source.ts';
 import type { MutationRequest } from '../../../src/session/mutation.ts';
 import { insertRows } from '../../../src/session/session-writes.ts';
 import { parseSql } from '../../../src/parser/parse.ts';
@@ -20,8 +24,8 @@ function writableTable(
     readonly metadataLocation?: string;
   }>,
   replace = false,
-): TableProvider {
-  const table = memoryTable([
+): TableProviderWithCapabilities {
+  const table = memorySource([
     { name: 'id', type: 'integer', nullable: false },
     { name: 'label', type: 'string' },
     { name: 'hidden', type: 'string', hidden: true },
@@ -53,6 +57,7 @@ test('inserts visible columns and returns append metadata', async () => {
 
   assert.deepEqual(await db.execute("INSERT INTO items SELECT 1, 'first'"), {
     kind: 'write',
+    operation: 'append',
     rowsAffected: 1n,
     metadataLocation: 's3://warehouse/items/metadata/v3.json',
   });
@@ -76,6 +81,7 @@ test('overwrites partitions through the replacement writer', async () => {
     "INSERT OVERWRITE TABLE items PARTITIONS SELECT 2, 'second'",
   ), {
     kind: 'write',
+    operation: 'overwrite',
     rowsWritten: 1n,
     metadataLocation: undefined,
   });
@@ -84,7 +90,7 @@ test('overwrites partitions through the replacement writer', async () => {
 
 test('passes an INSERT branch to the append writer', async () => {
   let branch: string | undefined;
-  const table: TableProvider = {
+  const table: TableProviderWithCapabilities = {
     ...writableTable(async (request) => {
       branch = request.branch;
       return { rowsWritten: 1n };
@@ -98,11 +104,11 @@ test('passes an INSERT branch to the append writer', async () => {
 });
 
 test('validates write targets, required columns, and source width', async () => {
-  const requiredSource = memoryTable([
+  const requiredSource = memorySource([
     { name: 'id', type: 'integer', nullable: false },
     { name: 'label', type: 'string', nullable: false },
   ], []);
-  const requiredTable: TableProvider = {
+  const requiredTable: TableProviderWithCapabilities = {
     ...requiredSource,
     async append() {
       return { rowsWritten: 0n };
@@ -113,11 +119,11 @@ test('validates write targets, required columns, and source width', async () => 
   };
   const db = new SqlSession()
     .register('required_items', requiredTable)
-    .register('readonly_items', memoryTable([
+    .register('readonly_items', memorySource([
       { name: 'id', type: 'integer' },
     ], []))
     .register('branch_items', {
-      ...memoryTable([{ name: 'id', type: 'integer' }], []),
+      ...memorySource([{ name: 'id', type: 'integer' }], []),
       async mutate() {
         return {};
       },
@@ -188,8 +194,8 @@ test('validates write targets, required columns, and source width', async () => 
     message: 'Branch writes are unavailable for table: readonly_items',
   });
 
-  const base = memoryTable([{ name: 'id', type: 'integer' }], []);
-  const ambiguous: TableProvider = {
+  const base = memorySource([{ name: 'id', type: 'integer' }], []);
+  const ambiguous: TableProviderWithCapabilities = {
     ...base,
     columns: [
       { name: 'id', type: 'integer' },
@@ -216,7 +222,7 @@ test('validates write targets, required columns, and source width', async () => 
 });
 
 test('reports mutation errors for absent and read-only tables', async () => {
-  const db = new SqlSession().register('readonly_items', memoryTable([
+  const db = new SqlSession().register('readonly_items', memorySource([
     { name: 'id', type: 'integer' },
   ], [[1]]));
 
@@ -236,11 +242,11 @@ test('reports mutation errors for absent and read-only tables', async () => {
 test('executes row mutations and prepares MERGE sources for the table', async () => {
   const requests: MutationRequest[] = [];
   const mergeRows: SqlRow[][] = [];
-  const base = memoryTable([
+  const base = memorySource([
     { name: 'id', type: 'integer' },
     { name: 'label', type: 'string' },
   ], [[1, 'before']]);
-  const table: TableProvider = {
+  const table: RuntimeTableProvider = {
     ...base,
     supportsBranchWrites: true,
     async mutate(request) {
@@ -257,6 +263,7 @@ test('executes row mutations and prepares MERGE sources for the table', async ()
     "UPDATE items.branch_draft SET label = 'after' WHERE id = 1",
   ), {
     kind: 'write',
+    operation: 'update',
     rowsAffected: 1n,
     metadataLocation: 'warehouse/v1.json',
   });
@@ -266,6 +273,7 @@ test('executes row mutations and prepares MERGE sources for the table', async ()
       'WHEN MATCHED THEN UPDATE SET label = s.label',
   ), {
     kind: 'write',
+    operation: 'merge',
     rowsAffected: 1n,
     metadataLocation: 'warehouse/v1.json',
   });
@@ -273,6 +281,7 @@ test('executes row mutations and prepares MERGE sources for the table', async ()
     'DELETE FROM items.branch_draft AS t WHERE t.id = 1',
   ), {
     kind: 'write',
+    operation: 'delete',
     rowsAffected: 1n,
     metadataLocation: 'warehouse/v1.json',
   });
@@ -280,6 +289,7 @@ test('executes row mutations and prepares MERGE sources for the table', async ()
     'DELETE FROM items.branch_draft WHERE id = 1',
   ), {
     kind: 'write',
+    operation: 'delete',
     rowsAffected: 1n,
     metadataLocation: 'warehouse/v1.json',
   });
@@ -295,7 +305,7 @@ test('executes row mutations and prepares MERGE sources for the table', async ()
 test('writes static partition values and scoped overwrite filters', async () => {
   let request: AppendRequest | undefined;
   let writtenRows: readonly SqlRow[] = [];
-  const base = memoryTable([
+  const base = memorySource([
     { name: 'id', type: 'integer', nullable: false },
     { name: 'day', type: 'date', nullable: false },
     {
@@ -303,7 +313,7 @@ test('writes static partition values and scoped overwrite filters', async () => 
     },
     { name: 'hidden', type: 'string', hidden: true },
   ], []);
-  const table: TableProvider = {
+  const table: TableProviderWithCapabilities = {
     ...base,
     async replacePartitions(next) {
       request = next;
@@ -321,6 +331,7 @@ test('writes static partition values and scoped overwrite filters', async () => 
       'amount = 1.2) SELECT 1',
   ), {
     kind: 'write',
+    operation: 'overwrite',
     rowsWritten: 1n,
     metadataLocation: 'warehouse/static-partition.json',
   });
@@ -346,15 +357,15 @@ test('writes static partition values and scoped overwrite filters', async () => 
 });
 
 test('validates static partition values and nullable partition columns', async () => {
-  const base = memoryTable([
+  const base = memorySource([
     { name: 'id', type: 'integer', nullable: false },
     { name: 'day', type: 'date' },
   ], []);
   let filter: AppendRequest['overwriteByRowFilter'];
   let writtenRows: readonly SqlRow[] = [];
-  const table: TableProvider = {
+  const table: TableProviderWithCapabilities = {
     ...base,
-    async replacePartitions(request) {
+    async replacePartitions(request: AppendRequest) {
       filter = request.overwriteByRowFilter;
       writtenRows = await Array.fromAsync(request.rows);
       return { rowsWritten: BigInt(writtenRows.length) };
@@ -366,6 +377,7 @@ test('validates static partition values and nullable partition columns', async (
     'INSERT OVERWRITE TABLE items PARTITION (day = NULL) SELECT 1',
   ), {
     kind: 'write',
+    operation: 'overwrite',
     rowsWritten: 1n,
     metadataLocation: undefined,
   });
@@ -440,7 +452,7 @@ test('validates static partition values and nullable partition columns', async (
     },
   );
 
-  const ambiguous: TableProvider = {
+  const ambiguous: TableProviderWithCapabilities = {
     ...base,
     columns: [
       { name: 'id', type: 'integer' },
@@ -498,7 +510,7 @@ test('validates static partition values and nullable partition columns', async (
   );
 
   const complex = new SqlSession().register('items', {
-    ...memoryTable([
+    ...memorySource([
       { name: 'id', type: 'integer' },
       {
         name: 'tags',
@@ -522,11 +534,11 @@ test('validates static partition values and nullable partition columns', async (
 
   let decimalRows: readonly SqlRow[] = [];
   const defaultDecimal = new SqlSession().register('items', {
-    ...memoryTable([
+    ...memorySource([
       { name: 'id', type: 'integer' },
       { name: 'amount', type: 'decimal' },
     ], []),
-    async replacePartitions(request) {
+    async replacePartitions(request: AppendRequest) {
       decimalRows = await Array.fromAsync(request.rows);
       return { rowsWritten: BigInt(decimalRows.length) };
     },

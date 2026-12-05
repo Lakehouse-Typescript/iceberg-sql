@@ -4,7 +4,6 @@ import type {
   IcebergColumnBatch,
   IcebergField,
   IcebergScanOptions,
-  IcebergSourceOptions,
   IcebergScanTable,
   ScanRequest,
   ScanTelemetry,
@@ -12,7 +11,6 @@ import type {
 import {
   icebergSource,
   icebergSourceFields,
-  icebergSourceOptions,
   partitionColumnSource,
 } from '../../../src/iceberg/scan/table-source.ts';
 import { metadataScanTable } from
@@ -21,12 +19,8 @@ import { loadPartitionProgram } from '../../helpers/fixture-values.ts';
 import { decimal } from '../../../src/values/values.ts';
 import { timestamp } from '../../../src/values/timestamp.ts';
 
-test('normalizes source options and resolves schema fields', () => {
+test('resolves schema fields', () => {
   const fields: readonly IcebergField[] = [{ name: 'id', type: 'int' }];
-  const options = icebergSourceOptions(fields, { estimatedRows: 25 });
-  assert.deepEqual(options, { fields, estimatedRows: 25 });
-  const explicit: IcebergSourceOptions = { snapshotId: 7n };
-  assert.equal(icebergSourceOptions(explicit, {}), explicit);
 
   const table: IcebergScanTable = {
     schema: { fields },

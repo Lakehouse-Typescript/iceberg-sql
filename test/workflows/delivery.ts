@@ -354,6 +354,7 @@ export const delivery: Workflow[] = [
         },
       );
       assert(write.kind === 'write');
+      assert.equal(write.operation, 'append');
       assert.equal(write.rowsAffected, 2n);
       assert.notEqual(write.metadataLocation, ledger.metadataLocation);
       const committed = await lake.open('delivery_ledger');
@@ -387,6 +388,7 @@ export const delivery: Workflow[] = [
         parameters: ['2026-02-01'],
       });
       assert(committed.kind === 'write');
+      assert.equal(committed.operation, 'append');
       assert.equal(committed.rowsAffected, 2n);
       await rows(
         db,
@@ -398,6 +400,7 @@ export const delivery: Workflow[] = [
       );
       const empty = await db.execute(sql, { parameters: ['2026-01-01'] });
       assert(empty.kind === 'write');
+      assert.equal(empty.operation, 'append');
       assert.equal(empty.rowsAffected, 0n);
       assert.equal(empty.metadataLocation, committed.metadataLocation);
       const reopened = await lake.open('delivery_month');
@@ -430,6 +433,7 @@ export const delivery: Workflow[] = [
       ]);
       for (const write of writes) {
         assert(write.kind === 'write');
+        assert.equal(write.operation, 'append');
         assert.equal(write.rowsAffected, 1n);
       }
       const recovered = await lake.open('delivery_payment');

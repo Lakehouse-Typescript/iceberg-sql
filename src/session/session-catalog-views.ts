@@ -33,14 +33,17 @@ import type {
   CatalogBindings,
   TableRegistry,
 } from './session-catalogs.ts';
-import type { Column, TableProvider } from '../table-source/source.ts';
+import type { Column, RuntimeTableProvider } from '../table-source/source.ts';
 
 export type ViewStack = readonly {
   readonly catalog: SqlCatalog;
   readonly key: string;
 }[];
 
-export type TableLoads = Map<SqlCatalog, Map<string, Promise<TableProvider>>>;
+export type TableLoads = Map<
+  SqlCatalog,
+  Map<string, Promise<RuntimeTableProvider>>
+>;
 
 type ResolveInScope = (
   tables: TableRegistry,
@@ -198,7 +201,7 @@ async function viewSource(
   loading: TableLoads,
   viewStack: ViewStack,
   resolveInScope: ResolveInScope,
-): Promise<TableProvider> {
+): Promise<RuntimeTableProvider> {
   const version = metadata.versions.find(
     (candidate) =>
       candidate['version-id'] === metadata['current-version-id'],
@@ -319,7 +322,7 @@ export async function loadCatalogProvider(
   loading: TableLoads,
   viewStack: ViewStack,
   resolveInScope: ResolveInScope,
-): Promise<TableProvider> {
+): Promise<RuntimeTableProvider> {
   const key = JSON.stringify(id);
   if (
     viewStack.some((frame) => frame.catalog === catalog && frame.key === key)

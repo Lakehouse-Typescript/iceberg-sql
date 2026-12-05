@@ -963,7 +963,12 @@ function admin(
       },
       async removeOrphanFiles(options) {
         calls.push(['remove-orphans', options]);
-        return 'updated';
+        return {
+          metadataLocation: 'file:///items/metadata/v1.json',
+          candidates: [],
+          deleted: [],
+          skipped: [],
+        };
       },
     };
   return { table, calls };
@@ -1094,6 +1099,21 @@ test('resolves named and positional Iceberg system procedure calls', () => {
       type: 'remove-orphan-files',
       options: {
         olderThan: undefined,
+        location: undefined,
+        dryRun: false,
+      },
+    },
+    catalog: undefined,
+  });
+  assert.deepEqual(resolveProcedure(call(
+    "CALL system.remove_orphan_files(table => 'events', " +
+      "older_than => '2024-01-02T00:00:00Z')",
+  ), []), {
+    target: { name: 'events' },
+    action: {
+      type: 'remove-orphan-files',
+      options: {
+        olderThan: new Date('2024-01-02T00:00:00Z'),
         location: undefined,
         dryRun: false,
       },
@@ -1298,6 +1318,13 @@ test('evolves partition specs and resolves references for table actions', async 
 
 test('dispatches maintenance, property, rollback, and branch actions', async () => {
   const { table, calls } = admin();
+  const orphanAction: Extract<
+    TableAction,
+    { type: 'remove-orphan-files' }
+  > = {
+    type: 'remove-orphan-files',
+    options: { olderThan: new Date(3000), dryRun: true },
+  };
   const actions: readonly TableAction[] = [
     { type: 'upgrade', formatVersion: 4 },
     { type: 'set-properties', properties: { owner: 'analytics' } },
@@ -1308,14 +1335,20 @@ test('dispatches maintenance, property, rollback, and branch actions', async () 
     { type: 'compact', rewriteAll: false },
     { type: 'rewrite-manifests' },
     { type: 'expire', options: { olderThan: 2000n, retainLast: 2 } },
-    {
-      type: 'remove-orphan-files',
-      options: { olderThan: 3000n, dryRun: true },
-    },
+    orphanAction,
   ];
-  for (const action of actions) {
+  for (const action of actions.slice(0, -1)) {
     assert.equal(await runTableAction(table, action, []), 'updated');
   }
+  assert.deepEqual(
+    await runTableAction(table, orphanAction, []),
+    {
+      metadataLocation: 'file:///items/metadata/v1.json',
+      candidates: [],
+      deleted: [],
+      skipped: [],
+    },
+  );
   assert.deepEqual(calls, [
     ['upgrade', 4, { signal: undefined }],
     ['properties', { owner: 'analytics' }, [], { signal: undefined }],
@@ -1327,7 +1360,7 @@ test('dispatches maintenance, property, rollback, and branch actions', async () 
     ['rewrite-manifests', { signal: undefined }],
     ['expire', { olderThan: 2000n, retainLast: 2, signal: undefined }],
     ['remove-orphans', {
-      olderThan: 3000n, dryRun: true, signal: undefined,
+      olderThan: new Date(3000), dryRun: true, signal: undefined,
     }],
   ]);
 });

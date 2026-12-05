@@ -18,12 +18,20 @@ export interface Column {
   readonly name: string;
   readonly type: SqlType;
   readonly hidden?: boolean | undefined;
-  readonly nullable?: boolean;
-  readonly hasWriteDefault?: true;
+  readonly nullable?: boolean | undefined;
   readonly distinctValues?: number | undefined;
+}
+
+/** Iceberg storage metadata carried alongside a SQL column. */
+export interface IcebergColumn extends Column {
+  readonly hasWriteDefault?: boolean | undefined;
   readonly icebergType?: string | undefined;
   readonly icebergFieldType?: IcebergNestedType | undefined;
 }
+
+/** Internal column shape used to preserve storage metadata through a query. */
+export type EngineColumn = Column &
+  Pick<IcebergColumn, 'hasWriteDefault' | 'icebergType' | 'icebergFieldType'>;
 
 export interface ColumnVector {
   get(index: number): SqlValue;
@@ -54,16 +62,18 @@ export interface ScanTelemetry {
   readonly partitionRows?: (rows: bigint) => void;
 }
 
+/** Minimum contract for a table that can be registered with a SQL session. */
 export interface TableProvider {
   readonly columns: readonly Column[];
-  readonly estimatedRows?: number | undefined;
-  /** Captures the provider view that a query should read for its statement. */
-  snapshotForStatement?(): TableProvider;
-  readonly supportsPredicatePushdown?: boolean;
-  readonly supportsBranchWrites?: boolean;
-  readonly exactColumnPredicates?: boolean | undefined;
-  readonly exposesDecimalCoefficients?: boolean;
   scan(request: ScanRequest): AsyncIterable<ColumnBatch, unknown, unknown>;
+}
+
+/** Optional capabilities that help the query planner run scans efficiently. */
+export interface TableProviderOptimizationCapabilities {
+  readonly estimatedRows?: number | undefined;
+  readonly supportsPredicatePushdown?: boolean | undefined;
+  readonly exactColumnPredicates?: boolean | undefined;
+  readonly exposesDecimalCoefficients?: boolean | undefined;
   runColumnPartitions?<T>(
     request: ScanRequest,
     program: URL,
@@ -71,12 +81,29 @@ export interface TableProvider {
   ): Promise<readonly T[] | undefined>;
   /** Counts visible rows that satisfy the requested predicate exactly. */
   countRows?(request: CountRequest): Promise<bigint>;
-  atSnapshot?(selection: IcebergSnapshotSelection): TableProvider;
+}
+
+/** Optional capabilities for selected snapshots and Iceberg metadata. */
+export interface TableProviderSnapshotCapabilities<
+  SnapshotProvider extends TableProvider = TableProvider,
+> {
+  /** Captures the provider view that a query should read for its statement. */
+  snapshotForStatement?(): SnapshotProvider;
+  atSnapshot?(
+    selection: IcebergSnapshotSelection,
+  ): SnapshotProvider;
   snapshotRange?(
     kind: 'changes' | 'appends',
     options: IcebergRangeRead,
-  ): TableProvider;
-  metadataTable?(name: IcebergMetadataTable): TableProvider | undefined;
+  ): SnapshotProvider;
+  metadataTable?(
+    name: IcebergMetadataTable,
+  ): SnapshotProvider | undefined;
+}
+
+/** Optional capabilities for writing to and managing a table. */
+export interface TableProviderWriteCapabilities {
+  readonly supportsBranchWrites?: boolean | undefined;
   append?(request: AppendRequest): Promise<AppendResult>;
   replacePartitions?(request: AppendRequest): Promise<AppendResult>;
   mutate?(request: MutationRequest): Promise<MutationResult>;
@@ -87,11 +114,36 @@ export interface TableProvider {
   ): Promise<TableCommandResult>;
 }
 
+/** Complete provider shape for adapters that implement extra SQL features. */
+export interface TableProviderWithCapabilities
+  extends TableProvider,
+    TableProviderOptimizationCapabilities,
+    TableProviderSnapshotCapabilities,
+    TableProviderWriteCapabilities {}
+
+/** Provider returned by the Iceberg read adapter. */
+export interface IcebergTableProvider
+  extends TableProvider,
+    TableProviderOptimizationCapabilities,
+    TableProviderSnapshotCapabilities<IcebergTableProvider> {
+  readonly columns: readonly IcebergColumn[];
+}
+
+/** Provider returned by the Iceberg write adapter. */
+export interface WritableIcebergTableProvider
+  extends IcebergTableProvider, TableProviderWriteCapabilities {}
+
+/** Internal provider shape used after registration. */
+export type RuntimeTableProvider =
+  Omit<TableProviderWithCapabilities, 'columns'> & {
+  readonly columns: readonly EngineColumn[];
+};
+
 export type CountRequest = Omit<ScanRequest, 'columns' | 'collectPartitions'>;
 
 export interface AppendRequest {
-  readonly columns: readonly Column[];
-  readonly sourceColumns?: readonly Column[] | undefined;
+  readonly columns: readonly IcebergColumn[];
+  readonly sourceColumns?: readonly IcebergColumn[] | undefined;
   readonly rows: AsyncIterable<SqlRow, unknown, unknown>;
   readonly overwriteByRowFilter?: IcebergPredicate | true | undefined;
   readonly staticPartitionColumns?: readonly string[] | undefined;
@@ -113,6 +165,9 @@ export interface MutationResult {
 export interface TableCommandResult {
   readonly status?: 'applied' | 'skipped';
   readonly metadataLocation?: string | undefined;
+  readonly orphanFileCleanup?: import(
+    '../iceberg/write/table-command.ts'
+  ).RemoveOrphanFilesResult | undefined;
 }
 
 export function columnVector(values: ArrayLike<SqlValue>): ColumnVector {
@@ -121,11 +176,14 @@ export function columnVector(values: ArrayLike<SqlValue>): ColumnVector {
   };
 }
 
-export function memoryTable(
-  columns: readonly Column[],
+export function memorySource(
+  columns: readonly IcebergColumn[],
   rows: readonly SqlRow[],
   batchSize = defaultMemoryTableBatchSize,
-): TableProvider {
+): TableProvider & {
+  readonly columns: readonly IcebergColumn[];
+  readonly estimatedRows: number;
+} {
   if (!Number.isSafeInteger(batchSize) || batchSize < 1) {
     throw invalidArgument('Batch size must be a positive integer');
   }
@@ -163,6 +221,15 @@ export function memoryTable(
       }
     },
   };
+}
+
+/** @deprecated Use `memorySource()` for in-memory table providers. */
+export function memoryTable(
+  columns: readonly IcebergColumn[],
+  rows: readonly SqlRow[],
+  batchSize = defaultMemoryTableBatchSize,
+) {
+  return memorySource(columns, rows, batchSize);
 }
 
 export type IcebergNestedType =

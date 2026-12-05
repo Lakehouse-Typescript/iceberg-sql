@@ -1,10 +1,12 @@
 import { invalidArgument, SqlError } from '../shared/errors.ts';
 import {
-  columnIndex, compileExpression, compilePredicate, expressionType,
+  columnIndex, compileExpression, compilePredicate,
   findColumnAccess,
 } from '../expression/expression.ts';
 import type {
-  Evaluate, ExpressionContext, ScopeColumn,
+  Evaluate,
+  ExpressionContext,
+  ScopeColumn,
 } from '../expression/expression.ts';
 import { conjunctions } from '../query/join/join.ts';
 import {
@@ -13,7 +15,7 @@ import {
 import type { ScanPredicate } from '../table-source/scan-predicate.ts';
 import type { Relation } from '../query-plan/plan.ts';
 import type { Assignment, Expr, MutationStatement } from '../parser/ast.ts';
-import type { TableProvider } from '../table-source/source.ts';
+import type { RuntimeTableProvider } from '../table-source/source.ts';
 import { truth } from '../values/values.ts';
 import type { SubqueryExpression } from '../expression/expression-context.ts';
 import {
@@ -21,7 +23,9 @@ import {
 } from '../query/subquery/subquery-evaluate.ts';
 import { refs } from '../query/subquery/subquery-expressions.ts';
 import { requireValue } from '../shared/require-value.ts';
-import type { SqlRow, SqlType, SqlValue } from '../values/values.ts';
+import { mergeKeys } from './merge-keys.ts';
+import type { MergeKeys } from './merge-keys.ts';
+import type { SqlRow, SqlValue } from '../values/values.ts';
 
 function mutationRow(value: unknown): SqlRow {
   if (!Array.isArray(value)) {
@@ -38,11 +42,6 @@ export type RowAction =
   | { type: 'delete' }
   | { type: 'update'; values: RowPatch };
 type UpdateRow = (row: SqlRow) => RowPatch;
-type MergeKeys = readonly {
-  column: string; evaluate: Evaluate;
-  sourceType: SqlType; nullsMatch: boolean;
-}[];
-
 export type MutationRequest = (
   | {
       type: 'delete'; where: ScanPredicate;
@@ -146,85 +145,6 @@ function insert(
     names,
     values.map((value) => compileExpression(value, input)),
   );
-}
-
-function mergeKeys(
-  on: Expr,
-  target: readonly ScopeColumn[],
-  source: readonly ScopeColumn[],
-  parameters: SqlRow,
-  maxStringLength?: number,
-): MergeKeys {
-  const context: ExpressionContext = {
-    columns: source,
-    parameters,
-    maxStringLength,
-  };
-  const names = new Set<string>();
-  const keys: Exclude<MergeKeys, undefined>[number][] = [];
-  const numeric = new Set<SqlType>(['integer', 'bigint', 'decimal']);
-  const primitive = new Set<SqlType>([
-    'integer', 'bigint', 'decimal', 'boolean', 'string', 'date', 'time',
-    'binary', 'timestamp', 'timestamptz', 'double',
-  ]);
-  for (const term of conjunctions(on)) {
-    if (
-      term.type !== 'binary' ||
-      (term.op !== '=' && term.op !== 'IS NOT DISTINCT FROM')
-    ) {
-      continue;
-    }
-    const sides: readonly (readonly [Expr, Expr])[] = [
-      [term.left, term.right],
-      [term.right, term.left],
-    ];
-    for (const [targetExpression, sourceExpression] of sides) {
-      if (targetExpression.type !== 'ref') {
-        continue;
-      }
-      const access = findColumnAccess(target, targetExpression);
-      if (
-        !access || access.path.length ||
-        findColumnAccess(source, targetExpression)
-      ) {
-        continue;
-      }
-      if (!refs(sourceExpression).every((reference) =>
-        findColumnAccess(source, reference) !== undefined &&
-          findColumnAccess(target, reference) === undefined
-      )) {
-        continue;
-      }
-      let sourceType: SqlType;
-      let evaluate: Evaluate;
-      try {
-        sourceType = expressionType(sourceExpression, context);
-        evaluate = compileExpression(sourceExpression, context);
-      } catch {
-        continue;
-      }
-      const targetType = access.column.type;
-      if (
-        !primitive.has(targetType) || sourceType === 'unknown' ||
-        (sourceType !== targetType &&
-          !(numeric.has(sourceType) && numeric.has(targetType)))
-      ) {
-        continue;
-      }
-      if (names.has(access.column.name)) {
-        break;
-      }
-      names.add(access.column.name);
-      keys.push({
-        column: access.column.name,
-        evaluate,
-        sourceType,
-        nullsMatch: term.op === 'IS NOT DISTINCT FROM',
-      });
-      break;
-    }
-  }
-  return keys;
 }
 
 function mergeTargetFilter(
@@ -449,7 +369,7 @@ function deleteMutation(
 
 export function mutationRequest(
   statement: MutationStatement,
-  provider: TableProvider,
+  provider: RuntimeTableProvider,
   parameters: SqlRow,
   source?: Relation, signal?: AbortSignal,
   updateOptions?: { readonly columnFiles?: boolean },

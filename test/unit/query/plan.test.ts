@@ -6,6 +6,7 @@ import type {
   ColumnVector,
   ScanRequest,
   TableProvider,
+  TableProviderWithCapabilities,
 } from '../../../src/table-source/source.ts';
 import type { Relation, RowBatch } from '../../../src/query-plan/plan.ts';
 import { resolveLimits } from '../../../src/runtime/limits.ts';
@@ -224,7 +225,7 @@ test('rejects malformed scan batches', async () => {
 test('applies runtime filters and delegates exact counts to the provider', async () => {
   const columns: readonly Column[] = [{ name: 'n', type: 'integer' }];
   let predicate: unknown;
-  const provider: TableProvider = {
+  const provider: TableProviderWithCapabilities = {
     columns,
     supportsPredicatePushdown: true,
     async *scan(request) {
@@ -256,7 +257,7 @@ test('applies runtime filters and delegates exact counts to the provider', async
 test('runs and profiles a column partition scan', async () => {
   const columns: readonly Column[] = [{ name: 'n', type: 'integer' }];
   let partitionsCalled = 0;
-  const provider: TableProvider = {
+  const provider: TableProviderWithCapabilities = {
     columns,
     exposesDecimalCoefficients: true,
     async *scan() {

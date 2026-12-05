@@ -42,7 +42,7 @@ async function javaFixture(context: TestContext, version: 1 | 2 | 3) {
   await observer.createNamespace([namespace]);
   context.after(async () => {
     for await (const id of observer.iterateTables([namespace])) {
-      await observer.dropTable(id, true);
+      await observer.dropTable(id, { purge: true });
     }
     await observer.dropNamespace([namespace]);
   });
@@ -152,6 +152,7 @@ for (const version of versions) {
         [exactId, 'east', 'merged'],
       ];
       assert(merged.kind === 'write');
+      assert.equal(merged.operation, 'merge');
       assert(merged.metadataLocation);
       assert.notEqual(current, first);
       assert.deepEqual(

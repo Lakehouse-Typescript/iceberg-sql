@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { memoryTable, SqlSession } from '../../../src/index.ts';
+import { memorySource, SqlSession } from '../../../src/index.ts';
 
 test('GROUP BY resolves mixed-case source columns before SELECT aliases', async () => {
   const sql = new SqlSession().register(
-    'items', memoryTable([{ name: 'X', type: 'integer' }], [[1], [2]]),
+    'items', memorySource([{ name: 'X', type: 'integer' }], [[1], [2]]),
   );
   assert.deepEqual(
     (await sql.query('SELECT 0 AS x, COUNT(*) FROM items GROUP BY x')).rows,
@@ -147,7 +147,7 @@ test('yields while processing large grouping-set inputs', async () => {
   const input = Array.from({ length: 1_024 }, () => [1]);
   const sql = new SqlSession().register(
     'many_rows',
-    memoryTable([{ name: 'k', type: 'integer' }], input),
+    memorySource([{ name: 'k', type: 'integer' }], input),
   );
   const result = await sql.query(
     'SELECT k, count(*) FROM many_rows ' +

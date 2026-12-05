@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
-import { icebergSource, memoryTable, SqlSession } from '../../src/index.ts';
+import { icebergSource, memorySource, SqlSession } from '../../src/index.ts';
 import { register, rows, snapshot } from './lake.ts';
 import type { LakeTable, Workflow } from './lake.ts';
 
@@ -142,7 +142,7 @@ export const snapshots: Workflow[] = [
       );
       const db = new SqlSession().register(
         'order_commits',
-        memoryTable(
+        memorySource(
           [
             { name: 'snapshot_id', type: 'bigint' },
             { name: 'parent_id', type: 'bigint', nullable: true },

@@ -159,7 +159,7 @@ for (const source of fixture.tables) {
   });
   session.register(
     source.name,
-    icebergSource(table, fields, { estimatedRows: source.count }),
+    icebergSource(table, { fields, estimatedRows: source.count }),
   );
 }
 

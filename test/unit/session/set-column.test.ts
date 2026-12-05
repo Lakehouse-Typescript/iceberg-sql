@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type {
-  Column, IcebergNestedType,
+  IcebergColumn, IcebergNestedType,
 } from '../../../src/table-source/source.ts';
 import { decimal } from '../../../src/values/values.ts';
 import { setColumn, setPromoter } from '../../../src/session/set-column.ts';
@@ -186,7 +186,7 @@ test('orders promoted struct fields and rejects unexpected or duplicate names', 
 });
 
 test('promotes fixed decimal and integer fields', () => {
-  const decimalColumn: Column = {
+  const decimalColumn: IcebergColumn = {
     name: 'amount', type: 'decimal', icebergType: 'decimal(8, 2)',
   };
   assert.deepEqual(setPromoter(decimalColumn)(decimal('1.2')), decimal('1.20'));

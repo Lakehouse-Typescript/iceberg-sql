@@ -13,7 +13,7 @@ import type {
   IcebergAppendTable,
   IcebergField,
   IcebergSourceOptions,
-  QueryOptions,
+  QueryExecutionOptions,
   SqlRow,
 } from '../../src/index.ts';
 
@@ -284,7 +284,7 @@ export async function rows(
   db: SqlSession,
   sql: string,
   expected: readonly SqlRow[],
-  options?: QueryOptions,
+  options?: QueryExecutionOptions,
 ): Promise<void> {
   assert.deepEqual((await db.query(sql, options)).rows, expected);
 }

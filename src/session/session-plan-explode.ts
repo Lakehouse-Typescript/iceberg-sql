@@ -11,7 +11,7 @@ import { expressionChildren } from '../expression/expression.ts';
 import type { SubqueryExpression } from '../expression/expression-context.ts';
 import type { Relation } from '../query-plan/plan.ts';
 import { expandColumns } from '../query/select/select.ts';
-import type { TableProvider } from '../table-source/source.ts';
+import type { RuntimeTableProvider } from '../table-source/source.ts';
 import { identifierKey } from '../parser/identifiers.ts';
 import type { SqlRow } from '../values/values.ts';
 import { unnestColumns, unnestRelation } from './unnest.ts';
@@ -182,7 +182,9 @@ export function lowerSelectExplode(
   };
 }
 
-export function restrictedTableView(provider: TableProvider): TableProvider {
+export function restrictedTableView(
+  provider: RuntimeTableProvider,
+): RuntimeTableProvider {
   const bound = new WeakMap<ProviderMethod, ProviderMethod>();
   return new Proxy(provider, {
     get(_target, property) {

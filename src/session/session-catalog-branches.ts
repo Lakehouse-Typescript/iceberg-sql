@@ -1,7 +1,7 @@
 import { SqlError } from '../shared/errors.ts';
 import type { QName, Statement } from '../parser/ast.ts';
 import { isQuery } from '../query/subquery/subquery.ts';
-import type { TableProvider } from '../table-source/source.ts';
+import type { RuntimeTableProvider } from '../table-source/source.ts';
 import {
   forEachTableReference,
   resolvedTable,
@@ -35,9 +35,9 @@ export function statementTables(statement: Statement): Map<string, QName> {
 }
 
 export function resolveRegisteredBranchFallbacks(
-  tables: ReadonlyMap<string, TableProvider>,
+  tables: ReadonlyMap<string, RuntimeTableProvider>,
   statement: Statement,
-): ReadonlyMap<string, TableProvider> {
+): ReadonlyMap<string, RuntimeTableProvider> {
   const references = statementTables(statement);
   if ('target' in statement) {
     references.set(tableKey(statement.target), statement.target);

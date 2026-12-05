@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import {
-  decimal, formatDate, formatDecimal, memoryTable, SqlSession,
+  decimal, formatDate, formatDecimal, memorySource, SqlSession,
 } from '../../../src/index.ts';
-import type { Column, SqlValue } from '../../../src/index.ts';
+import type { IcebergColumn, SqlValue } from '../../../src/index.ts';
 import { isList, isRecord } from '../../helpers/fixture-values.ts';
 
 interface ExpectedResult {
@@ -101,7 +101,7 @@ function sparkColumn({
   type,
   icebergType,
   icebergFieldType,
-}: Column) {
+}: IcebergColumn) {
   if (type === 'integer') {
     return { name, type: 'int' };
   }
@@ -200,11 +200,11 @@ test('Spark numeric suffixes preserve signed values and types', async () => {
 
 test('Spark orders nested nulls first and compares structs in field order',
   async () => {
-    const shape: Column['icebergFieldType'] = {
+    const shape: IcebergColumn['icebergFieldType'] = {
       type: 'struct',
       fields: [{ name: 'z', type: 'int' }, { name: 'a', type: 'int' }],
     };
-    const sql = new SqlSession().register('pairs', memoryTable([
+    const sql = new SqlSession().register('pairs', memorySource([
       { name: 'list_a', type: 'list' }, { name: 'list_b', type: 'list' },
       { name: 'struct_a', type: 'struct', icebergFieldType: shape },
       { name: 'struct_b', type: 'struct', icebergFieldType: shape },
@@ -243,7 +243,7 @@ test('REGEXP_SUBSTR returns NULL for empty and absent matches', async () => {
 
 test('FLOAT arithmetic rounds before the next expression and preserves type',
   async () => {
-    const sql = new SqlSession().register('samples', memoryTable([
+    const sql = new SqlSession().register('samples', memorySource([
       { name: 'value', type: 'double', icebergType: 'float' },
     ], [[16777216], [null]]));
     const { columns, rows } = await sql.query(
@@ -265,7 +265,7 @@ test('FLOAT arithmetic rounds before the next expression and preserves type',
 
 test('ABS and ROUND enforce the signed limits of their integral types',
   async () => {
-    const sql = new SqlSession().register('samples', memoryTable([
+    const sql = new SqlSession().register('samples', memorySource([
       { name: 'low', type: 'integer' },
       { name: 'high', type: 'integer' },
     ], [[-2147483648, 2147483647]]));
@@ -291,7 +291,7 @@ test('ABS and ROUND enforce the signed limits of their integral types',
 
 test('Numeric scalar results retain FLOAT and declared DECIMAL types',
   async () => {
-    const sql = new SqlSession().register('samples', memoryTable([
+    const sql = new SqlSession().register('samples', memorySource([
       { name: 'value', type: 'double', icebergType: 'float' },
     ], [[Math.fround(1.234)], [null]]));
     const { columns, rows } = await sql.query(
@@ -336,7 +336,7 @@ test('FLOOR and CEIL use Spark decimal coercion and result types',
 );
 
 test('NULLIF skips its second argument when the first is NULL', async () => {
-  const sql = new SqlSession().register('samples', memoryTable([
+  const sql = new SqlSession().register('samples', memorySource([
     { name: 'value', type: 'integer' },
   ], [[null], [2]]));
   assert.deepEqual((await sql.query(
@@ -348,7 +348,7 @@ test('NULLIF skips its second argument when the first is NULL', async () => {
 });
 
 test('NULLIF preserves decimal precision and scale in division', async () => {
-  const sql = new SqlSession().register('ratios', memoryTable([
+  const sql = new SqlSession().register('ratios', memorySource([
     { name: 'numerator', type: 'decimal', icebergType: 'decimal(10,0)' },
     { name: 'denominator', type: 'decimal', icebergType: 'decimal(18,0)' },
   ], [[decimal('1'), decimal('3')], [decimal('1'), decimal('3000000')]]));

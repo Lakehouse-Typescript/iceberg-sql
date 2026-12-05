@@ -6,7 +6,7 @@ import {
 import { isQuery } from '../query/subquery/subquery.ts';
 import { requireValue } from '../shared/require-value.ts';
 import { identifierKey, sameIdentifier } from '../parser/identifiers.ts';
-import type { TableProvider } from '../table-source/source.ts';
+import type { RuntimeTableProvider } from '../table-source/source.ts';
 import type {
   Expr,
   From,
@@ -37,9 +37,9 @@ export function registeredTableKey(name: string): string {
 }
 
 export function resolvedTable(
-  tables: ReadonlyMap<string, TableProvider>,
+  tables: ReadonlyMap<string, RuntimeTableProvider>,
   name: QName,
-): TableProvider | undefined {
+): RuntimeTableProvider | undefined {
   return tables.get(registeredTableKey(tableName(name))) ??
     tables.get(tableKey(name));
 }

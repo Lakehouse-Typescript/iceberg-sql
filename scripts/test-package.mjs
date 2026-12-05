@@ -68,10 +68,10 @@ try {
 
   await writeFile(join(consumer, 'package.json'), '{"private":true}\n');
   await writeFile(join(consumer, 'query.mts'), `
-    import { SqlSession, memoryTable } from 'iceberg-sql';
+    import { SqlSession, memorySource } from 'iceberg-sql';
     import type { QueryResult } from 'iceberg-sql';
 
-    const table = memoryTable([{ name: 'id', type: 'integer' }], [[1], [2]]);
+    const table = memorySource([{ name: 'id', type: 'integer' }], [[1], [2]]);
     const db = new SqlSession({ access: 'restricted' });
     db.register('events', table);
     const result: QueryResult = await db.query('SELECT COUNT(*) FROM events');

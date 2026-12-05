@@ -141,7 +141,7 @@ for (const {
   const table = await icebergTable.fromMetadata(metadataLocation);
   session.register(
     name,
-    icebergSource(table, fields, { estimatedRows: count }),
+    icebergSource(table, { fields, estimatedRows: count }),
   );
 }
 

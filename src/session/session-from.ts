@@ -26,7 +26,7 @@ import {
 import { singleRow } from '../query-plan/plan.ts';
 import type { Relation } from '../query-plan/plan.ts';
 import type { SelectInput } from '../query/select/select.ts';
-import type { TableProvider } from '../table-source/source.ts';
+import type { RuntimeTableProvider } from '../table-source/source.ts';
 import { unnestRelation } from './unnest.ts';
 import type { SqlRow } from '../values/values.ts';
 import {
@@ -128,7 +128,7 @@ export interface FromEnvironment {
     snapshot: SnapshotClause | undefined,
     parameters: SqlRow,
     range?: SnapshotRangeClause,
-  ): TableProvider;
+  ): RuntimeTableProvider;
 }
 
 export function planFrom(

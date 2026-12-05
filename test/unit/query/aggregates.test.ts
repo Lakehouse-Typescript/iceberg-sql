@@ -4,14 +4,15 @@ import {
   SqlSession,
   decimal,
   icebergSource,
-  memoryTable,
+  memorySource,
   timestamp,
 } from '../../../src/index.ts';
 import type {
   Column,
+  IcebergColumn,
   IcebergField,
   SqlValue,
-  TableProvider,
+  TableProviderWithCapabilities,
 } from '../../../src/index.ts';
 import type {
   ExpressionContext,
@@ -76,7 +77,7 @@ function aggregateCall(sql: string): ExprCall {
 }
 
 test('aggregates projected in-memory columns with the same exact and null semantics as rows', async () => {
-  const columns: readonly Column[] = [
+  const columns: readonly IcebergColumn[] = [
     { name: 'tag', type: 'string' },
     { name: 'quantity', type: 'bigint' },
     { name: 'price', type: 'decimal' },
@@ -85,7 +86,7 @@ test('aggregates projected in-memory columns with the same exact and null semant
   const db = new SqlSession()
     .register(
       'items',
-      memoryTable(
+      memorySource(
         columns,
         [
           ['west', wide, decimal('1.0')],
@@ -97,7 +98,7 @@ test('aggregates projected in-memory columns with the same exact and null semant
         2,
       ),
     )
-    .register('empty', memoryTable(columns, []));
+    .register('empty', memorySource(columns, []));
   const source =
     'SELECT tag, count(*), count(q), sum(q), avg(q), min(q), ' +
     'max(q), sum(price) ' +
@@ -133,7 +134,7 @@ test('aggregates projected in-memory columns with the same exact and null semant
 
   db.register(
     'integers',
-    memoryTable(
+    memorySource(
       [{ name: 'v', type: 'integer' }],
       [[Number.MAX_SAFE_INTEGER], [2], [-Number.MAX_SAFE_INTEGER]],
       2,
@@ -152,7 +153,7 @@ test('aggregates projected in-memory columns with the same exact and null semant
 test('groups adjacent rows when a query has more than two grouping keys', async () => {
   const db = new SqlSession().register(
     'wide_groups',
-    memoryTable(
+    memorySource(
       [
         { name: 'first_key', type: 'integer' },
         { name: 'second_key', type: 'integer' },
@@ -614,7 +615,7 @@ test('merges approximate distinct registers and honors precomputed estimates', (
 });
 
 test('evaluates residual predicates before reading decimal coefficients for aggregates', async () => {
-  const columns: readonly Column[] = [
+  const columns: readonly IcebergColumn[] = [
     { name: 'id', type: 'integer' },
     { name: 'amount', type: 'decimal', icebergType: 'decimal(8,2)' },
   ];
@@ -665,11 +666,11 @@ test('evaluates residual predicates before reading decimal coefficients for aggr
 });
 
 test('column aggregates preserve exact decimal totals and share counts across batches', async () => {
-  const columns: readonly Column[] = [
+  const columns: readonly IcebergColumn[] = [
     { name: 'tag', type: 'string' },
     { name: 'price', type: 'decimal', icebergType: 'decimal(20,2)' },
   ];
-  const table: TableProvider = {
+  const table: TableProviderWithCapabilities = {
     columns,
     exposesDecimalCoefficients: true,
     async *scan({ columns: requested }) {
@@ -711,10 +712,11 @@ test('column aggregates preserve exact decimal totals and share counts across ba
 
 test('column aggregates keep totals and products exact past the safe integer range', async () => {
   const amount = 999999999999999n;
+  const columns: readonly IcebergColumn[] = [
+    { name: 'amount', type: 'decimal', icebergType: 'decimal(15,2)' },
+  ];
   const sql = new SqlSession().register('t', {
-    columns: [
-      { name: 'amount', type: 'decimal', icebergType: 'decimal(15,2)' },
-    ],
+    columns,
     exposesDecimalCoefficients: true,
     async *scan() {
       yield {
@@ -783,7 +785,7 @@ test('merges exact partial column aggregates across scan partitions', async () =
           return [await run(first(), input), await run(second(), input)];
         },
       },
-      fields,
+      { fields },
     ),
   );
   const query = 'SELECT tag, sum(amount), avg(amount), count(*) FROM t ' +
@@ -824,7 +826,7 @@ test('returns the empty global decimal aggregate when no files are planned', asy
           return [];
         },
       },
-      fields,
+      { fields },
     ),
   );
 
@@ -898,7 +900,7 @@ test('merges ordered groups at partition boundaries before applying HAVING', asy
             ];
           },
         },
-        fields,
+        { fields },
       ),
     );
     assert.deepEqual((await sql.query(query)).rows, [
@@ -970,7 +972,7 @@ test('counts filtered right matches per left row before grouping a left join', a
           ];
         },
       },
-      fields,
+      { fields },
     ),
   );
   const query =
@@ -1074,20 +1076,20 @@ test('factorized join aggregates match the budgeted row path', async () => {
     [null, 'N', 'p4'],
   ];
   const fast = new SqlSession()
-    .register('left_side', memoryTable(leftColumns, leftRows))
-    .register('right_side', memoryTable(rightColumns, rightRows))
+    .register('left_side', memorySource(leftColumns, leftRows))
+    .register('right_side', memorySource(rightColumns, rightRows))
     .register(
       'empty_side',
-      memoryTable([{ name: 'join_id', type: 'integer' }], []),
+      memorySource([{ name: 'join_id', type: 'integer' }], []),
     );
   const budgeted = new SqlSession({
     limits: { maxWorkingMemoryBytes: 1024 * 1024 },
   })
-    .register('left_side', memoryTable(leftColumns, leftRows))
-    .register('right_side', memoryTable(rightColumns, rightRows))
+    .register('left_side', memorySource(leftColumns, leftRows))
+    .register('right_side', memorySource(rightColumns, rightRows))
     .register(
       'empty_side',
-      memoryTable([{ name: 'join_id', type: 'integer' }], []),
+      memorySource([{ name: 'join_id', type: 'integer' }], []),
     );
   const source =
     ' FROM left_side AS l JOIN right_side AS r ON l.join_id = r.join_id ' +

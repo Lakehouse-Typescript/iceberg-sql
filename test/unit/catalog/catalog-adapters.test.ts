@@ -157,7 +157,7 @@ test('adapts local table drops with purge and cancellation', async () => {
   const signal = new AbortController().signal;
   assert.equal(await drop(identifier, { purge: true, signal }), true);
   assert.deepEqual(calls, [
-    [identifier, false],
+    [identifier, { purge: false, signal: undefined }],
     [identifier, { purge: true, signal }],
   ]);
 

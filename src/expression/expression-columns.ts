@@ -3,13 +3,13 @@ import { requireValue } from '../shared/require-value.ts';
 import type { ExprRef, QName } from '../parser/ast.ts';
 import { icebergColumn } from '../iceberg/scan/read-values.ts';
 import type {
-  Column, IcebergField, IcebergNestedType,
+  EngineColumn, IcebergField, IcebergNestedType,
 } from '../table-source/source.ts';
 import type { SqlRow, SqlValue } from '../values/values.ts';
 import { isStruct } from '../values/values.ts';
 import { sameIdentifier } from '../parser/identifiers.ts';
 
-export interface ScopeColumn extends Column {
+export interface ScopeColumn extends EngineColumn {
   readonly qualifier?: string | undefined;
   readonly namespace?: string | undefined;
   readonly qualifiedOnly?: boolean | undefined;
@@ -90,7 +90,7 @@ export function referencePath(reference: ExprRef): string[] {
 export interface ColumnAccess {
   readonly index: number;
   readonly path: readonly string[];
-  readonly column: Column;
+  readonly column: EngineColumn;
 }
 
 export function structField(
@@ -138,7 +138,7 @@ export function findColumnAccess(
       continue;
     }
     const path: string[] = [];
-    let field: Column | undefined = columns[index];
+    let field: EngineColumn | undefined = columns[index];
     for (const part of parts.slice(length)) {
       const child = structField(field?.icebergFieldType, part);
       field = child && icebergColumn(child);

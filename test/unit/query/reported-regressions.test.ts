@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { decimal, memoryTable, SqlSession } from '../../../src/index.ts';
+import { decimal, memorySource, SqlSession } from '../../../src/index.ts';
 
 test('preserves SQL double comparison behavior for scanned rows', async () => {
   const sql = new SqlSession().register(
     'double_values',
-    memoryTable(
+    memorySource(
       [{ name: 'value', type: 'double' }],
       [[-0], [0], [Number.NaN], [Infinity], [-Infinity], [1e308]],
     ),
@@ -62,7 +62,7 @@ test('infers try_divide scale from both decimal operands', async () => {
 test('returns Spark decimal precision for AVG over DECIMAL(38,18)', async () => {
   const sql = new SqlSession().register(
     'wide_decimal_values',
-    memoryTable(
+    memorySource(
       [{ name: 'value', type: 'decimal', icebergType: 'decimal(38,18)' }],
       [
         [decimal('1.000000000000000000')],
@@ -93,7 +93,7 @@ test('matches Unicode simple case folds for (?iu) regexes', async () => {
 test('preserves decimal types in LAG, LEAD, and NTH_VALUE results', async () => {
   const sql = new SqlSession().register(
     'decimal_values',
-    memoryTable(
+    memorySource(
       [{ name: 'value', type: 'decimal', icebergType: 'decimal(5,2)' }],
       [[decimal('1.20')], [decimal('2.30')], [decimal('3.40')]],
     ),

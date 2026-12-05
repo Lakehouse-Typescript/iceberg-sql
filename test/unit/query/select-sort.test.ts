@@ -9,6 +9,7 @@ import type {
 } from '../../../src/query-plan/plan.ts';
 import type { ScopeColumn } from '../../../src/expression/expression.ts';
 import type { SqlRow } from '../../../src/values/values.ts';
+import { loadPartitionProgram } from '../../helpers/fixture-values.ts';
 
 function statement(sql: string) {
   const parsed = parseSql(sql);
@@ -52,21 +53,23 @@ function select(sql: string, source: Relation): Relation {
 
 test('uses partitioned top-N output and falls back to source rows or batches', async () => {
   const partitioned = relation({
+    columns: [{
+      name: 'id', qualifier: 't', type: 'integer', icebergType: 'int',
+    }],
     async runColumnPartitions<T>(
-      _program: URL,
-      _input: unknown,
+      program: URL,
+      input: unknown,
       _signal?: AbortSignal,
       profileSteps?: readonly PlanStep[],
     ): Promise<readonly T[] | undefined> {
       assert.deepEqual(profileSteps?.map(({ operator }) => operator), [
         'Project',
       ]);
-      const partitionRows = [[
-        { row: [3], keys: [3] },
-        { row: [1], keys: [1] },
-        { row: [2], keys: [2] },
-      ]];
-      return partitionRows as unknown as readonly T[];
+      const run = await loadPartitionProgram<T>(program);
+      async function* batches() {
+        yield { rowCount: 3, columns: { id: [3, 1, 2] } };
+      }
+      return [await run(batches(), input)];
     },
   });
   assert.deepEqual(

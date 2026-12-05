@@ -1,5 +1,8 @@
 import { invalidArgument, SqlError } from '../shared/errors.ts';
-import type { Column, TableProvider } from '../table-source/source.ts';
+import type {
+  EngineColumn,
+  RuntimeTableProvider,
+} from '../table-source/source.ts';
 import { mutationRequest } from './mutation.ts';
 import { tableName } from './table-references.ts';
 import type { SqlRow, SqlValue } from '../values/values.ts';
@@ -24,7 +27,7 @@ import type { IcebergPredicate } from '../table-source/scan-predicate.ts';
 import { promoteValue } from '../values/values.ts';
 
 interface StaticPartitionValue {
-  readonly column: Column;
+  readonly column: EngineColumn;
   readonly value: SqlValue;
 }
 
@@ -39,7 +42,7 @@ function containsQueryExpression(expression: Expr): boolean {
   return expressionChildren(expression).some(containsQueryExpression);
 }
 
-function staticPartitionType(column: Column): DataType | undefined {
+function staticPartitionType(column: EngineColumn): DataType | undefined {
   if (
     column.type === 'integer' || column.type === 'bigint' ||
     column.type === 'double' || column.type === 'boolean' ||
@@ -63,7 +66,7 @@ function staticPartitionType(column: Column): DataType | undefined {
 
 function evaluateStaticPartitions(
   statement: InsertStatement,
-  target: TableProvider,
+  target: RuntimeTableProvider,
   planner: SessionPlanner,
   parameters: SqlRow,
 ): StaticPartitionValue[] {
@@ -157,7 +160,7 @@ async function* appendStaticPartitionValues(
 
 export async function mutateRows(
   statement: MutationStatement,
-  target: TableProvider | undefined,
+  target: RuntimeTableProvider | undefined,
   planner: SessionPlanner,
   parameters: SqlRow,
   signal?: AbortSignal,
@@ -222,16 +225,20 @@ export async function mutateRows(
     subqueries,
   );
   signal?.throwIfAborted();
-  return { kind: 'write', ...(await target.mutate(request)) };
+  return {
+    kind: 'write',
+    operation: statement.type,
+    ...(await target.mutate(request)),
+  };
 }
 function partitionSpecColumns(
   statement: InsertStatement,
-  target: TableProvider,
+  target: RuntimeTableProvider,
   staticPartitions: readonly StaticPartitionValue[],
-): Column[] {
+): EngineColumn[] {
   const names = statement.partitionColumns ??
     staticPartitions.map(({ column }) => ({ name: column.name }));
-  const columns: Column[] = [];
+  const columns: EngineColumn[] = [];
   const seen = new Set<string>();
   for (const { name } of names) {
     const key = identifierKey(name);
@@ -262,11 +269,11 @@ function partitionSpecColumns(
 
 function insertTargetColumns(
   statement: InsertStatement,
-  target: TableProvider,
+  target: RuntimeTableProvider,
   staticPartitions: readonly StaticPartitionValue[],
   staticKeys: ReadonlySet<string>,
-  partitionColumns: readonly Column[],
-): Column[] {
+  partitionColumns: readonly EngineColumn[],
+): EngineColumn[] {
   const names = statement.columns?.map(({ name }) => name) ??
     target.columns.filter(({ hidden, name }) =>
       !hidden && !staticKeys.has(identifierKey(name)),
@@ -328,7 +335,7 @@ function insertTargetColumns(
 
 export async function insertRows(
   statement: InsertStatement,
-  target: TableProvider | undefined,
+  target: RuntimeTableProvider | undefined,
   planner: SessionPlanner,
   parameters: SqlRow,
   signal?: AbortSignal,
@@ -411,11 +418,18 @@ export async function insertRows(
     ...(statement.branch !== undefined && { branch: statement.branch }),
     signal: signal,
   });
+  if (statement.overwrite) {
+    return {
+      kind: 'write',
+      operation: 'overwrite',
+      rowsWritten: result.rowsWritten,
+      metadataLocation: result.metadataLocation,
+    };
+  }
   return {
     kind: 'write',
-    ...(statement.overwrite
-      ? { rowsWritten: result.rowsWritten }
-      : { rowsAffected: result.rowsWritten }),
+    operation: 'append',
+    rowsAffected: result.rowsWritten,
     metadataLocation: result.metadataLocation,
   };
 }

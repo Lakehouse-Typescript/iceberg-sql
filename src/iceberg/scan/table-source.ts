@@ -25,10 +25,11 @@ import {
 import { memoryEstimateBytes } from '../../runtime/memory-estimates.ts';
 import { scanEstimate } from './scan-policy.ts';
 import type {
-  Column,
   ColumnBatch,
   CountRequest,
+  EngineColumn,
   IcebergColumnBatch,
+  IcebergColumn,
   IcebergField,
   IcebergFieldType,
   IcebergScanOptions,
@@ -36,13 +37,15 @@ import type {
   IcebergSnapshotSelection,
   IcebergSourceOptions,
   ScanRequest,
-  TableProvider,
+  IcebergTableProvider,
+  TableProviderOptimizationCapabilities,
+  TableProviderWithCapabilities,
 } from '../../table-source/source.ts';
 
 export function partitionColumnSource(
-  columns: readonly Column[],
+  columns: readonly EngineColumn[],
   batches: ReturnType<IcebergScanTable['scanColumns']>,
-): TableProvider {
+): TableProviderWithCapabilities {
   const fields = columns.map(({ name, icebergFieldType, icebergType }) => {
     const type = icebergFieldType ?? icebergType;
     if (!type) {
@@ -66,19 +69,6 @@ export function icebergSourceFields(
     'Provide fields for an Iceberg table without a schema',
     'INVALID_ARGUMENT',
   );
-}
-
-function isFieldList(
-  value: IcebergSourceOptions | readonly IcebergField[],
-): value is readonly IcebergField[] {
-  return Array.isArray(value);
-}
-
-export function icebergSourceOptions(
-  options: IcebergSourceOptions | readonly IcebergField[],
-  legacy: IcebergSourceOptions,
-): IcebergSourceOptions {
-  return isFieldList(options) ? { ...legacy, fields: options } : options;
 }
 
 function collectorProgram(): URL | undefined {
@@ -186,7 +176,7 @@ function scanOptions(
 function countReader(
   table: IcebergScanTable,
   { snapshot }: IcebergProjection,
-): TableProvider['countRows'] {
+): TableProviderOptimizationCapabilities['countRows'] {
   const count = table.countRows?.bind(table);
   if (!count) {
     return;
@@ -329,7 +319,7 @@ function metadataSource(
   table: IcebergScanTable,
   name: IcebergMetadataTable,
   selection?: IcebergSnapshotSelection,
-): TableProvider | undefined {
+): IcebergTableProvider | undefined {
   const metadata = metadataScanTable(table, name, selection);
   if (!metadata) {
     return;
@@ -368,22 +358,31 @@ function namedVersion(
 export function icebergSource(
   table: IcebergScanTable,
   options?: IcebergSourceOptions,
-): TableProvider;
+): IcebergTableProvider;
+/**
+ * @deprecated Pass the projection in the options object's `fields` property.
+ */
 export function icebergSource(
   table: IcebergScanTable,
   fields: readonly IcebergField[],
   options?: IcebergSourceOptions,
-): TableProvider;
+): IcebergTableProvider;
 export function icebergSource(
   table: IcebergScanTable,
-  options: IcebergSourceOptions | readonly IcebergField[] = {},
-  legacy: IcebergSourceOptions = {},
-): TableProvider {
+  optionsOrFields: IcebergSourceOptions | readonly IcebergField[] = {},
+  legacyOptions: IcebergSourceOptions = {},
+): IcebergTableProvider {
+  const isProjection = (
+    value: IcebergSourceOptions | readonly IcebergField[],
+  ): value is readonly IcebergField[] => Array.isArray(value);
+  const options: IcebergSourceOptions = isProjection(optionsOrFields)
+    ? { ...legacyOptions, fields: optionsOrFields }
+    : optionsOrFields;
   const {
     estimatedRows: explicitEstimate,
     fields: projection,
     ...snapshot
-  } = icebergSourceOptions(options, legacy);
+  } = options;
   const available = icebergSourceFields(table, projection);
   const tableFields =
     snapshot.snapshotId !== undefined ||
@@ -404,7 +403,7 @@ export function icebergSource(
     tableFields,
     snapshot,
   );
-  const columns = fields.map((field) => {
+  const columns = fields.map((field): IcebergColumn => {
     const column = icebergColumn(field);
     const distinctValues = field.id === undefined
       ? undefined

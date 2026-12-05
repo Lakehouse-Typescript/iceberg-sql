@@ -154,6 +154,15 @@ function fixture(options: FixtureOptions = {}) {
       edit(editor);
       return table;
     },
+    async removeOrphanFiles(options) {
+      calls.push(['remove-orphans', options]);
+      return {
+        metadataLocation,
+        candidates: ['orphan.parquet'],
+        deleted: ['orphan.parquet'],
+        skipped: [],
+      };
+    },
   };
   return { table, calls, writes, mutations };
 }
@@ -229,6 +238,25 @@ test('forwards Iceberg reads, counts, ranges, metadata and table actions', async
     status: 'applied', metadataLocation: 'metadata-properties',
   });
   assert.equal(provider.estimatedRows, 7);
+
+  const cleanup = await provider.manage?.({
+    type: 'remove-orphan-files',
+    options: { dryRun: true },
+  }, []);
+  assert.deepEqual(cleanup, {
+    status: 'applied',
+    metadataLocation: 'metadata-properties',
+    orphanFileCleanup: {
+      metadataLocation: 'metadata-properties',
+      candidates: ['orphan.parquet'],
+      deleted: ['orphan.parquet'],
+      skipped: [],
+    },
+  });
+  assert.equal(provider.columns.find(({ name }) => name === 'id')?.name, 'id');
+  assert.deepEqual(calls.at(-1), [
+    'remove-orphans', { dryRun: true, signal: undefined },
+  ]);
 
   const mutable = writableIcebergSource(table, { estimatedRows: 20 });
   const mutate = mutable.mutate;

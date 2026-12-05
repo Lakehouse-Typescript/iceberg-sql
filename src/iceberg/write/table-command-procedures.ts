@@ -38,7 +38,7 @@ type ProcedureAction =
   | {
     type: 'remove-orphan-files';
     options: {
-      olderThan?: bigint | undefined;
+      olderThan?: Date | undefined;
       location?: string | undefined;
       dryRun?: boolean | undefined;
     };
@@ -135,6 +135,11 @@ function expireAction(value: ValueOf, time: TimeOf): ProcedureAction {
 function removeOrphansAction(value: ValueOf, time: TimeOf): ProcedureAction {
   const location = value('location');
   const dryRun = value('dry_run');
+  const cutoff = time('older_than');
+  const milliseconds = cutoff === undefined ? undefined : Number(cutoff);
+  const olderThan = milliseconds === undefined
+    ? undefined
+    : new Date(milliseconds);
   if (location !== undefined && typeof location !== 'string') {
     throw invalidArgument('Expected a string for location');
   }
@@ -144,10 +149,19 @@ function removeOrphansAction(value: ValueOf, time: TimeOf): ProcedureAction {
   if (dryRun !== undefined && typeof dryRun !== 'boolean') {
     throw invalidArgument('Expected a boolean for dry_run');
   }
+  if (
+    milliseconds !== undefined &&
+    (!Number.isSafeInteger(milliseconds) ||
+      olderThan?.getTime() !== milliseconds)
+  ) {
+    throw invalidArgument(
+      'older_than must be a timestamp within the supported date range',
+    );
+  }
   return {
     type: 'remove-orphan-files',
     options: {
-      olderThan: time('older_than'),
+      olderThan,
       location,
       dryRun: dryRun ?? false,
     },

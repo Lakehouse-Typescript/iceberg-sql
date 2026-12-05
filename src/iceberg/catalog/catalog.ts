@@ -19,15 +19,21 @@ export interface SqlTableIdentifier {
   readonly name: string;
 }
 
-export interface CatalogTable extends IcebergScanTable {
+export interface SqlCatalogTable extends IcebergScanTable {
   readonly schema: NonNullable<IcebergScanTable['schema']>;
   readonly metadataLocation?: string | undefined;
 }
 
-export interface CatalogView {
+/** @deprecated Use SqlCatalogTable. */
+export type CatalogTable = SqlCatalogTable;
+
+export interface SqlCatalogView {
   readonly metadata: SqlCatalogViewMetadata;
   readonly metadataLocation: string;
 }
+
+/** @deprecated Use SqlCatalogView. */
+export type CatalogView = SqlCatalogView;
 
 export interface SqlCatalogViewMetadata {
   readonly 'view-uuid': string;
@@ -93,14 +99,22 @@ export interface SqlCatalog {
     parent: readonly string[],
     options?: SqlOperationOptions,
   ): Listing<readonly string[]>;
+  iterateNamespaces?(
+    parent: readonly string[],
+    options?: SqlOperationOptions,
+  ): AsyncIterable<readonly string[], unknown, unknown>;
   listTables(
     namespace: readonly string[],
     options?: SqlOperationOptions,
   ): Listing<SqlTableIdentifier>;
+  iterateTables?(
+    namespace: readonly string[],
+    options?: SqlOperationOptions,
+  ): AsyncIterable<SqlTableIdentifier, unknown, unknown>;
   loadTable(
     id: SqlTableIdentifier,
     options?: SqlOperationOptions,
-  ): Promise<CatalogTable>;
+  ): Promise<SqlCatalogTable>;
   dropTable?(
     id: SqlTableIdentifier,
     options?: SqlDropTableOptions,
@@ -108,16 +122,16 @@ export interface SqlCatalog {
   loadView?(
     id: SqlTableIdentifier,
     options?: SqlOperationOptions,
-  ): Promise<CatalogView>;
+  ): Promise<SqlCatalogView>;
   createView?(
     id: SqlTableIdentifier,
     definition: SqlViewDefinition,
     options?: SqlOperationOptions,
-  ): Promise<CatalogView>;
+  ): Promise<SqlCatalogView>;
   createNamespace?(
     namespace: readonly string[],
     options?: SqlOperationOptions,
-  ): unknown;
+  ): void | Promise<void>;
   createTable?(
     id: SqlTableIdentifier,
     definition: SqlTableDefinition,
@@ -137,9 +151,10 @@ export interface SqlCatalog {
   ): Promise<PublishedTable>;
 }
 
-type LocalDefinition = Omit<SqlTableDefinition, 'schema'> & {
-  formatVersion?: IcebergFormatVersion | undefined;
-};
+export type IcebergLocalTableDefinitionOptions =
+  Omit<SqlTableDefinition, 'schema'> & {
+    formatVersion?: IcebergFormatVersion | undefined;
+  };
 export type AppendDraft = {
   append(
     rows: AsyncIterable<IcebergRow, unknown, unknown>,
@@ -151,7 +166,7 @@ export type CreateNamespace = (
   namespace: readonly string[],
   properties?: Record<string, string>,
   options?: SqlOperationOptions,
-) => unknown;
+) => void | Promise<void>;
 
 export interface IcebergLocalCatalog
   extends Omit<
@@ -160,26 +175,26 @@ export interface IcebergLocalCatalog
   > {
   dropTable?(
     id: SqlTableIdentifier,
-    options?: boolean | SqlDropTableOptions,
+    options?: SqlDropTableOptions,
   ): boolean | Promise<boolean>;
   createNamespace?: CreateNamespace;
   createTable(
     id: SqlTableIdentifier,
     schema: SqlTableDefinition['schema'],
-    options?: LocalDefinition & SqlOperationOptions,
+    options?: IcebergLocalTableDefinitionOptions & SqlOperationOptions,
   ): Promise<PublishedTable>;
   createTransaction?(
     id: SqlTableIdentifier,
     schema: SqlTableDefinition['schema'],
     work: (transaction: { table: AppendDraft }) => Promise<void>,
-    definition?: LocalDefinition,
+    definition?: IcebergLocalTableDefinitionOptions,
     options?: SqlOperationOptions,
   ): Promise<PublishedTable>;
   createOrReplaceTransaction?(
     id: SqlTableIdentifier,
     schema: SqlTableDefinition['schema'],
     work: (transaction: { table: AppendDraft }) => Promise<void>,
-    definition?: LocalDefinition,
+    definition?: IcebergLocalTableDefinitionOptions,
     options?: SqlOperationOptions,
   ): Promise<PublishedTable>;
 }
@@ -187,7 +202,7 @@ export interface IcebergLocalCatalog
 function localDefinition({
   properties,
   ...definition
-}: Omit<SqlTableDefinition, 'schema'>): LocalDefinition {
+}: Omit<SqlTableDefinition, 'schema'>): IcebergLocalTableDefinitionOptions {
   const raw = properties?.['format-version'];
   const formatVersion = raw === undefined ? undefined : Number(raw);
   if (
@@ -214,20 +229,31 @@ export function icebergLocalCatalog(
     catalog.createOrReplaceTransaction?.bind(catalog);
   const loadView = catalog.loadView?.bind(catalog);
   const createView = catalog.createView?.bind(catalog);
+  const iterateNamespaces = catalog.iterateNamespaces?.bind(catalog);
+  const iterateTables = catalog.iterateTables?.bind(catalog);
   return {
     listNamespaces: (parent, options) =>
-      catalog.listNamespaces(parent, options),
+      iterateNamespaces
+        ? iterateNamespaces(parent, options)
+        : catalog.listNamespaces(parent, options),
+    ...(iterateNamespaces && {
+      iterateNamespaces: (parent, options) =>
+        iterateNamespaces(parent, options),
+    }),
     listTables: (namespace, options) =>
-      catalog.listTables(namespace, options),
+      iterateTables
+        ? iterateTables(namespace, options)
+        : catalog.listTables(namespace, options),
+    ...(iterateTables && {
+      iterateTables: (namespace, options) => iterateTables(namespace, options),
+    }),
     loadTable: (id, options) => catalog.loadTable(id, options),
     ...(dropTable && {
       async dropTable(id, options) {
         options?.signal?.throwIfAborted();
         const dropped = await dropTable(
           id,
-          options?.purge
-            ? { purge: true, signal: options.signal }
-            : false,
+          { purge: options?.purge ?? false, signal: options?.signal },
         );
         options?.signal?.throwIfAborted();
         return dropped;
@@ -352,6 +378,7 @@ export {
 } from './catalog-v4.ts';
 export type {
   IcebergSqlColumnType,
+  IcebergSqlField,
 } from './catalog-definition.ts';
 export type {
   SqlConstraintEdit,
@@ -360,7 +387,4 @@ export type {
 export type { SqlTableDefinition } from './catalog-definition.ts';
 
 export { icebergRestCatalog } from './catalog-rest.ts';
-export type {
-  IcebergRestCatalog,
-  IcebergRestCatalogOptions,
-} from './catalog-rest.ts';
+export type { IcebergRestCatalog } from './catalog-rest.ts';

@@ -14,8 +14,8 @@ import type {
   Decimal, SqlFile, SqlType, SqlValue, SqlVariant,
 } from '../../values/values.ts';
 import type {
-  Column,
   ColumnVector,
+  IcebergColumn,
   IcebergField,
   IcebergFieldType,
   IcebergNestedType,
@@ -117,7 +117,7 @@ export function icebergColumn({
   required,
   'write-default': writeDefault,
   distinctValues,
-}: IcebergField): Column {
+}: IcebergField): IcebergColumn {
   const nested = icebergNestedType(type);
   return {
     name,

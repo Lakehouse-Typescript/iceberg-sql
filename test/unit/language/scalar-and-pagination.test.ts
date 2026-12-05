@@ -2,16 +2,16 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   decimal,
-  memoryTable,
+  memorySource,
   SqlLimitError,
   SqlSession,
   timestamp,
 } from '../../../src/index.ts';
 import type {
-  Column,
+  IcebergColumn,
   ScanRequest,
   SqlRow,
-  TableProvider,
+  TableProviderWithCapabilities,
 } from '../../../src/index.ts';
 import type { ScopeColumn } from '../../../src/expression/expression.ts';
 import type { Expr } from '../../../src/parser/ast.ts';
@@ -140,7 +140,7 @@ test('maxStringLength applies in VALUES, UNNEST, and join predicates', async () 
 });
 
 test('maxStringLength applies in aggregate and pruned subquery predicates', async () => {
-  const table = memoryTable(
+  const table = memorySource(
     [
       { name: 's', type: 'string' },
       { name: 'n', type: 'integer' },
@@ -182,7 +182,7 @@ test('casts lists, structs and maps to readable SQL strings', async () => {
   ]];
   const sql = new SqlSession().register(
     'complex_values',
-    memoryTable(
+    memorySource(
       [
         { name: 'items', type: 'list' },
         { name: 'record', type: 'struct' },
@@ -423,7 +423,7 @@ test('casts temporal, numeric, boolean, and interval values across types', async
 test('rejects unsupported CAST targets when the input has no rows', async () => {
   const sql = new SqlSession().register(
     'empty_values',
-    memoryTable([{ name: 'n', type: 'integer' }], []),
+    memorySource([{ name: 'n', type: 'integer' }], []),
   );
   for (const expression of ['CAST(n AS nonsense)', 'TRY_CAST(n AS nonsense)']) {
     await assert.rejects(
@@ -510,7 +510,7 @@ test('keeps only the requested ordered page and preserves encounter order for ti
   ]);
   const sql = new SqlSession().register(
     'scores',
-    memoryTable(
+    memorySource(
       [
         { name: 'id', type: 'integer' },
         { name: 'score', type: 'integer' },
@@ -546,13 +546,13 @@ test('merges bounded scan partitions using hidden sort keys and stable ties befo
     { id: [1, 2, 3, 4, 5], score: [7, 9, 9, 6, 5] },
     { id: [6, 7, 8, 9, 10], score: [9, 10, 9, null, 11] },
   ];
-  const columns: readonly Column[] = [
+  const columns: readonly IcebergColumn[] = [
     { name: 'id', type: 'integer', icebergType: 'int' },
     { name: 'score', type: 'integer', icebergType: 'int' },
   ];
   let runs = 0;
-  const provider: TableProvider = {
-    ...memoryTable(
+  const provider: TableProviderWithCapabilities = {
+    ...memorySource(
       columns,
       samples.flatMap(({ id, score }) =>
         id.map((value, index) => [

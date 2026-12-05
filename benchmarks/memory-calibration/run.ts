@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { SqlSession } from '../../src/index.ts';
 import type {
-  Column, ScanRequest, SqlValue, TableProvider,
+  Column, ScanRequest, SqlValue, TableProviderWithCapabilities,
 } from '../../src/index.ts';
 
 type ScenarioName = 'factorized-join' | 'window' | 'correlated-exists';
@@ -97,7 +97,7 @@ function generatedProvider(
   columns: readonly Column[],
   rows: number,
   value: (column: string, row: number) => SqlValue,
-): TableProvider {
+): TableProviderWithCapabilities {
   return {
     columns,
     estimatedRows: rows,

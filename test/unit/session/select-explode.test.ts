@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { memoryTable, SqlSession } from '../../../src/index.ts';
+import { memorySource, SqlSession } from '../../../src/index.ts';
 import type { SqlList, SqlMap } from '../../../src/values/values.ts';
 
 const items: SqlList = { kind: 'list', elements: [3, 4] };
@@ -10,7 +10,7 @@ const attributes: SqlMap = {
 };
 
 function inputSession(): SqlSession {
-  return new SqlSession().register('inputs', memoryTable([
+  return new SqlSession().register('inputs', memorySource([
     {
       name: 'items',
       type: 'list',

@@ -84,6 +84,20 @@ function hasAppend(table: CatalogTable): table is WritableCatalogTable {
   return 'append' in table && typeof table.append === 'function';
 }
 
+type CatalogTableWithCapabilities = CatalogTable & {
+  readonly supportsBranchWrites: boolean;
+  readonly supportsUnmatchedNullMergeKeys: boolean;
+};
+
+function hasCapabilities(
+  table: CatalogTable,
+): table is CatalogTableWithCapabilities {
+  return 'supportsBranchWrites' in table &&
+    typeof table.supportsBranchWrites === 'boolean' &&
+    'supportsUnmatchedNullMergeKeys' in table &&
+    typeof table.supportsUnmatchedNullMergeKeys === 'boolean';
+}
+
 function hasMethod(value: object, name: string): boolean {
   return typeof Object.getOwnPropertyDescriptor(value, name)?.value ===
     'function';
@@ -126,8 +140,8 @@ test('pins REST reads to the metadata returned by a write', async () => {
     createNamespace(namespace, properties, options) {
       creationCalls.push([namespace, properties, options]);
     },
-    async createTable(tableId, definition, options) {
-      creationCalls.push([tableId, definition, options]);
+    async createTable(tableId, schema, options) {
+      creationCalls.push([tableId, schema, options]);
       return { metadata: publishedMetadata };
     },
     createTableAs: writeMethod,
@@ -157,7 +171,14 @@ test('pins REST reads to the metadata returned by a write', async () => {
     compact: writeMethod,
     rewriteManifests: writeMethod,
     expireSnapshots: writeMethod,
-    removeOrphanFiles: writeMethod,
+    async removeOrphanFiles() {
+      return {
+        metadataLocation: 'metadata-v1',
+        candidates: [],
+        deleted: [],
+        skipped: [],
+      };
+    },
     async *scanAppends(_id, options) {
       rangeSettings.push(options);
       yield { path: 'append.parquet' };
@@ -193,11 +214,37 @@ test('pins REST reads to the metadata returned by a write', async () => {
   };
   await rest.createTableAs?.(id, definition, emptyRows(), { signal });
   await rest.createOrReplaceTableAs?.(id, definition, emptyRows(), { signal });
+  const constrainedDefinition: SqlTableDefinition = {
+    ...definition,
+    constraints: [{
+      name: 'items_key',
+      type: 'unique',
+      'field-ids': [1],
+      enforced: true,
+    }],
+  };
+  const createTableAs = rest.createTableAs;
+  assert(createTableAs);
+  await assert.rejects(
+    async () =>
+      createTableAs(id, constrainedDefinition, emptyRows(), { signal }),
+    { sqlCode: 'UNSUPPORTED_FEATURE' },
+  );
+  const createOrReplaceTableAs = rest.createOrReplaceTableAs;
+  assert(createOrReplaceTableAs);
+  await assert.rejects(
+    async () =>
+      createOrReplaceTableAs(
+        id,
+        constrainedDefinition,
+        emptyRows(),
+        { signal },
+      ),
+    { sqlCode: 'UNSUPPORTED_FEATURE' },
+  );
   assert.deepEqual(creationCalls, [
     [['default', 'analytics'], undefined, { signal }],
-    [id, { schema: { type: 'struct', 'schema-id': 0, fields: [] } }, {
-      signal,
-    }],
+    [id, { type: 'struct', 'schema-id': 0, fields: [] }, { signal }],
   ]);
   const loaded = await rest.loadTable(id);
   assert(hasAppend(loaded));
@@ -270,6 +317,49 @@ test('pins REST reads to the metadata returned by a write', async () => {
   ]);
 });
 
+test('prefers writable table handles and uses each committed handle', async () => {
+  const scans: (number | bigint | undefined)[] = [];
+  const counts: (number | bigint | undefined)[] = [];
+  let directWrites = 0;
+  let catalogWrites = 0;
+  const handle = {
+    ...table('committed', 10n, scans, counts),
+    async append(rows: AsyncIterable<IcebergRow, unknown, unknown>) {
+      directWrites++;
+      await Array.fromAsync(rows);
+      return this;
+    },
+    async mergeInto() {
+      return this;
+    },
+  };
+  const catalog: IcebergRestCatalog = {
+    listNamespaces: () => [],
+    listTables: () => [],
+    async loadTable() {
+      return handle;
+    },
+    async append() {
+      catalogWrites++;
+      return { metadata: { 'current-snapshot-id': 11n } };
+    },
+  };
+  const loaded = await icebergRestCatalog(catalog).loadTable(id);
+  assert(hasAppend(loaded));
+  assert(hasCapabilities(loaded));
+  assert.equal(loaded.supportsBranchWrites, true);
+  assert.equal(loaded.supportsUnmatchedNullMergeKeys, true);
+
+  const committed = await loaded.append(emptyRows());
+  assert.equal(directWrites, 1);
+  assert.equal(catalogWrites, 0);
+  assert.equal(committed.schema.fields[0]?.name, 'committed');
+  const rows = await Array.fromAsync(
+    committed.scanColumns({ columns: ['committed'] }),
+  );
+  assert.equal(rows[0]?.columns.committed?.[0], 10n);
+});
+
 test('adapts optional REST view and drop operations with cancellation', async () => {
   const view: CatalogView = {
     metadataLocation: 'view.metadata.json',
@@ -311,6 +401,7 @@ test('adapts optional REST view and drop operations with cancellation', async ()
     async dropTable() {
       calls.push('drop');
       maybeAbort();
+      return true;
     },
     async loadView() {
       calls.push('load-view');
@@ -687,11 +778,11 @@ test('loads one matching state when write metadata cannot pin both schema and sn
   }
 });
 
-test('passes options through non-generator REST namespace listings', async () => {
+test('passes options through REST namespace listings', async () => {
   const calls: unknown[][] = [];
   const catalog: IcebergRestCatalog = {
-    listNamespaces(parent, pageSize, options) {
-      calls.push([parent, pageSize, options]);
+    listNamespaces(parent, options) {
+      calls.push([parent, options]);
       return [['default']];
     },
     listTables: () => [],
@@ -706,5 +797,5 @@ test('passes options through non-generator REST namespace listings', async () =>
     await Array.fromAsync(await rest.listNamespaces([], { signal })),
     [['default']],
   );
-  assert.deepEqual(calls, [[[], undefined, { signal }]]);
+  assert.deepEqual(calls, [[[], { signal }]]);
 });

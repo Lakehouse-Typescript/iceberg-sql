@@ -13,7 +13,7 @@ import {
 } from '../expression/expression.ts';
 import type { ScopeColumn } from '../expression/expression.ts';
 import type { PlanStep, Relation } from '../query-plan/plan.ts';
-import type { Column } from '../table-source/source.ts';
+import type { EngineColumn } from '../table-source/source.ts';
 import {
   hasProjectionAggregate, referencedColumns,
 } from '../query/subquery/subquery.ts';
@@ -72,10 +72,10 @@ export function remainingWhere(
 
 export function projectedColumns(
   statement: SelectFromStatement,
-  columns: readonly Column[],
+  columns: readonly EngineColumn[],
   qualifier: string | undefined,
   joinKeys?: ReadonlySet<string>,
-): Column[] {
+): EngineColumn[] {
   if (
     statement.columns?.some(
       ({ expr }) =>

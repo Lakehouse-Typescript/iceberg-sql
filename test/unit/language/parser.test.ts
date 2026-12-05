@@ -5,7 +5,7 @@ import {
   SqlSyntaxError,
   date,
   decimal,
-  memoryTable,
+  memorySource,
 } from '../../../src/index.ts';
 import { parseSql, parseTableIdentifier } from '../../../src/parser/parse.ts';
 import { qualified } from '../../../src/parser/token-parser.ts';
@@ -172,7 +172,7 @@ test('reads signed integer and decimal literals without rounding through Number'
 test('compares exponent-form parameters consistently in equality and IN', async () => {
   const db = new SqlSession().register(
     'orders',
-    memoryTable(
+    memorySource(
       [
         { name: 'id', type: 'bigint' },
         { name: 'amount', type: 'decimal' },
@@ -269,7 +269,7 @@ test('parses quantified comparisons and rejects an unknown IS test', () => {
 test('keeps keyword identifiers and SQL text inside quotes and comments distinct', async () => {
   const db = new SqlSession().register(
     'Sales."Archive"',
-    memoryTable(
+    memorySource(
       [
         { name: 'SALE`ID', type: 'integer' },
         { name: 'select', type: 'string' },
@@ -323,7 +323,7 @@ test('preserves alias case and uses Spark literal and predicate precedence', asy
 test('binds schema-qualified columns to the registered schema', async () => {
   const db = new SqlSession().register(
     'lake.orders',
-    memoryTable([{ name: 'id', type: 'integer' }], [[3]]),
+    memorySource([{ name: 'id', type: 'integer' }], [[3]]),
   );
   assert.deepEqual(
     (await db.query('SELECT lake.orders.id FROM lake.orders')).rows,

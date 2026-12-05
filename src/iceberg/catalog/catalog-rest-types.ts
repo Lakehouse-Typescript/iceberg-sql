@@ -4,6 +4,8 @@ import type {
   Listing,
   PublishedTable,
   SqlCatalog,
+  SqlCatalogTable,
+  SqlDropTableOptions,
   SqlOperationOptions,
   SqlReplacePartitionsOptions,
   SqlWriteOptions,
@@ -16,6 +18,7 @@ import type {
   NativePositionDelete,
   NativeRow,
   NativeUpdate,
+  IcebergMutationTable,
 } from '../write/row-mutations.ts';
 import type { IcebergMetadataTable } from '../scan/metadata-table-source.ts';
 import type { IcebergPredicate } from '../../table-source/scan-predicate.ts';
@@ -30,50 +33,67 @@ import type {
   CompactOptions,
   ExpireOptions,
   RemoveOrphanFilesOptions,
+  RemoveOrphanFilesResult,
   RewriteOptions,
   SchemaEdit,
 } from '../write/table-command.ts';
 import type { SqlConstraintEdit } from './catalog-v4.ts';
 
-type MetadataOptions = IcebergSnapshotSelection & SqlOperationOptions;
+export type IcebergRestOrphanFileCleanupOptions =
+  RemoveOrphanFilesOptions;
+
+export type IcebergRestTable = SqlCatalogTable &
+  Partial<IcebergMutationTable>;
 
 export interface IcebergRestCatalog
   extends Omit<
     SqlCatalog,
-    'listNamespaces' | 'listTables' | 'createNamespace' | 'dropTable'
+    | 'listNamespaces'
+    | 'listTables'
+    | 'createNamespace'
+    | 'createTable'
+    | 'dropTable'
   > {
   readonly supportsUnmatchedNullMergeKeys?: boolean | undefined;
   listNamespaces(
     parent: readonly string[],
-    pageSize?: number,
     options?: SqlOperationOptions,
   ): Listing<readonly string[]>;
   listTables(
     namespace: readonly string[],
     options?: SqlOperationOptions,
   ): Listing<SqlTableIdentifier>;
+  loadTable(
+    id: SqlTableIdentifier,
+    options?: SqlOperationOptions,
+  ): Promise<IcebergRestTable>;
   createNamespace?: CreateNamespace;
   dropTable?(
     id: SqlTableIdentifier,
-    purge?: boolean,
-    options?: SqlOperationOptions,
-  ): Promise<void>;
+    options?: SqlDropTableOptions,
+  ): Promise<boolean>;
+  createTable?(
+    id: SqlTableIdentifier,
+    schema: SqlTableDefinition['schema'],
+    options?: Omit<SqlTableDefinition, 'schema' | 'constraints'> &
+      SqlOperationOptions,
+  ): Promise<PublishedTable>;
   createTransaction?(
     id: SqlTableIdentifier,
-    definition: SqlTableDefinition,
+    definition: Omit<SqlTableDefinition, 'constraints'>,
     work: (transaction: AppendDraft) => Promise<void>,
     options?: SqlOperationOptions,
   ): Promise<PublishedTable>;
   createOrReplaceTransaction?(
     id: SqlTableIdentifier,
-    definition: SqlTableDefinition,
+    definition: Omit<SqlTableDefinition, 'constraints'>,
     work: (transaction: AppendDraft) => Promise<void>,
     options?: SqlOperationOptions,
   ): Promise<PublishedTable>;
   scanMetadata?(
     id: SqlTableIdentifier,
     name: IcebergMetadataTable,
-    options?: MetadataOptions,
+    options?: IcebergSnapshotSelection & SqlOperationOptions,
   ): AsyncIterable<object, unknown, unknown>;
   scanAppends?(
     id: SqlTableIdentifier,
@@ -181,6 +201,6 @@ export interface IcebergRestCatalog
   ): Promise<PublishedTable>;
   removeOrphanFiles?(
     id: SqlTableIdentifier,
-    options?: RemoveOrphanFilesOptions,
-  ): Promise<PublishedTable>;
+    options?: IcebergRestOrphanFileCleanupOptions,
+  ): Promise<RemoveOrphanFilesResult>;
 }
