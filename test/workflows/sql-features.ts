@@ -111,11 +111,13 @@ export const sqlFeatures: Workflow[] = [
             't.id IN (1, 2) AND t.amount IS DISTINCT FROM NULL',
         );
         assert(updated.kind === 'write');
+        assert.equal(updated.operation, 'update');
         assert(updated.metadataLocation);
         const deleted = await db.execute(
           'DELETE FROM orders WHERE id <=> 3 AND amount IS DISTINCT FROM 8.50',
         );
         assert(deleted.kind === 'write');
+        assert.equal(deleted.operation, 'delete');
         assert.equal(deleted.rowsAffected, undefined);
         const merged = await db.execute(
           'MERGE INTO lake.app.orders t\n' +
@@ -130,6 +132,7 @@ export const sqlFeatures: Workflow[] = [
             'DELETE',
         );
         assert(merged.kind === 'write');
+        assert.equal(merged.operation, 'merge');
         assert.equal(merged.rowsAffected, undefined);
         await rows(
           db,
@@ -334,6 +337,7 @@ export const sqlFeatures: Workflow[] = [
           "'east' AS region",
       );
       assert(result.kind === 'write');
+      assert.equal(result.operation, 'overwrite');
       assert.equal(result.rowsWritten, 1n);
       await rows(db, 'SELECT id, region FROM refresh ORDER BY id', [
         [1n, 'west'],
@@ -353,10 +357,13 @@ export const sqlFeatures: Workflow[] = [
           'FROM refresh WHERE FALSE',
       );
       assert.equal(empty.metadataLocation, result.metadataLocation);
-      await assert.rejects(
-        db.execute('INSERT OVERWRITE refresh SELECT * FROM refresh'),
-        /Expected PARTITIONS/,
+      const wholeTable = await db.execute(
+        "INSERT OVERWRITE refresh SELECT 4 AS id, 'north' AS region",
       );
+      assert(wholeTable.kind === 'write');
+      assert.equal(wholeTable.operation, 'overwrite');
+      assert.equal(wholeTable.rowsWritten, 1n);
+      await rows(db, 'SELECT id, region FROM refresh', [[4n, 'north']]);
       registerWritable(db, 'unpartitioned', lake.latest);
       await assert.rejects(
         db.execute(

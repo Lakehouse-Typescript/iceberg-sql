@@ -371,11 +371,8 @@ test('encodes MERGE source keys and delegates all matched action forms', async (
   }]);
 });
 
-test('handles nullable MERGE keys only when the table advertises support', async () => {
-  const target: IcebergMutationTable = {
-    ...table(),
-    supportsUnmatchedNullMergeKeys: true,
-  };
+test('uses the native MERGE contract for unmatched nullable keys', async () => {
+  const target = table();
   let input: NativeRow | undefined;
   target.mergeInto = async (rows, options) => {
     input = (await Array.fromAsync(rows))[0];
@@ -401,7 +398,10 @@ test('handles nullable MERGE keys only when the table advertises support', async
     },
   });
 
-  const unsupported = table();
+  const unsupported: IcebergMutationTable = {
+    ...table(),
+    supportsUnmatchedNullMergeKeys: false,
+  };
   unsupported.mergeInto = async (rows) => {
     await Array.fromAsync(rows);
     return unsupported;

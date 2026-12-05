@@ -241,6 +241,12 @@ function boundReferenceFieldType(
   if (bound !== undefined) {
     return bound;
   }
+  if (
+    expression.dateFallback &&
+    !findColumnAccess(context.columns, expression)
+  ) {
+    return 'date';
+  }
   const { column } = columnAccess(context.columns, expression);
   return column.icebergFieldType ?? column.icebergType;
 }

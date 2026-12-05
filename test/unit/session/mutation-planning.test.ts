@@ -439,7 +439,10 @@ test('rejects invalid MERGE keys, duplicate assignments, and omitted required fi
     provider,
     [],
     sourceRelation(),
-  ), { sqlCode: 'INVALID_ARGUMENT' });
+  ), {
+    sqlCode: 'INVALID_ARGUMENT',
+    message: /cannot compare string with integer exactly/,
+  });
 
   const sameSide = mutation(
     'MERGE INTO target t USING (SELECT 2 AS id) s ON t.id = t.label ' +

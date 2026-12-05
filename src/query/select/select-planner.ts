@@ -11,6 +11,7 @@ import {
   readColumn,
   windowExpressions,
 } from '../../expression/expression.ts';
+import { findColumnAccess } from '../../expression/expression-columns.ts';
 import type {
   ExpressionContext, ScopeColumn, SubqueryExpression,
 } from '../../expression/expression.ts';
@@ -232,7 +233,11 @@ export function prepareSelect(
         slot,
       };
     }
-    if (!aggregation && !windows && expr.type === 'ref') {
+    if (
+      !aggregation && !windows && expr.type === 'ref' &&
+      !(expr.dateFallback &&
+        !findColumnAccess(resultContext.columns, expr))
+    ) {
       const access = columnAccess(resultContext.columns, expr);
       return {
         evaluate: readColumn(access),

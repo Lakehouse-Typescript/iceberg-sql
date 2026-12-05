@@ -5,6 +5,7 @@ import {
   compileExpression,
   expressionChildren,
 } from '../../expression/expression.ts';
+import { findColumnAccess } from '../../expression/expression-columns.ts';
 import type { Evaluate, ScopeColumn } from '../../expression/expression.ts';
 import {
   flattenBatches,
@@ -160,6 +161,11 @@ function remapInputs(
   const required = new Set(slots);
   const visit = (expr: Expr): void => {
     if (expr.type === 'ref') {
+      if (
+        expr.dateFallback && !findColumnAccess(source.columns, expr)
+      ) {
+        return;
+      }
       required.add(columnAccess(source.columns, expr).index);
     } else {
       expressionChildren(expr).forEach(visit);

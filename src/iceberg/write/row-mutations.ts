@@ -338,7 +338,10 @@ async function mergeMutation(
           const encoded: EncodedMergeKey = value === null
             ? { value: null, matchable: true }
             : encode(value);
-          if (encoded.value === null && !table.supportsUnmatchedNullMergeKeys) {
+          if (
+            encoded.value === null &&
+            table.supportsUnmatchedNullMergeKeys === false
+          ) {
             throw new SqlError(
               'UNSUPPORTED_FEATURE',
               'This Iceberg table cannot merge unmatched NULL or ' +
