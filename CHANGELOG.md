@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.1 — 2026-12-06
+
+- Support both `iceberg-typescript` 0.4.x and 0.5.x.
+
 ## 0.4.0 — 2026-12-06
 
 - Improve SQL joins, `MERGE`, row mutations, and Iceberg branch and snapshot
