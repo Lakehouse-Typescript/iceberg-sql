@@ -21,6 +21,7 @@ import {
   type SqlValue,
 } from '../../values/values.ts';
 import { evaluatedJoinKey, joinKey } from './join-keys.ts';
+import { isLeftOnlyJoin } from './join-type.ts';
 import type {
   BuildIndex,
   JoinEntry,
@@ -190,13 +191,14 @@ export function matchesRows(
   } = inputs;
   const { project, keys, coercions } = plan;
   const nullBuild = build.columns.map(() => null);
-  const leftOnly = plan.type === 'SEMI JOIN' || plan.type === 'ANTI JOIN';
+  const leftOnly = isLeftOnlyJoin(plan.type);
   const lookup = (row: SqlRow) => {
     if (probeKeyExpressions) {
       const key = evaluatedJoinKey(
         row,
         probeKeyExpressions,
         plan.expressionCoercions,
+        plan.keyNullsMatch,
       );
       return key === null ? undefined : index.get(key);
     }

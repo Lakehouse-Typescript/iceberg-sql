@@ -16,6 +16,11 @@ import type { SqlRow } from '../../values/values.ts';
 import { requireValue } from '../../shared/require-value.ts';
 import { sameIdentifier } from '../../parser/identifiers.ts';
 import {
+  isLeftOnlyJoin,
+  nullExtendsLeftInput,
+  nullExtendsRightInput,
+} from './join-type.ts';
+import {
   cooperativeYield,
   cooperativeYieldInterval,
   cooperativeYieldsEnabled,
@@ -133,15 +138,15 @@ export function scanConditions(
         ...terms,
       );
     }
-    if (join.type === 'RIGHT JOIN' || join.type === 'FULL JOIN') {
+    if (nullExtendsLeftInput(join.type)) {
       for (let left = group; left < index; left++) {
         nullable.add(left);
       }
     }
-    if (join.type === 'LEFT JOIN' || join.type === 'FULL JOIN') {
+    if (nullExtendsRightInput(join.type)) {
       nullable.add(index);
     }
-    if (join.type === 'SEMI JOIN' || join.type === 'ANTI JOIN') {
+    if (isLeftOnlyJoin(join.type)) {
       hidden.add(index);
     }
   }

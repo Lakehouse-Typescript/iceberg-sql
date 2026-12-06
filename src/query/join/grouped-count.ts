@@ -1,7 +1,7 @@
 import {
   columnAccess,
   compileExpression,
-  expressionChildren,
+  expressionReferences,
 } from '../../expression/expression.ts';
 import type { ScopeColumn } from '../../expression/expression.ts';
 import { partitionColumnSource } from '../../iceberg/scan/table-source.ts';
@@ -39,14 +39,11 @@ export async function run(
     compileExpression(expr, input),
   );
   const filterFields = new Set<number>();
-  function references(expr: Expr): void {
-    if (expr.type === 'ref') {
-      filterFields.add(columnAccess(input.columns, expr).index);
-    } else {
-      expressionChildren(expr).forEach(references);
+  for (const expression of input.conditions) {
+    for (const reference of expressionReferences(expression)) {
+      filterFields.add(columnAccess(input.columns, reference).index);
     }
   }
-  input.conditions.forEach(references);
   const slots = [...filterFields];
   const record: SqlValue[] = [];
   const counts = new Map<number | bigint, number>();

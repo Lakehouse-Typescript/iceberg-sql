@@ -18,6 +18,7 @@ import type { IcebergScanTable } from '../../table-source/source.ts';
 import { requireValue } from '../../shared/require-value.ts';
 import type { AlterTableStatement, Expr } from '../../parser/ast.ts';
 import { sameIdentifier } from '../../parser/identifiers.ts';
+import { uniqueMatch } from '../../shared/unique-match.ts';
 import type { SqlRow } from '../../values/values.ts';
 import {
   minimumIcebergFormatVersion,
@@ -143,7 +144,7 @@ function editPartitions(
   const selected = typeof drop === 'object' && drop !== null
     ? partitionField(drop, schema.fields)
     : undefined;
-  const matches = current.filter((field) => {
+  const removed = uniqueMatch(current, (field) => {
     if (field.transform === 'void' || drop === undefined) {
       return false;
     }
@@ -155,16 +156,14 @@ function editPartitions(
       : field['source-ids'].length === 1 &&
         field['source-ids'][0] === selected?.['source-id'];
     return sameSource && field.transform === selected?.transform;
-  });
-  if (matches.length > 1) {
+  }, () => {
     const label = typeof drop === 'string'
       ? drop
       : `${drop?.transform}(${drop?.source})`;
-    throw new SqlError(
+    return new SqlError(
       'AMBIGUOUS_COLUMN', `Ambiguous partition field: ${label}`,
     );
-  }
-  const [removed] = matches;
+  });
   if (drop !== undefined && !removed) {
     const label = typeof drop === 'string'
       ? drop
@@ -190,12 +189,26 @@ function referenceSnapshot(
 ): bigint {
   let snapshot = metadata?.['current-snapshot-id'];
   if (version) {
-    const { ref, snapshotId } = snapshotSelection(
+    const selection = snapshotSelection(
       { kind: 'version', value: version },
       parameters,
     );
+    const { ref, snapshotId } = selection;
+    const versionName = 'versionName' in selection
+      ? selection.versionName
+      : undefined;
     if (ref === undefined) {
       snapshot = snapshotId;
+      if (snapshotId !== undefined && versionName !== undefined) {
+        const known = metadata?.snapshots?.some((entry) =>
+          BigInt(entry['snapshot-id']) === snapshotId) ?? true;
+        if (
+          !known && metadata?.refs &&
+          Object.hasOwn(metadata.refs, versionName)
+        ) {
+          snapshot = metadata.refs[versionName]?.['snapshot-id'];
+        }
+      }
     } else if (ref !== 'main') {
       const refs = metadata?.refs;
       snapshot =

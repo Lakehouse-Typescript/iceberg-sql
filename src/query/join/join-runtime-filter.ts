@@ -19,6 +19,9 @@ import {
   standardRuntimeFilterKeyCap,
 } from './join-keys.ts';
 import type { BuildIndex, JoinInputPlan } from './join-execution.ts';
+import {
+  addMemoryTrackedSetValue,
+} from '../../runtime/working-memory.ts';
 import type { MemoryReservation } from '../../runtime/working-memory.ts';
 import { memoryEstimateBytes } from '../../runtime/memory-estimates.ts';
 
@@ -127,17 +130,11 @@ function keyMembers(
     if (Array.isArray(bucket)) {
       for (const entry of bucket) {
         const key = hashKey(joinValue(entry.row, slot));
-        if (!members.has(key)) {
-          memory?.value(key, memoryEstimateBytes.hashEntryKey);
-          members.add(key);
-        }
+        addMemoryTrackedSetValue(members, key, memory);
       }
     } else {
       const key = hashKey(joinValue(bucket.row, slot));
-      if (!members.has(key)) {
-        memory?.value(key, memoryEstimateBytes.hashEntryKey);
-        members.add(key);
-      }
+      addMemoryTrackedSetValue(members, key, memory);
     }
     if (members.size > maximum) {
       break;

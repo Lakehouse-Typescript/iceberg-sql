@@ -34,6 +34,7 @@ import {
 } from './join-runtime-filter.ts';
 import { requireValue } from '../../shared/require-value.ts';
 import { memoryEstimateBytes } from '../../runtime/memory-estimates.ts';
+import { isLeftOnlyJoin } from './join-type.ts';
 import {
   comparisonCoercion,
   equal,
@@ -58,6 +59,7 @@ export interface JoinExecutionPlan {
   readonly coercions: readonly (ComparisonCoercion | undefined)[] | undefined;
   readonly leftKeyExpressions?: readonly Evaluate[] | undefined;
   readonly rightKeyExpressions?: readonly Evaluate[] | undefined;
+  readonly keyNullsMatch?: readonly boolean[] | undefined;
   readonly expressionCoercions?:
     readonly (ComparisonCoercion | undefined)[] | undefined;
   readonly predicates: readonly Evaluate[];
@@ -164,6 +166,7 @@ async function buildIndex(
             row,
             inputs.buildKeyExpressions,
             plan.expressionCoercions,
+            plan.keyNullsMatch,
           )
         : joinKey(row, buildKeys, plan.coercions);
     }
@@ -333,7 +336,7 @@ async function prepare(
   const { probe, keepProbe } = inputs;
   const { all, index } = await buildIndex(plan, inputs, signal, memory);
   const match = matcher(plan, inputs);
-  const column = plan.type === 'SEMI JOIN' || plan.type === 'ANTI JOIN'
+  const column = isLeftOnlyJoin(plan.type)
     ? undefined
     : columnProbeKey(
         inputs,
@@ -366,7 +369,7 @@ export function executeJoin(plan: JoinExecutionPlan) {
   const operator = hasHashKeys(plan.keys, plan.leftKeyExpressions)
     ? 'HashJoin'
     : 'NestedLoopJoin';
-  const leftOnly = plan.type === 'SEMI JOIN' || plan.type === 'ANTI JOIN';
+  const leftOnly = isLeftOnlyJoin(plan.type);
   const factorizedRows = leftOnly ? undefined : factorizedAggregateRows(plan);
   const factorizedGroups = leftOnly
     ? undefined

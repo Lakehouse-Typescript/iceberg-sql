@@ -15,7 +15,12 @@ import {
   decimalTypeName,
 } from '../../values/decimal-type.ts';
 import { joinColumn, joinValue } from './join-keys.ts';
-import { identifierKey } from '../../parser/identifiers.ts';
+import { hasDuplicateIdentifiers } from '../../parser/identifiers.ts';
+import {
+  isLeftOnlyJoin,
+  nullExtendsLeftInput,
+  nullExtendsRightInput,
+} from './join-type.ts';
 
 export interface NamedJoinColumns {
   readonly names: readonly string[];
@@ -99,7 +104,7 @@ export function namedJoinColumns(
         .map(({ name }) => name),
     ),
   ];
-  if (new Set(names.map(identifierKey)).size !== names.length) {
+  if (hasDuplicateIdentifiers(names)) {
     throw invalidArgument('Duplicate column in JOIN USING');
   }
   if (!names.length) {
@@ -126,7 +131,7 @@ export function namedJoinColumns(
     checkComparable(leftType, rightType);
     return pair;
   });
-  if (join.type === 'SEMI JOIN' || join.type === 'ANTI JOIN') {
+  if (isLeftOnlyJoin(join.type)) {
     return {
       names,
       pairs,
@@ -140,8 +145,8 @@ export function namedJoinColumns(
   const nullExtend = (slot: number, column: ScopeColumn): ScopeColumn => {
     const rightSide = slot >= left.length;
     const nullable = rightSide
-      ? join.type === 'LEFT JOIN' || join.type === 'FULL JOIN'
-      : join.type === 'RIGHT JOIN' || join.type === 'FULL JOIN';
+      ? nullExtendsRightInput(join.type)
+      : nullExtendsLeftInput(join.type);
     return nullable
       ? {
           ...column,

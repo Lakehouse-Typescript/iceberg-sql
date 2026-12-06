@@ -39,6 +39,7 @@ type JoinInput = Pick<Relation, 'columns' | 'estimatedRows'>;
 export interface JoinKeyExpressions {
   readonly left: Expr;
   readonly right: Expr;
+  readonly nullsMatch?: boolean | undefined;
 }
 
 export function keyExpressionsFor(
@@ -48,7 +49,10 @@ export function keyExpressionsFor(
 ): JoinKeyExpressions[] {
   const keys: JoinKeyExpressions[] = [];
   for (const test of tests) {
-    if (test.type !== 'binary' || test.op !== '=') {
+    if (
+      test.type !== 'binary' ||
+      (test.op !== '=' && test.op !== 'IS NOT DISTINCT FROM')
+    ) {
       continue;
     }
     const candidates: readonly (readonly [Expr, Expr])[] = [
@@ -74,7 +78,11 @@ export function keyExpressionsFor(
         firstUsesLeft && !firstUsesRight &&
         secondUsesRight && !secondUsesLeft
       ) {
-        keys.push({ left: first, right: second });
+        keys.push({
+          left: first,
+          right: second,
+          ...(test.op === 'IS NOT DISTINCT FROM' && { nullsMatch: true }),
+        });
         break;
       }
     }
@@ -140,14 +148,15 @@ export function joinKey(
   row: SqlRow,
   columns: readonly number[],
   coercions?: readonly (ComparisonCoercion | undefined)[],
+  nullsMatch?: readonly boolean[],
 ): HashKey | null {
   const [first, second] = columns;
   if (first !== undefined && columns.length === 1) {
     const value = joinValue(row, first);
     const type = coercions?.[0];
-    return value === null
+    return value === null && !nullsMatch?.[0]
       ? null
-      : hashKey(type ? promoteValue(value, type) : value);
+      : hashKey(value === null || !type ? value : promoteValue(value, type));
   }
   if (
     first !== undefined &&
@@ -157,23 +166,40 @@ export function joinKey(
   ) {
     const left = joinValue(row, first),
       right = joinValue(row, second);
-    return left === null || right === null ? null : pairHashKey(left, right);
+    if (
+      (left === null && !nullsMatch?.[0]) ||
+      (right === null && !nullsMatch?.[1])
+    ) {
+      return null;
+    }
+    return left === null || right === null
+      ? rowKey([left, right])
+      : pairHashKey(left, right);
   }
   const values = columns.map((column, index) => {
     const value = joinValue(row, column);
     const type = coercions?.[index];
-    return type ? promoteValue(value, type) : value;
+    return value === null || !type ? value : promoteValue(value, type);
   });
-  return values.includes(null) ? null : rowKey(values);
+  const hasUnmatchedNull = values.some((value, index) =>
+    value === null && !nullsMatch?.[index]
+  );
+  return hasUnmatchedNull ? null : rowKey(values);
 }
 
 export function evaluatedJoinKey(
   row: SqlRow,
   evaluators: readonly Evaluate[],
   coercions: readonly (ComparisonCoercion | undefined)[] | undefined,
+  nullsMatch?: readonly boolean[],
 ): HashKey | null {
   const values = evaluators.map((evaluate) => evaluate(row));
-  return joinKey(values, values.map((_value, index) => index), coercions);
+  return joinKey(
+    values,
+    values.map((_value, index) => index),
+    coercions,
+    nullsMatch,
+  );
 }
 
 export function hasHashKeys(

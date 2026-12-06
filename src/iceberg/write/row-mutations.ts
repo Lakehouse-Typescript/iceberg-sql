@@ -1,5 +1,5 @@
 import {
-  getSqlErrorCode, invalidArgument, SqlError,
+  invalidArgument, isInvalidValueError, SqlError,
 } from '../../shared/errors.ts';
 import type {
   IcebergAppendTable,
@@ -18,6 +18,8 @@ import { equal, valueType } from '../../values/values.ts';
 import type { SqlRow, SqlType, SqlValue } from '../../values/values.ts';
 import { requireValue } from '../../shared/require-value.ts';
 import { convertIcebergField, icebergColumn } from '../scan/read-values.ts';
+import { memoryEstimateBytes } from '../../runtime/memory-estimates.ts';
+import { workingMemory } from '../../runtime/working-memory.ts';
 import type {
   IcebergField,
   IcebergScanOptions,
@@ -128,11 +130,7 @@ function bindMergeKey(
     try {
       encoded = write(name, value);
     } catch (error) {
-      const code = getSqlErrorCode(error);
-      if (
-        numeric &&
-        (code === 'INVALID_ARGUMENT' || code === 'NUMERIC_OUT_OF_RANGE')
-      ) {
+      if (numeric && isInvalidValueError(error)) {
         return { value: null, matchable: false };
       }
       throw error;
@@ -216,52 +214,62 @@ async function deleteMutation(
     );
   }
   const positions: NativePositionDelete[] = [];
-  for await (const batch of table.scanColumns({
-    columns: [...selected, '_file', '_pos'],
-    ...readOptions,
-  })) {
-    readOptions.signal?.throwIfAborted();
-    const paths = requireValue(
-      batch.columns._file,
-      'Iceberg scan omitted file paths',
-      'INVALID_RESPONSE',
-    );
-    const offsets = requireValue(
-      batch.columns._pos,
-      'Iceberg scan omitted row positions',
-      'INVALID_RESPONSE',
-    );
-    for (let index = 0; index < batch.rowCount; index++) {
-      const row: NativeRow = Object.fromEntries(
-        selected.map((name) => [
-          name,
-          requireValue(
-            batch.columns[name],
-            `Iceberg scan omitted column ${name}`,
-            'INVALID_RESPONSE',
-          )[index],
-        ]),
+  const memory = workingMemory(readOptions.signal)?.reserve('Delete positions');
+  try {
+    memory?.adjust(memoryEstimateBytes.container);
+    for await (const batch of table.scanColumns({
+      columns: [...selected, '_file', '_pos'],
+      ...readOptions,
+    })) {
+      readOptions.signal?.throwIfAborted();
+      const paths = requireValue(
+        batch.columns._file,
+        'Iceberg scan omitted file paths',
+        'INVALID_RESPONSE',
       );
-      const sqlRow = sql(row);
-      await request.prepare?.(sqlRow, readOptions.signal);
-      if (!request.where.evaluate(sqlRow)) {continue;}
-      const path = paths[index];
-      const position = offsets[index];
-      if (
-        typeof path !== 'string' ||
-        (typeof position !== 'number' && typeof position !== 'bigint')
-      ) {
-        throw new SqlError(
-          'INVALID_RESPONSE',
-          'Iceberg scan returned an invalid row position',
+      const offsets = requireValue(
+        batch.columns._pos,
+        'Iceberg scan omitted row positions',
+        'INVALID_RESPONSE',
+      );
+      for (let index = 0; index < batch.rowCount; index++) {
+        const row: NativeRow = Object.fromEntries(
+          selected.map((name) => [
+            name,
+            requireValue(
+              batch.columns[name],
+              `Iceberg scan omitted column ${name}`,
+              'INVALID_RESPONSE',
+            )[index],
+          ]),
         );
+        const sqlRow = sql(row);
+        await request.prepare?.(sqlRow, readOptions.signal);
+        if (!request.where.evaluate(sqlRow)) {continue;}
+        const path = paths[index];
+        const position = offsets[index];
+        if (
+          typeof path !== 'string' ||
+          (typeof position !== 'number' && typeof position !== 'bigint')
+        ) {
+          throw new SqlError(
+            'INVALID_RESPONSE',
+            'Iceberg scan returned an invalid row position',
+          );
+        }
+        memory?.row(
+          [path, position],
+          memoryEstimateBytes.container + memoryEstimateBytes.rowReference,
+        );
+        positions.push({ path, position });
       }
-      positions.push({ path, position });
     }
+    return positions.length
+      ? await deletePositions.call(table, positions, writeOptions)
+      : table;
+  } finally {
+    memory?.release();
   }
-  return positions.length
-    ? deletePositions.call(table, positions, writeOptions)
-    : table;
 }
 
 function updateMutation(

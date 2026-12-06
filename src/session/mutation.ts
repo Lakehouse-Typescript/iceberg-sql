@@ -1,4 +1,5 @@
 import { invalidArgument, SqlError } from '../shared/errors.ts';
+import { hasDuplicateIdentifiers } from '../parser/identifiers.ts';
 import {
   columnIndex, compileExpression, compilePredicate,
   findColumnAccess,
@@ -70,7 +71,7 @@ export type MutationRequest = (
 };
 
 function unique(names: readonly string[]): void {
-  if (new Set(names).size !== names.length) {
+  if (hasDuplicateIdentifiers(names)) {
     throw invalidArgument('Mutation target columns must be unique');
   }
 }
@@ -207,9 +208,11 @@ function merge(
   const matchedClauses = statement.actions.filter(
     ({ match }) => match === 'matched',
   );
-  const targetFilter = mergeTargetFilter(
-    statement.on, target, source.columns, parameters,
-  );
+  const targetFilter = statement.actions.some(
+    ({ match }) => match === 'by-source',
+  )
+    ? undefined
+    : mergeTargetFilter(statement.on, target, source.columns, parameters);
   const matches: {
     test: Evaluate | undefined;
     apply(row: SqlRow): RowAction;

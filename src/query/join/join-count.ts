@@ -14,9 +14,9 @@ import { joinColumn, joinValue } from './join-keys.ts';
 import { requireValue } from '../../shared/require-value.ts';
 import { memoryEstimateBytes } from '../../runtime/memory-estimates.ts';
 import {
-  hasExplicitWorkingMemoryLimit,
   workingMemory,
 } from '../../runtime/working-memory.ts';
+import type { MemoryReservation } from '../../runtime/working-memory.ts';
 import {
   cooperativeYield,
   cooperativeYieldDue,
@@ -40,6 +40,44 @@ function safeCountCondition(
 }
 
 type CountBatches = AsyncIterable<RowBatch<CountedRow>, void, unknown>;
+
+function reserveJoinCountMemory(signal?: AbortSignal) {
+  const memory = workingMemory(signal)?.reserve('LeftJoinCount');
+  let released = false;
+  return {
+    memory,
+    release() {
+      if (!released) {
+        released = true;
+        memory?.release();
+      }
+    },
+  };
+}
+
+function addJoinedCount(
+  counts: Map<HashKey, number | bigint>,
+  key: HashKey,
+  amount: number,
+  memory: MemoryReservation | undefined,
+): void {
+  const previous = counts.get(key) ?? 0;
+  if (!counts.has(key)) {
+    memory?.value(key, memoryEstimateBytes.hashEntryKey);
+    memory?.adjust(memoryEstimateBytes.hashEntryValue);
+  }
+  if (typeof previous === 'bigint') {
+    counts.set(key, previous + BigInt(amount));
+    return;
+  }
+  const total = previous + amount;
+  counts.set(
+    key,
+    Number.isSafeInteger(total)
+      ? total
+      : BigInt(previous) + BigInt(amount),
+  );
+}
 
 function countedRows(
   left: Relation,
@@ -88,14 +126,7 @@ async function countLeftJoinFromColumns(
   maxStringLength: number | undefined,
   signal: AbortSignal | undefined,
 ): Promise<CountBatches | undefined> {
-  const memory = workingMemory(signal)?.reserve('LeftJoinCount');
-  let released = false;
-  const release = () => {
-    if (!released) {
-      released = true;
-      memory?.release();
-    }
-  };
+  const { memory, release } = reserveJoinCountMemory(signal);
   try {
     const input = right.columnBatches?.(signal);
     if (!input) {
@@ -130,21 +161,7 @@ async function countLeftJoinFromColumns(
         ) {
           continue;
         }
-        const group = hashKey(key.get(index));
-        const previous = counts.get(group) ?? 0;
-        if (!counts.has(group)) {
-          memory?.value(group, memoryEstimateBytes.hashEntryKey);
-          memory?.adjust(memoryEstimateBytes.hashEntryValue);
-        }
-        if (typeof previous === 'bigint') {
-          counts.set(group, previous + 1n);
-        } else {
-          const total = previous + 1;
-          counts.set(
-            group,
-            Number.isSafeInteger(total) ? total : BigInt(total),
-          );
-        }
+        addJoinedCount(counts, hashKey(key.get(index)), 1, memory);
       }
     }
     return countedRows(left, leftKey, counts, signal, release);
@@ -167,14 +184,7 @@ async function countLeftJoinRows(
   maxStringLength: number | undefined,
   signal: AbortSignal | undefined,
 ): Promise<CountBatches | undefined> {
-  const memory = workingMemory(signal)?.reserve('LeftJoinCount');
-  let released = false;
-  const release = () => {
-    if (!released) {
-      released = true;
-      memory?.release();
-    }
-  };
+  const { memory, release } = reserveJoinCountMemory(signal);
   try {
     const input: GroupedCountInput = {
       columns: right.columns,
@@ -195,24 +205,8 @@ async function countLeftJoinRows(
       signal?.throwIfAborted();
       memory?.adjust(keys.byteLength + rows.byteLength);
       for (const [index, value] of keys.entries()) {
-        const key = hashKey(value);
-        const previous = counts.get(key) ?? 0;
-        if (!counts.has(key)) {
-          memory?.value(key, memoryEstimateBytes.hashEntryKey);
-          memory?.adjust(memoryEstimateBytes.hashEntryValue);
-        }
         const amount = requireValue(rows[index], 'Missing joined row count');
-        if (typeof previous === 'bigint') {
-          counts.set(key, previous + BigInt(amount));
-        } else {
-          const total = previous + amount;
-          counts.set(
-            key,
-            Number.isSafeInteger(total)
-              ? total
-              : BigInt(previous) + BigInt(amount),
-          );
-        }
+        addJoinedCount(counts, hashKey(value), amount, memory);
       }
     }
     return countedRows(left, leftKey, counts, signal, release);
@@ -260,7 +254,7 @@ export function countLeftJoin(
   return {
     leftWidth: left.columns.length,
     count(column, signal) {
-      if (hasExplicitWorkingMemoryLimit(signal) || !worker || !run) {
+      if (workingMemory(signal) || !worker || !run) {
         return countLeftJoinFromColumns(
           left,
           right,

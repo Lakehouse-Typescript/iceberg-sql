@@ -2,7 +2,7 @@ import type { Expr, Join, JoinType } from '../../parser/ast.ts';
 import {
   compileExpression,
   compilePredicate,
-  expressionChildren,
+  expressionReferences,
   expressionType,
   findColumnIndex,
 } from '../../expression/expression.ts';
@@ -24,12 +24,13 @@ import { namedJoinColumns } from './join-output.ts';
 import type { NamedJoinColumns } from './join-output.ts';
 import { countLeftJoin } from './join-count.ts';
 import { executeJoin } from './join-execution.ts';
+import {
+  isLeftOnlyJoin,
+  nullExtendsLeftInput,
+  nullExtendsRightInput,
+} from './join-type.ts';
 
 const unpreservedJoinBuildCostRatio = 4;
-
-function leftOnlyJoin(type: JoinType): boolean {
-  return type === 'SEMI JOIN' || type === 'ANTI JOIN';
-}
 
 export function explicitJoin(
   left: Relation,
@@ -86,7 +87,8 @@ function joinConditions(
             }];
       });
   const hasExpressionKey = keyExpressions.some(
-    ({ left, right }) => left.type !== 'ref' || right.type !== 'ref',
+    ({ left, right, nullsMatch }) =>
+      nullsMatch || left.type !== 'ref' || right.type !== 'ref',
   );
   const leftKeyExpressions = hasExpressionKey
     ? keyExpressions.map(({ left }) => compileExpression(left, leftContext))
@@ -129,6 +131,9 @@ function joinConditions(
     predicates,
     leftKeyExpressions,
     rightKeyExpressions,
+    keyNullsMatch: hasExpressionKey
+      ? keyExpressions.map(({ nullsMatch }) => nullsMatch ?? false)
+      : undefined,
     expressionCoercions,
     coercions: types.some(Boolean) ? types : undefined,
   };
@@ -140,19 +145,16 @@ function predicateInputSlots(
 ): number[] | undefined {
   const slots = new Set<number>();
   let complete = true;
-  function visit(expression: Expr): void {
-    if (expression.type === 'ref') {
-      const slot = findColumnIndex(columns, expression);
+  for (const expression of expressions) {
+    for (const reference of expressionReferences(expression)) {
+      const slot = findColumnIndex(columns, reference);
       if (slot < 0) {
         complete = false;
       } else {
         slots.add(slot);
       }
-      return;
     }
-    expressionChildren(expression).forEach(visit);
   }
-  expressions.forEach(visit);
   return complete ? [...slots] : undefined;
 }
 
@@ -163,7 +165,7 @@ function projection(
   named: NamedJoinColumns | undefined,
   required?: ReadonlySet<ScopeColumn>,
 ) {
-  const leftOnly = leftOnlyJoin(type);
+  const leftOnly = isLeftOnlyJoin(type);
   const output = leftOnly ? columns.slice(0, leftWidth) : columns;
   const retained =
     required &&
@@ -187,8 +189,8 @@ function projection(
   const nullable = visible.map((column, index) => {
     const position = kept?.[index] ?? index;
     const nullExtended = position < leftWidth
-      ? type === 'RIGHT JOIN' || type === 'FULL JOIN'
-      : type === 'LEFT JOIN' || type === 'FULL JOIN';
+      ? nullExtendsLeftInput(type)
+      : nullExtendsRightInput(type);
     return nullExtended
       ? {
           ...column,
@@ -280,6 +282,7 @@ export function joinRelations(
     coercions,
     leftKeyExpressions,
     rightKeyExpressions,
+    keyNullsMatch,
     expressionCoercions,
   } = joinConditions(
     left,
@@ -297,7 +300,7 @@ export function joinRelations(
     named,
     required,
   );
-  const leftOnly = leftOnlyJoin(type);
+  const leftOnly = isLeftOnlyJoin(type);
   const preserveLeft = type === 'LEFT JOIN' || type === 'FULL JOIN' ||
     leftOnly;
   const preserveRight = type === 'RIGHT JOIN' || type === 'FULL JOIN';
@@ -340,6 +343,7 @@ export function joinRelations(
     coercions,
     leftKeyExpressions,
     rightKeyExpressions,
+    keyNullsMatch,
     expressionCoercions,
     predicates,
     predicateSlots: predicateInputSlots(residual, input),

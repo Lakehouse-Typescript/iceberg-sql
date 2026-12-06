@@ -16,7 +16,10 @@ import type {
   SqlRow,
   SqlValue,
 } from '../../values/values.ts';
-import { workingMemory } from '../../runtime/working-memory.ts';
+import {
+  addMemoryTrackedSetValue,
+  workingMemory,
+} from '../../runtime/working-memory.ts';
 import type { MemoryReservation } from '../../runtime/working-memory.ts';
 import {
   cooperativeYield,
@@ -397,11 +400,7 @@ function addDistinctValues(
   memory: MemoryReservation | undefined,
 ): void {
   for (const key of source.keys()) {
-    if (result.distinct.has(key)) {
-      continue;
-    }
-    memory?.value(key, memoryEstimateBytes.hashEntryKey);
-    result.distinct.add(key);
+    addMemoryTrackedSetValue(result.distinct, key, memory);
   }
 }
 
