@@ -6,6 +6,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { median } from '../common/statistics.ts';
+import { isRecord } from '../common/fixture-data.ts';
 import { SqlSession } from '../../src/index.ts';
 import type {
   Column, ScanRequest, SqlValue, TableProviderWithCapabilities,
@@ -44,10 +45,6 @@ interface Sample {
   maxRssGrowthBytes: number;
   heapUsedBeforeQueryBytes: number;
   heapUsedAfterQueryBytes: number;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 function isScenarioName(value: unknown): value is ScenarioName {
