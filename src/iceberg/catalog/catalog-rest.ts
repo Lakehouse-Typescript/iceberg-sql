@@ -1,6 +1,7 @@
 import { isWholeHistoryMetadataTable } from '../scan/metadata-table-source.ts';
 import { runWithAbortSignal } from '../../shared/abortable.ts';
 import { catalogListings } from './catalog-listing.ts';
+import { abortableViews } from './catalog-views.ts';
 import type {
   AppendDraft,
   PublishedTable,
@@ -218,8 +219,6 @@ export function icebergRestCatalog(
   const createTable = catalog.createTable;
   const { createTableAs, createOrReplaceAs } = tableAsAdapters(catalog);
   const dropTable = catalog.dropTable?.bind(catalog);
-  const loadView = catalog.loadView?.bind(catalog);
-  const createView = catalog.createView?.bind(catalog);
   return {
     ...catalogListings(catalog),
     ...(dropTable && {
@@ -256,22 +255,7 @@ export function icebergRestCatalog(
     }),
     ...(createTableAs && { createTableAs }),
     ...(createOrReplaceAs && { createOrReplaceTableAs: createOrReplaceAs }),
-    ...(loadView && {
-      loadView(id, options) {
-        return runWithAbortSignal(
-          options?.signal,
-          () => loadView(id, options),
-        );
-      },
-    }),
-    ...(createView && {
-      createView(id, definition, options) {
-        return runWithAbortSignal(
-          options?.signal,
-          () => createView(id, definition, options),
-        );
-      },
-    }),
+    ...abortableViews(catalog),
     async loadTable(id, options) {
       return wrapTable(catalog, id, await catalog.loadTable(id, options));
     },

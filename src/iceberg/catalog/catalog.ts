@@ -1,5 +1,6 @@
 import { invalidArgument } from '../../shared/errors.ts';
 import { runWithAbortSignal } from '../../shared/abortable.ts';
+import { abortableViews } from './catalog-views.ts';
 import { isSupportedIcebergFormatVersion } from '../format-version.ts';
 import { catalogListings } from './catalog-listing.ts';
 import type { IcebergFormatVersion } from '../format-version.ts';
@@ -252,8 +253,6 @@ export function icebergLocalCatalog(
     catalog.createOrReplaceTransaction?.bind(catalog);
   const createTableAs = localTableAs(createTransaction);
   const createOrReplaceTableAs = localTableAs(createOrReplaceTransaction);
-  const loadView = catalog.loadView?.bind(catalog);
-  const createView = catalog.createView?.bind(catalog);
   return {
     ...catalogListings(catalog),
     loadTable: (id, options) => catalog.loadTable(id, options),
@@ -265,26 +264,6 @@ export function icebergLocalCatalog(
             id,
             { purge: options?.purge ?? false, signal: options?.signal },
           ),
-        );
-      },
-    }),
-    ...(loadView && {
-      loadView(id: SqlTableIdentifier, options?: SqlOperationOptions) {
-        return runWithAbortSignal(
-          options?.signal,
-          () => loadView(id, options),
-        );
-      },
-    }),
-    ...(createView && {
-      createView(
-        id: SqlTableIdentifier,
-        definition: SqlViewDefinition,
-        options?: SqlOperationOptions,
-      ) {
-        return runWithAbortSignal(
-          options?.signal,
-          () => createView(id, definition, options),
         );
       },
     }),
@@ -302,6 +281,7 @@ export function icebergLocalCatalog(
     },
     ...(createTableAs && { createTableAs }),
     ...(createOrReplaceTableAs && { createOrReplaceTableAs }),
+    ...abortableViews(catalog),
   };
 }
 
