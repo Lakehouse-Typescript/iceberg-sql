@@ -1,11 +1,12 @@
 # Changelog
 
-## 0.3.1 — 2026-12-06
+## 0.4.0 — 2026-12-06
 
 - Improve SQL joins, `MERGE`, row mutations, and Iceberg branch and snapshot
   selection.
 - Keep Iceberg position-delete reads within configured query memory limits.
 - Clarify the API guide and improve expression and temporal handling.
+- Require `iceberg-typescript` 0.4.x for package interoperability.
 
 ## 0.3.0 — 2026-12-05
 
