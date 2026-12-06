@@ -18,11 +18,11 @@ On this page
 ## Run the workflows
 
 Use Node.js 22.15 or later. From a local copy of this repository, install
-`iceberg-typescript@0.3.0` in a separate folder before running the examples.
+`iceberg-typescript@0.4.0` in a separate folder before running the examples.
 
 ```sh
 npm ci
-npm install --prefix .benchmark/iceberg-deps iceberg-typescript@0.3.0
+npm install --prefix .benchmark/iceberg-deps iceberg-typescript@0.4.0
 iceberg_table_module=$(
   cd .benchmark/iceberg-deps &&
     node -p "require.resolve('iceberg-typescript/table')"
