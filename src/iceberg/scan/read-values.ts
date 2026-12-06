@@ -22,6 +22,7 @@ import type {
 } from '../../table-source/source.ts';
 import { orderedStruct } from '../../values/struct-order.ts';
 import { timestamp } from '../../values/timestamp.ts';
+import { isTimestampType } from '../../values/temporal-types.ts';
 
 const decimalVectorCacheCapacity = 128;
 const decimalVectorCacheHitLimit = 128;
@@ -354,7 +355,7 @@ function convertIcebergScalar(
   if (type === 'decimal' && typeof value === 'string') {
     return decimal(value);
   }
-  if (type === 'timestamp' || type === 'timestamptz') {
+  if (isTimestampType(type)) {
     if (isIcebergInteger(value)) {
       return timestamp(
         BigInt(value) * (nanoseconds ? 1n : nanosecondsPerMicrosecond),

@@ -19,7 +19,6 @@ import { icebergScanMetadataFields } from './scan-metadata-columns.ts';
 import { SqlError } from '../../shared/errors.ts';
 import { requireValue } from '../../shared/require-value.ts';
 import {
-  hasExplicitWorkingMemoryLimit,
   workingMemory,
 } from '../../runtime/working-memory.ts';
 import { memoryEstimateBytes } from '../../runtime/memory-estimates.ts';
@@ -184,7 +183,7 @@ function countReader(
   return async function ({ where, signal, telemetry }: CountRequest) {
     const icebergWhere = where && requireIcebergPredicate(where);
     if (
-      !hasExplicitWorkingMemoryLimit(signal) && where &&
+      !workingMemory(signal) && where &&
       'predicates' in where &&
       table.exactColumnPredicates &&
       table.runLocalColumnPartitions &&

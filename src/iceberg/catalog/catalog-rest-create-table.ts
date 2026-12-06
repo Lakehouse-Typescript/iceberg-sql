@@ -15,6 +15,8 @@ type TransactionCreator = (
   options?: SqlOperationOptions,
 ) => Promise<PublishedTable>;
 
+type TableAsOperation = NonNullable<SqlCatalog['createTableAs']>;
+
 interface TableAsCatalog {
   createTableAs?: SqlCatalog['createTableAs'];
   createTransaction?: TransactionCreator;
@@ -25,44 +27,44 @@ interface TableAsCatalog {
 export function tableAs(
   catalog: TableAsCatalog,
 ): SqlCatalog['createTableAs'] {
-  if (!catalog.createTableAs && !catalog.createTransaction) {
-    return;
-  }
-  return (id, definition, rows, options) => {
-    if (catalog.createTableAs) {
-      return catalog.createTableAs(id, definition, rows, options);
-    }
-    const createTransaction = requireValue(
-      catalog.createTransaction,
-      'Missing REST create transaction',
-    );
-    return createTransaction.call(
-      catalog,
-      id,
-      definition,
-      async (tableTransaction) => {
-        await tableTransaction.append(rows, options);
-      },
-      options,
-    );
-  };
+  return tableAsOperation(
+    catalog,
+    () => catalog.createTableAs,
+    () => catalog.createTransaction,
+    'Missing REST create transaction',
+  );
 }
 
 export function createOrReplaceTableAs(
   catalog: TableAsCatalog,
 ): SqlCatalog['createOrReplaceTableAs'] {
-  if (!catalog.createOrReplaceTableAs && !catalog.createOrReplaceTransaction) {
+  return tableAsOperation(
+    catalog,
+    () => catalog.createOrReplaceTableAs,
+    () => catalog.createOrReplaceTransaction,
+    'Missing REST create-or-replace transaction',
+  );
+}
+
+function tableAsOperation(
+  catalog: TableAsCatalog,
+  direct: () => TableAsOperation | undefined,
+  transaction: () => TransactionCreator | undefined,
+  missingTransaction: string,
+): TableAsOperation | undefined {
+  if (!direct() && !transaction()) {
     return;
   }
   return (id, definition, rows, options) => {
-    if (catalog.createOrReplaceTableAs) {
-      return catalog.createOrReplaceTableAs(id, definition, rows, options);
+    const directOperation = direct();
+    if (directOperation) {
+      return directOperation.call(catalog, id, definition, rows, options);
     }
-    const transaction = requireValue(
-      catalog.createOrReplaceTransaction,
-      'Missing REST create-or-replace transaction',
+    const createTransaction = requireValue(
+      transaction(),
+      missingTransaction,
     );
-    return transaction.call(
+    return createTransaction.call(
       catalog,
       id,
       definition,

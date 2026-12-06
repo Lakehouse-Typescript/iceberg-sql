@@ -23,7 +23,12 @@ import type {
   PartitionTransform,
 } from '../../parser/ast.ts';
 import type { IcebergPartitionField } from '../table-metadata.ts';
-import { identifierKey, sameIdentifier } from '../../parser/identifiers.ts';
+import {
+  hasDuplicateIdentifiers,
+  identifierKey,
+  sameIdentifier,
+} from '../../parser/identifiers.ts';
+import { uniqueMatch } from '../../shared/unique-match.ts';
 
 const firstIcebergPartitionFieldId = 1_000;
 
@@ -80,10 +85,7 @@ function ids(): () => number {
 }
 
 function validateFieldNames(fields: readonly { name: string }[]): void {
-  if (
-    new Set(fields.map(({ name }) => identifierKey(name))).size !==
-      fields.length
-  ) {
+  if (hasDuplicateIdentifiers(fields.map(({ name }) => name))) {
     throw invalidArgument('Duplicate CREATE TABLE column');
   }
 }
@@ -156,14 +158,14 @@ export function partitionField(
   { transform: op, source, argument, name }: PartitionTransform,
   fields: readonly { name: string; id?: number; type?: IcebergFieldType }[],
 ): IcebergPartitionField & { 'source-id': number } {
-  const matches = fields.filter(({ name }) => sameIdentifier(name, source));
-  if (matches.length > 1) {
-    throw new SqlError(
+  const field = uniqueMatch(
+    fields,
+    ({ name }) => sameIdentifier(name, source),
+    () => new SqlError(
       'AMBIGUOUS_COLUMN',
       `Ambiguous partition source column: ${source}`,
-    );
-  }
-  const [field] = matches;
+    ),
+  );
   if (!field?.id) {
     throw new SqlError(
       'COLUMN_NOT_FOUND',

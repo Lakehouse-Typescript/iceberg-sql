@@ -8,6 +8,7 @@ import {
   signed32Bits,
 } from '../../values/constants.ts';
 import type { DataType } from '../../parser/ast.ts';
+import { isTimestampType } from '../../values/temporal-types.ts';
 
 const icebergFileNestedFieldIdCount = 6;
 
@@ -36,7 +37,7 @@ function icebergSpecialType({ name, modifiers }: DataType):
   if (name === 'decimal' || name === 'numeric') {
     return icebergDecimal(modifiers);
   }
-  if (name === 'timestamp' || name === 'timestamptz') {
+  if (isTimestampType(name)) {
     return icebergTimestamp(name, modifiers);
   }
   if (name === 'fixed') {

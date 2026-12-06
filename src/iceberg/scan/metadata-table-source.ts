@@ -1,4 +1,5 @@
 import { SqlError } from '../../shared/errors.ts';
+import { bytesToHex } from '../../shared/bytes.ts';
 import { requireValue } from '../../shared/require-value.ts';
 import type {
   IcebergFieldType,
@@ -152,8 +153,7 @@ function jsonValue(value: unknown): unknown {
     return String(value);
   }
   if (value instanceof Uint8Array) {
-    return Array.from(value, (byte) => byte.toString(16).padStart(2, '0'))
-      .join('');
+    return bytesToHex(value);
   }
   if (value instanceof Map) {
     const entries: [string, unknown][] = [];

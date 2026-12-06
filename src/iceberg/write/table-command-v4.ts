@@ -14,6 +14,7 @@ import type {
   SqlOperationOptions,
 } from '../catalog/catalog.ts';
 import { sameIdentifier } from '../../parser/identifiers.ts';
+import { uniqueMatch } from '../../shared/unique-match.ts';
 import type {
   IcebergField,
   IcebergScanTable,
@@ -25,9 +26,11 @@ import type {
 import {
   columnDefaultsFormatVersion, defaultIcebergFormatVersion,
 } from '../format-version.ts';
+import { currentSchema } from '../table-metadata.ts';
 import type { IcebergConstraintMetadata } from '../table-metadata.ts';
 import type {
   SchemaEdit,
+  SchemaEditor,
   IcebergTableAdmin,
   TableAction,
 } from './table-command.ts';
@@ -54,22 +57,18 @@ export interface V4ActionResult<T> {
 }
 
 function schemaFields(table: TableSchema) {
-  return table.schema?.fields ??
-    table.metadata?.schemas?.find(
-      ({ 'schema-id': id }) => id === table.metadata?.['current-schema-id'],
-    )?.fields ??
-    table.metadata?.schema?.fields;
+  return table.schema?.fields ?? currentSchema(table.metadata)?.fields;
 }
 
 function resolveSchemaField(
   fields: readonly IcebergField[],
   name: string,
 ): IcebergField | undefined {
-  const matches = fields.filter((field) => sameIdentifier(field.name, name));
-  if (matches.length > 1) {
-    throw new SqlError('AMBIGUOUS_COLUMN', `Ambiguous column: ${name}`);
-  }
-  return matches[0];
+  return uniqueMatch(
+    fields,
+    (field) => sameIdentifier(field.name, name),
+    () => new SqlError('AMBIGUOUS_COLUMN', `Ambiguous column: ${name}`),
+  );
 }
 
 function normalizedSchemaAction(
@@ -297,6 +296,17 @@ function runConstraintAction<T>(
   return table.validateConstraints?.({ names: [action.name], signal });
 }
 
+function setRequiredColumn(edit: SchemaEditor, name: string): void {
+  if (!edit.allowIncompatibleChanges || !edit.requireColumn) {
+    throw new SqlError(
+      'UNSUPPORTED_FEATURE',
+      'This Iceberg table does not support required columns',
+    );
+  }
+  edit.allowIncompatibleChanges();
+  edit.requireColumn(name);
+}
+
 function runColumnTypeOrNullability<T>(
   table: IcebergTableAdmin<T> & TableSchema,
   action: TableAction,
@@ -378,28 +388,16 @@ function runColumnTypeOrNullability<T>(
           }
         }
         options.signal?.throwIfAborted();
-        return await updateSchema((edit) => {
-          if (!edit.allowIncompatibleChanges || !edit.requireColumn) {
-            throw new SqlError(
-              'UNSUPPORTED_FEATURE',
-              'This Iceberg table does not support required columns',
-            );
-          }
-          edit.allowIncompatibleChanges();
-          edit.requireColumn(field.name);
-        }, options);
+        return await updateSchema(
+          (edit) => setRequiredColumn(edit, field.name),
+          options,
+        );
       })();
     }
-    return updateSchema((edit) => {
-      if (!edit.allowIncompatibleChanges || !edit.requireColumn) {
-        throw new SqlError(
-          'UNSUPPORTED_FEATURE',
-          'This Iceberg table does not support required columns',
-        );
-      }
-      edit.allowIncompatibleChanges();
-      edit.requireColumn(field.name);
-    }, options);
+    return updateSchema(
+      (edit) => setRequiredColumn(edit, field.name),
+      options,
+    );
   }
 }
 

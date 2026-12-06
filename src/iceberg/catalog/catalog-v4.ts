@@ -7,6 +7,7 @@ import type {
 import type { Comparison } from '../../table-source/scan-literal.ts';
 import type { Expr, TableConstraintDefinition } from '../../parser/ast.ts';
 import { sameIdentifier } from '../../parser/identifiers.ts';
+import { uniqueMatch } from '../../shared/unique-match.ts';
 import type {
   IcebergField,
   IcebergFieldType,
@@ -48,14 +49,14 @@ function constraintField(
   fields: readonly ConstraintField[],
   name: string,
 ): ConstraintField {
-  const matches = fields.filter((field) => sameIdentifier(field.name, name));
-  if (matches.length > 1) {
-    throw new SqlError(
+  const field = uniqueMatch(
+    fields,
+    (field) => sameIdentifier(field.name, name),
+    () => new SqlError(
       'AMBIGUOUS_COLUMN',
       `Ambiguous constraint column: ${name}`,
-    );
-  }
-  const field = matches[0];
+    ),
+  );
   if (!field) {
     throw new SqlError(
       'COLUMN_NOT_FOUND',
