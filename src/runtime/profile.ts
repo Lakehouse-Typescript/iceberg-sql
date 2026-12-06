@@ -6,6 +6,7 @@ import type {
 } from '../table-source/source.ts';
 import type { SqlRow } from '../values/values.ts';
 import { requireValue } from '../shared/require-value.ts';
+import { isAsyncIterable } from '../shared/async-iterable.ts';
 import { inheritWorkingMemory } from './working-memory.ts';
 import { checkResultRows, inheritScanBudget } from './query-limits.ts';
 import { disableCooperativeYields } from './cooperative.ts';
@@ -276,12 +277,6 @@ export function measureBatches<T>(
       }
     }
   })();
-}
-
-function isAsyncIterable<T>(
-  batch: RowBatch<T>,
-): batch is AsyncIterable<T, unknown, unknown> {
-  return Symbol.asyncIterator in Object(batch);
 }
 
 export async function measureWork<T>(

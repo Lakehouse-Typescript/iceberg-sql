@@ -3,6 +3,7 @@ import { SqlError } from '../../shared/errors.ts';
 import {
   columnAccess,
   expressionChildren,
+  expressionReferences,
   findColumnAccess,
   selectExpressions,
 } from '../../expression/expression.ts';
@@ -189,9 +190,7 @@ export function collect(statement: SelectFromStatement): Subquery[] {
 }
 
 export function refs(expression: Expr): ExprRef[] {
-  return expression.type === 'ref'
-    ? [expression]
-    : expressionChildren(expression).flatMap(refs);
+  return expressionReferences(expression);
 }
 
 export function correlation(

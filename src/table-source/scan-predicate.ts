@@ -1,4 +1,5 @@
-import { getSqlErrorCode, invalidArgument } from '../shared/errors.ts';
+import { invalidArgument, isInvalidValueError } from '../shared/errors.ts';
+import { quoteSqlIdentifier } from '../shared/format.ts';
 import { expressionType, findColumnIndex } from '../expression/expression.ts';
 import type { ScopeColumn } from '../expression/expression.ts';
 import type { BinaryOp, Expr, ExprRef } from '../parser/ast.ts';
@@ -466,8 +467,7 @@ export function translatePredicate(
     );
   } catch (error) {
     // Pushing even part of this filter can change which rows raise an error.
-    const code = getSqlErrorCode(error);
-    if (code !== 'INVALID_ARGUMENT' && code !== 'NUMERIC_OUT_OF_RANGE') {
+    if (!isInvalidValueError(error)) {
       throw error;
     }
   }
@@ -482,7 +482,7 @@ export function explainPredicate(predicate: ScanPredicate): string {
     return `(${predicate.predicates.map(explainPredicate).join(join)})`;
   }
   const column = predicate.column
-    .map((part) => '"' + part.replaceAll('"', '""') + '"')
+    .map(quoteSqlIdentifier)
     .join('.');
   if (predicate.op === 'is-null') {
     return `${column} IS NULL`;

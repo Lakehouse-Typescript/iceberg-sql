@@ -6,7 +6,7 @@ import type { SqlRow } from '../../values/values.ts';
 import { measureBatches, measureRows } from '../../runtime/profile.ts';
 import { cooperativeYieldsDisabled } from '../../runtime/cooperative.ts';
 import { hasScanBudget } from '../../runtime/query-limits.ts';
-import { hasExplicitWorkingMemoryLimit } from '../../runtime/working-memory.ts';
+import { workingMemory } from '../../runtime/working-memory.ts';
 import {
   canonicalDistinctRow, distinctRows, projectRows,
 } from './select-stream.ts';
@@ -28,7 +28,7 @@ function canRunPartitionSort(signal?: AbortSignal): boolean {
   return !signal || (
     cooperativeYieldsDisabled(signal) &&
     !hasScanBudget(signal) &&
-    !hasExplicitWorkingMemoryLimit(signal)
+    !workingMemory(signal)
   );
 }
 

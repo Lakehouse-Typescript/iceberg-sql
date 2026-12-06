@@ -1,10 +1,9 @@
 import type { Expr, ExprCall } from '../../parser/ast.ts';
 import {
-  columnAccess,
   compileExpression,
   expressionChildren,
+  expressionColumnIndices,
   expressionKey,
-  findColumnAccess,
 } from '../../expression/expression.ts';
 import type { ExpressionContext } from '../../expression/expression.ts';
 import type { SqlRow, SqlValue } from '../../values/values.ts';
@@ -81,20 +80,5 @@ export function expressionColumnSlots(
   if (context.computed?.size || context.subqueries?.size) {
     return;
   }
-  const slots = new Set<number>();
-  function visit(expression: Expr): void {
-    if (expression.type === 'ref') {
-      if (
-        expression.dateFallback &&
-        !findColumnAccess(context.columns, expression)
-      ) {
-        return;
-      }
-      slots.add(columnAccess(context.columns, expression).index);
-      return;
-    }
-    expressionChildren(expression).forEach(visit);
-  }
-  expressions.forEach(visit);
-  return [...slots];
+  return expressionColumnIndices(expressions, context.columns);
 }

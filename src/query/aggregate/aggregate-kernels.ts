@@ -29,7 +29,10 @@ import {
 import { asDecimal } from '../../values/values-core.ts';
 import type { SqlType, SqlValue } from '../../values/values.ts';
 import { decimalAggregateType } from '../../values/decimal-type.ts';
-import { valueBytes } from '../../runtime/working-memory.ts';
+import {
+  addMemoryTrackedSetValue,
+  valueBytes,
+} from '../../runtime/working-memory.ts';
 import { memoryEstimateBytes } from '../../runtime/memory-estimates.ts';
 
 interface CountState {
@@ -362,11 +365,9 @@ function listKernel(distinct: boolean): AggregateKernel<Collection> {
       }
       if (state.seen) {
         const key = keyPart(value);
-        if (state.seen.has(key)) {
+        if (!addMemoryTrackedSetValue(state.seen, key, memory)) {
           return;
         }
-        memory?.value(key, memoryEstimateBytes.hashEntryKey);
-        state.seen.add(key);
       }
       memory?.value(value, memoryEstimateBytes.valueSlot);
       state.items.push(value);

@@ -19,6 +19,7 @@ import { sqlNumber } from '../../values/values.ts';
 import { groupingIndicator } from '../aggregate/grouping.ts';
 import { requireValue } from '../../shared/require-value.ts';
 import { sameIdentifier } from '../../parser/identifiers.ts';
+import { uniqueMatch } from '../../shared/unique-match.ts';
 
 const maxInferredRowNumberBound = 1_024;
 
@@ -135,39 +136,22 @@ export function resolveAliasReferences(
   expression: Expr,
   items: readonly SelectedColumn[],
 ): Expr {
-  const hasAliasReference = (value: Expr): boolean =>
-    value.type === 'ref' && !value.table
-      ? items.some(({ alias }) => sameIdentifier(alias?.name, value.name))
-      : expressionChildren(value).some(hasAliasReference);
-  if (!hasAliasReference(expression)) {
-    return expression;
-  }
-  if (expression.type === 'ref' && !expression.table) {
-    return requireValue(
-      aliasReference(expression, items), 'Missing selected alias',
-    );
-  }
-  return mapExpression(expression, (child) =>
-    resolveAliasReferences(child, items),
-  );
+  return resolveAliases(expression, items);
 }
 
 export function resolveHavingAliasReferences(
   expression: Expr,
   items: readonly SelectedColumn[],
 ): Expr {
-  const hasAliasReference = (value: Expr): boolean => {
-    if (isAggregate(value)) {
-      return false;
-    }
-    if (value.type === 'ref' && !value.table) {
-      return items.some(({ alias }) =>
-        sameIdentifier(alias?.name, value.name),
-      );
-    }
-    return expressionChildren(value).some(hasAliasReference);
-  };
-  if (!hasAliasReference(expression)) {
+  return resolveAliases(expression, items, true);
+}
+
+function resolveAliases(
+  expression: Expr,
+  items: readonly SelectedColumn[],
+  skipAggregates = false,
+): Expr {
+  if (!hasAliasReference(expression, items, skipAggregates)) {
     return expression;
   }
   if (expression.type === 'ref' && !expression.table) {
@@ -176,7 +160,25 @@ export function resolveHavingAliasReferences(
     );
   }
   return mapExpression(expression, (child) =>
-    resolveHavingAliasReferences(child, items),
+    resolveAliases(child, items, skipAggregates),
+  );
+}
+
+function hasAliasReference(
+  expression: Expr,
+  items: readonly SelectedColumn[],
+  skipAggregates = false,
+): boolean {
+  if (skipAggregates && isAggregate(expression)) {
+    return false;
+  }
+  if (expression.type === 'ref' && !expression.table) {
+    return items.some(({ alias }) =>
+      sameIdentifier(alias?.name, expression.name),
+    );
+  }
+  return expressionChildren(expression).some((child) =>
+    hasAliasReference(child, items, skipAggregates),
   );
 }
 
@@ -184,16 +186,15 @@ function aliasReference(
   expression: ExprRef,
   items: readonly SelectedColumn[],
 ): Expr | undefined {
-  const matches = items.filter(({ alias }) =>
-    sameIdentifier(alias?.name, expression.name),
-  );
-  if (matches.length > 1) {
-    throw new SqlError(
+  const match = uniqueMatch(
+    items,
+    ({ alias }) => sameIdentifier(alias?.name, expression.name),
+    () => new SqlError(
       'AMBIGUOUS_COLUMN',
       `Ambiguous column: ${expression.name}`,
-    );
-  }
-  return matches[0]?.expr;
+    ),
+  );
+  return match?.expr;
 }
 
 function mapExpression(

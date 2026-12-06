@@ -154,6 +154,20 @@ export class MemoryReservation {
   }
 }
 
+export function addMemoryTrackedSetValue<Value extends SqlValue>(
+  values: Set<Value>,
+  value: Value,
+  memory?: MemoryReservation,
+  overhead = memoryEstimateBytes.hashEntryKey,
+): boolean {
+  if (values.has(value)) {
+    return false;
+  }
+  memory?.value(value, overhead);
+  values.add(value);
+  return true;
+}
+
 const containerBytes = memoryEstimateBytes.container;
 const slotBytes = memoryEstimateBytes.valueSlot;
 

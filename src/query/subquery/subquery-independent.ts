@@ -12,11 +12,8 @@ import type {
 } from './subquery-types.ts';
 import {
   checkComparable,
-  compare,
   comparisonCoercion,
-  equal,
   prepareMembership,
-  promoteValue,
 } from '../../values/values.ts';
 import {
   subqueryMemory, workingMemory,
@@ -26,10 +23,13 @@ import {
   hasProjectionAggregate,
 } from './subquery-expressions.ts';
 import { groupingExpressions } from '../../parser/ast.ts';
-import type { BinaryOp, Expr, SelectStatement } from '../../parser/ast.ts';
+import type {
+  ComparisonOp, Expr, SelectStatement,
+} from '../../parser/ast.ts';
 import type { SqlType, SqlValue } from '../../values/values.ts';
 import { maxInlineMembershipValues } from './subquery-policy.ts';
 import { memoryEstimateBytes } from '../../runtime/memory-estimates.ts';
+import { compareSubqueryValues } from './subquery-comparison.ts';
 
 function checkScalar(relation: Relation): void {
   if (relation.columns.length !== 1) {
@@ -102,37 +102,6 @@ function integerFilter(
   return [...keys];
 }
 
-function quantifiedComparison(
-  op: BinaryOp | undefined,
-  left: SqlValue,
-  right: SqlValue,
-  coercion: ReturnType<typeof comparisonCoercion>,
-): boolean | null {
-  if (left === null || right === null) {
-    return null;
-  }
-  const first = coercion
-    ? requireValue(promoteValue(left, coercion), 'Missing comparison value')
-    : left;
-  const second = coercion
-    ? requireValue(promoteValue(right, coercion), 'Missing comparison value')
-    : right;
-  if (op === '=') {
-    return equal(first, second);
-  }
-  if (op === '!=') {
-    return !equal(first, second);
-  }
-  const order = compare(first, second);
-  switch (op) {
-    case '<': return order < 0;
-    case '<=': return order <= 0;
-    case '>': return order > 0;
-    case '>=': return order >= 0;
-    default: throw invalidArgument(`Unsupported quantified comparison: ${op}`);
-  }
-}
-
 interface MembershipState {
   integerKeys?: (number | bigint)[] | undefined;
   membershipValues?: readonly SqlValue[] | undefined;
@@ -179,7 +148,7 @@ function bindQuantified(
     const probe = requireValue(operand, 'Missing quantified operand')(row);
     let unknown = false;
     for (const value of values) {
-      const match = quantifiedComparison(
+      const match = compareSubqueryValues(
         subquery.comparison, probe, value, coercion,
       );
       if (subquery.kind === 'ANY' && match === true) {

@@ -13,12 +13,7 @@ import type { SqlRows } from './select-stream.ts';
 import type { PreparedSelect, SelectStages } from './select-planner.ts';
 import { projectResult } from './select-sort.ts';
 import { aggregateExecutor } from './select-aggregate.ts';
-import {
-  hasSubqueryExpression,
-  prepareAggregateCallSubqueries,
-  prepareSubqueriesInExpressions,
-  prepareWhereSubqueries,
-} from '../subquery/subquery-evaluate.ts';
+import { hasSubqueryExpression } from '../subquery/subquery-evaluate.ts';
 import { requireValue } from '../../shared/require-value.ts';
 import { puffinDistinctAggregateRow } from './select-runtime-distinct.ts';
 import {
@@ -27,6 +22,13 @@ import {
   prepareWhereRows,
   prepareWindowRows,
 } from './select-runtime-prepare.ts';
+
+function projectionExpressions(selection: PreparedSelect) {
+  return [
+    ...selection.items.map(({ expr }) => expr),
+    ...selection.orderItems.map(({ by }) => by),
+  ];
+}
 
 function filteredInputBatches(
   selection: PreparedSelect,
@@ -42,17 +44,9 @@ function filteredInputBatches(
   );
   const preparedWhere = transformBatches(
     input,
-    (batch) => (async function* () {
-      for await (const row of batch) {
-        signal?.throwIfAborted();
-        await prepareWhereSubqueries(
-          selection.residual,
-          row,
-          selection.context,
-        );
-        yield row;
-      }
-    })(),
+    (batch) => prepareWhereRows(
+      batch, selection.residual, selection.context, signal,
+    ),
     signal,
     coalesce,
   );
@@ -85,23 +79,15 @@ function preparedInputBatches(
   const measured = filteredInputBatches(
     selection, source, predicate, filterStep, signal, coalesce,
   );
-  const expressions = [
-    ...selection.items.map(({ expr }) => expr),
-    ...selection.orderItems.map(({ by }) => by),
-  ];
+  const expressions = projectionExpressions(selection);
   return transformBatches(
     measured,
-    (batch) => (async function* () {
-      for await (const row of batch) {
-        signal?.throwIfAborted();
-        await prepareSubqueriesInExpressions(
-          expressions,
-          row,
-          selection.resultContext,
-        );
-        yield row;
-      }
-    })(),
+    (batch) => prepareProjectionRows(
+      batch,
+      expressions,
+      selection.resultContext,
+      signal,
+    ),
     signal,
     coalesce,
   );
@@ -119,24 +105,13 @@ function preparedAggregateBatches(
   );
   return transformBatches(
     filtered,
-    (batch) => (async function* () {
-      for await (const row of batch) {
-        signal?.throwIfAborted();
-        await prepareSubqueriesInExpressions(
-          selection.grouping.keys,
-          row,
-          selection.context,
-        );
-        for (const call of selection.calls) {
-          await prepareAggregateCallSubqueries(
-            call,
-            row,
-            selection.context,
-          );
-        }
-        yield row;
-      }
-    })(),
+    (batch) => prepareAggregateRows(
+      batch,
+      selection.grouping.keys,
+      selection.calls,
+      selection.context,
+      signal,
+    ),
     signal,
   );
 }
@@ -153,32 +128,9 @@ function preparedWindowBatches(
   );
   return transformBatches(
     filtered,
-    (batch) => (async function* () {
-      for await (const row of batch) {
-        signal?.throwIfAborted();
-        for (const { call, expressions } of selection.windowInputs) {
-          await prepareSubqueriesInExpressions(
-            expressions,
-            row,
-            selection.aggregateContext,
-          );
-          if (call.function.name === 'lead' || call.function.name === 'lag') {
-            await prepareSubqueriesInExpressions(
-              call.args.slice(0, 2),
-              row,
-              selection.aggregateContext,
-            );
-          } else {
-            await prepareAggregateCallSubqueries(
-              call,
-              row,
-              selection.aggregateContext,
-            );
-          }
-        }
-        yield row;
-      }
-    })(),
+    (batch) => prepareWindowRows(
+      batch, selection.windowInputs, selection.aggregateContext, signal,
+    ),
     signal,
   );
 }
@@ -251,7 +203,9 @@ function prepareSelectInputRows(
     hasSubqueryExpression(expression, selection.context),
   );
   const preparedSource = whereNeedsPreparation
-    ? prepareWhereRows(sourceRows, selection.residual, selection.context)
+    ? prepareWhereRows(
+      sourceRows, selection.residual, selection.context, signal,
+    )
     : sourceRows;
   let input = filteredRows(preparedSource, predicate, filterStep, signal);
   const aggregate = aggregateExecutor(selection, stages);
@@ -268,6 +222,7 @@ function prepareSelectInputRows(
         selection.grouping.keys,
         selection.calls,
         selection.context,
+        signal,
       );
     }
     const aggregateBatches = hasSubqueries &&
@@ -286,7 +241,9 @@ function prepareSelectInputRows(
     const expression = selection.havingExpression;
     if (expression &&
       hasSubqueryExpression(expression, selection.aggregateContext)) {
-      input = prepareWhereRows(input, [expression], selection.aggregateContext);
+      input = prepareWhereRows(
+        input, [expression], selection.aggregateContext, signal,
+      );
     }
     input = filteredRows(input, having, havingStep, signal);
   }
@@ -299,7 +256,7 @@ function prepareSelectInputRows(
     );
     if (needsPreparation) {
       input = prepareWindowRows(
-        input, selection.windowInputs, selection.aggregateContext,
+        input, selection.windowInputs, selection.aggregateContext, signal,
       );
     }
     let batches: ReturnType<typeof filteredBatches>;
@@ -361,17 +318,14 @@ function selectRows(
       : prepareSelectInputRows(
         selection, stages, sourceRows, signal, hasSubqueries, maximumRank,
       );
-    const projectionExpressions = [
-      ...selection.items.map(({ expr }) => expr),
-      ...selection.orderItems.map(({ by }) => by),
-    ];
+    const expressions = projectionExpressions(selection);
     if (
-      projectionExpressions.some((expression) =>
+      expressions.some((expression) =>
         hasSubqueryExpression(expression, selection.resultContext),
       )
     ) {
       input = prepareProjectionRows(
-        input, projectionExpressions, selection.resultContext,
+        input, expressions, selection.resultContext,
       );
     }
     const sortBatches = canSortBatches

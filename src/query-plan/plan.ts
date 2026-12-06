@@ -17,7 +17,8 @@ import {
 } from '../runtime/profile.ts';
 import { estimateScanFilterRows } from './filter-estimate.ts';
 import { requireBigint, requireValue } from '../shared/require-value.ts';
-import { hasExplicitWorkingMemoryLimit } from '../runtime/working-memory.ts';
+import { isAsyncIterable } from '../shared/async-iterable.ts';
+import { workingMemory } from '../runtime/working-memory.ts';
 import { recordScannedRows } from '../runtime/query-limits.ts';
 import {
   batchValues,
@@ -29,6 +30,8 @@ import {
   cooperativeYieldInterval,
   cooperativeYieldsEnabled,
 } from '../runtime/cooperative.ts';
+
+export { isAsyncIterable };
 
 export interface PlanStep {
   readonly operator: string;
@@ -125,12 +128,6 @@ export function batchesFor(
   runtimeFilters?: RuntimeFilters,
 ): AsyncIterable<RowBatch, unknown, unknown> | undefined {
   return relation.batches?.(signal, runtimeFilters);
-}
-
-export function isAsyncIterable<Input>(
-  batch: RowBatch<Input>,
-): batch is AsyncIterable<Input, unknown, unknown> {
-  return Symbol.asyncIterator in batch;
 }
 
 export function mapBatch<Input, Output>(
@@ -436,7 +433,7 @@ export function lowerScan({
         ...(predicate && { where: predicate }),
         signal,
         ...(telemetry && { telemetry }),
-        ...(!scanRowsLimited && !hasExplicitWorkingMemoryLimit(signal) &&
+        ...(!scanRowsLimited && !workingMemory(signal) &&
           provider.runColumnPartitions &&
           collectPartitions?.() && { collectPartitions: true }),
       };
@@ -485,7 +482,7 @@ export function lowerScan({
             signal?: AbortSignal,
             profileSteps?: readonly PlanStep[],
           ) {
-            if (hasExplicitWorkingMemoryLimit(signal)) {
+            if (workingMemory(signal)) {
               return Promise.resolve(undefined);
             }
             const runPartitions = requireValue(

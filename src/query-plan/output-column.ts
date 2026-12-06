@@ -6,11 +6,12 @@ import {
 } from '../expression/expression.ts';
 import { valueChoices } from '../expression/expression-float.ts';
 import type { ExpressionContext } from '../expression/expression.ts';
-import { getSqlErrorCode } from '../shared/errors.ts';
+import { isInvalidValueError } from '../shared/errors.ts';
 import { icebergNestedType } from '../iceberg/scan/read-values.ts';
 import type { EngineColumn, IcebergFieldType } from '../table-source/source.ts';
 import type { Expr } from '../parser/ast.ts';
 import { isTimestamp } from '../values/values.ts';
+import { isTimestampType } from '../values/temporal-types.ts';
 import {
   microsecondPrecision, nanosecondsPerMicrosecond,
 } from '../values/constants.ts';
@@ -27,7 +28,7 @@ export function literalStorageType(
   values: readonly SqlValue[],
 ): string | undefined {
   if (
-    (type === 'timestamp' || type === 'timestamptz') &&
+    isTimestampType(type) &&
     values.some(
       (value) =>
         isTimestamp(value) &&
@@ -75,7 +76,7 @@ function storageType(
   }
   if (expr.type === 'cast') {
     const physical = castStorageType(expr, context, type);
-    if (physical || type === 'timestamp' || type === 'timestamptz') {
+    if (physical || isTimestampType(type)) {
       return physical;
     }
   }
@@ -83,7 +84,7 @@ function storageType(
     return literalStorageType(type, [compileExpression(expr, context)([])]);
   }
   if (
-    (type === 'timestamp' || type === 'timestamptz') &&
+    isTimestampType(type) &&
     expr.type === 'binary' &&
     (expr.op === '+' || expr.op === '-')
   ) {
@@ -97,7 +98,7 @@ function choiceStorageType(
   context: ExpressionContext,
   type: SqlType,
 ): string | undefined {
-  if (type !== 'timestamp' && type !== 'timestamptz') {
+  if (!isTimestampType(type)) {
     return;
   }
   const choices = valueChoices(expr);
@@ -113,7 +114,7 @@ function castStorageType(
   type: SqlType,
 ): IcebergFieldType | undefined {
   const { modifiers } = expr.to;
-  if (type === 'timestamp' || type === 'timestamptz') {
+  if (isTimestampType(type)) {
     if (modifiers) {
       return (modifiers[0] ?? 0) > microsecondPrecision
         ? type + '_ns'
@@ -123,8 +124,7 @@ function castStorageType(
       try {
         return literalStorageType(type, [compileExpression(expr, context)([])]);
       } catch (error) {
-        const code = getSqlErrorCode(error);
-        if (code !== 'INVALID_ARGUMENT' && code !== 'NUMERIC_OUT_OF_RANGE') {
+        if (!isInvalidValueError(error)) {
           throw error;
         }
         return;
@@ -153,7 +153,7 @@ function timestampStorageType(
 ): string | undefined {
   for (const operand of choices) {
     const operandType = expressionType(operand, context);
-    if (operandType !== 'timestamp' && operandType !== 'timestamptz') {
+    if (!isTimestampType(operandType)) {
       continue;
     }
     const physical = storageType(operand, context, operandType);

@@ -11,7 +11,7 @@ import type {
   RowKeys,
 } from './subquery-bind-types.ts';
 import {
-  compare, equal, promoteValue, rowKey, truth,
+  rowKey, truth,
 } from '../../values/values.ts';
 import type {
   ComparisonCoercion,
@@ -24,6 +24,7 @@ import {
   cooperativeYieldDue,
 } from '../../runtime/cooperative.ts';
 import { memoryEstimateBytes } from '../../runtime/memory-estimates.ts';
+import { compareSubqueryValues } from './subquery-comparison.ts';
 
 type Comparison = (left: SqlValue, right: SqlValue) => boolean | null;
 
@@ -44,27 +45,10 @@ export function comparisonFor(
   comparison: ComparisonCoercion | undefined,
   operator: CorrelatedExecution['comparisonOperator'],
 ): Comparison {
-  const op = operator ?? '=';
-  return (rawLeft, rawRight) => {
-    if (rawLeft === null || rawRight === null) {
-      return null;
-    }
-    const left = comparison === undefined
-      ? rawLeft
-      : requireValue(promoteValue(rawLeft, comparison), 'Missing value');
-    const right = comparison === undefined
-      ? rawRight
-      : requireValue(promoteValue(rawRight, comparison), 'Missing value');
-    if (op === '=') {return equal(left, right);}
-    if (op === '!=') {return !equal(left, right);}
-    const order = compare(left, right);
-    switch (op) {
-      case '<': return order < 0;
-      case '<=': return order <= 0;
-      case '>': return order > 0;
-      case '>=': return order >= 0;
-    }
-  };
+  return (left, right) =>
+    compareSubqueryValues(
+      operator, left, right, comparison, 'Missing value',
+    );
 }
 
 async function collectCandidates(

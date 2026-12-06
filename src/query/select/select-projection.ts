@@ -1,11 +1,9 @@
 import type { PlanStep, Relation } from '../../query-plan/plan.ts';
 import type { Expr } from '../../parser/ast.ts';
 import {
-  columnAccess,
   compileExpression,
-  expressionChildren,
+  expressionColumnIndices,
 } from '../../expression/expression.ts';
-import { findColumnAccess } from '../../expression/expression-columns.ts';
 import type { Evaluate, ScopeColumn } from '../../expression/expression.ts';
 import {
   flattenBatches,
@@ -159,19 +157,9 @@ function remapInputs(
     return;
   }
   const required = new Set(slots);
-  const visit = (expr: Expr): void => {
-    if (expr.type === 'ref') {
-      if (
-        expr.dateFallback && !findColumnAccess(source.columns, expr)
-      ) {
-        return;
-      }
-      required.add(columnAccess(source.columns, expr).index);
-    } else {
-      expressionChildren(expr).forEach(visit);
-    }
-  };
-  residual.forEach(visit);
+  for (const index of expressionColumnIndices(residual, source.columns)) {
+    required.add(index);
+  }
   if (required.size >= source.columns.length) {
     return;
   }

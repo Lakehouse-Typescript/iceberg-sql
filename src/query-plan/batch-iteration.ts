@@ -6,6 +6,7 @@ import {
 import type { ColumnVector } from '../table-source/source.ts';
 import type { SqlRow, SqlValue } from '../values/values.ts';
 import { requireValue } from '../shared/require-value.ts';
+import { isAsyncIterable } from '../shared/async-iterable.ts';
 
 export function materializeColumnRow(
   vectors: readonly ColumnVector[],
@@ -23,12 +24,6 @@ export function materializeColumnRow(
 type Batch<Input> =
   | Iterable<Input, unknown, unknown>
   | AsyncIterable<Input, unknown, unknown>;
-
-function isAsyncIterable<Input>(
-  batch: Batch<Input>,
-): batch is AsyncIterable<Input, unknown, unknown> {
-  return Symbol.asyncIterator in batch;
-}
 
 export async function visitBatch<Input>(
   batch: Batch<Input>,

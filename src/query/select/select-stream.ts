@@ -11,8 +11,10 @@ import {
 import type { PlanStep, Relation } from '../../query-plan/plan.ts';
 import { measureBatches, measureRows } from '../../runtime/profile.ts';
 import { requireValue } from '../../shared/require-value.ts';
-import { memoryEstimateBytes } from '../../runtime/memory-estimates.ts';
-import { workingMemory } from '../../runtime/working-memory.ts';
+import {
+  addMemoryTrackedSetValue,
+  workingMemory,
+} from '../../runtime/working-memory.ts';
 import {
   cooperativeYield,
   cooperativeYieldInterval,
@@ -171,11 +173,9 @@ export async function* distinctRows<T>(
         await cooperativeYield(signal);
       }
       const key = rowKey(row(item));
-      if (seen.has(key)) {
+      if (!addMemoryTrackedSetValue(seen, key, memory)) {
         continue;
       }
-      memory?.value(key, memoryEstimateBytes.hashEntryKey);
-      seen.add(key);
       yield normalize ? normalize(item) : item;
     }
   } finally {
@@ -220,6 +220,9 @@ export async function* paginate(
   offset: number,
   limit: number,
 ): AsyncGenerator<SqlRow, void, unknown> {
+  if (!limit) {
+    return;
+  }
   let skipped = 0,
     emitted = 0;
   for await (const row of input) {

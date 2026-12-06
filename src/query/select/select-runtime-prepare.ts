@@ -7,40 +7,60 @@ import {
   prepareWhereSubqueries,
 } from '../subquery/subquery-evaluate.ts';
 import type { PreparedSelect } from './select-planner.ts';
-import type { SqlRows } from './select-stream.ts';
 
-export async function* prepareWhereRows(
-  input: SqlRows,
-  expressions: readonly Expr[],
-  context: ExpressionContext,
+type InputRows =
+  | Iterable<SqlRow, unknown, unknown>
+  | AsyncIterable<SqlRow, unknown, unknown>;
+
+type PrepareRow = (row: SqlRow) => Promise<void>;
+
+async function* prepareRows(
+  input: InputRows,
+  prepare: PrepareRow,
+  signal?: AbortSignal,
 ): AsyncGenerator<SqlRow, void, unknown> {
   for await (const row of input) {
-    await prepareWhereSubqueries(expressions, row, context);
+    signal?.throwIfAborted();
+    await prepare(row);
     yield row;
   }
 }
 
-export async function* prepareAggregateRows(
-  input: SqlRows,
+export function prepareWhereRows(
+  input: InputRows,
+  expressions: readonly Expr[],
+  context: ExpressionContext,
+  signal?: AbortSignal,
+): AsyncGenerator<SqlRow, void, unknown> {
+  return prepareRows(
+    input,
+    (row) => prepareWhereSubqueries(expressions, row, context),
+    signal,
+  );
+}
+
+export function prepareAggregateRows(
+  input: InputRows,
   keys: readonly Expr[],
   calls: readonly ExprCall[],
   context: ExpressionContext,
+  signal?: AbortSignal,
 ): AsyncGenerator<SqlRow, void, unknown> {
-  for await (const row of input) {
+  return prepareRows(input, async (row) => {
     await prepareSubqueriesInExpressions(keys, row, context);
     for (const call of calls) {
       await prepareAggregateCallSubqueries(call, row, context);
     }
-    yield row;
-  }
+  }, signal);
 }
 
-export async function* prepareWindowRows(
-  input: SqlRows,
+export function prepareWindowRows(
+  input: InputRows,
   windows: PreparedSelect['windowInputs'],
   context: ExpressionContext,
+  signal?: AbortSignal,
 ): AsyncGenerator<SqlRow, void, unknown> {
-  for await (const row of input) {
+  return prepareRows(input, async (row) => {
     for (const { call, expressions } of windows) {
       await prepareSubqueriesInExpressions(expressions, row, context);
       if (call.function.name === 'lead' || call.function.name === 'lag') {
@@ -51,17 +71,16 @@ export async function* prepareWindowRows(
         await prepareAggregateCallSubqueries(call, row, context);
       }
     }
-    yield row;
-  }
+  }, signal);
 }
 
-export async function* prepareProjectionRows(
-  input: SqlRows,
+export function prepareProjectionRows(
+  input: InputRows,
   expressions: readonly Expr[],
   context: ExpressionContext,
+  signal?: AbortSignal,
 ): AsyncGenerator<SqlRow, void, unknown> {
-  for await (const row of input) {
-    await prepareSubqueriesInExpressions(expressions, row, context);
-    yield row;
-  }
+  return prepareRows(input, (row) => {
+    return prepareSubqueriesInExpressions(expressions, row, context);
+  }, signal);
 }

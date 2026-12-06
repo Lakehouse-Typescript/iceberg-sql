@@ -33,7 +33,9 @@ import { hashKey, keyPart, rowKey, truth } from '../../values/values.ts';
 import type { HashKey, SqlType } from '../../values/values.ts';
 import { isIntervalType } from '../../values/interval.ts';
 import { requireValue } from '../../shared/require-value.ts';
-import { memoryEstimateBytes } from '../../runtime/memory-estimates.ts';
+import {
+  addMemoryTrackedSetValue,
+} from '../../runtime/working-memory.ts';
 import type { MemoryReservation } from '../../runtime/working-memory.ts';
 
 function countValue(state: Accumulator): bigint {
@@ -265,12 +267,7 @@ function addDistinctKey(
   key: HashKey,
   memory?: MemoryReservation,
 ): boolean {
-  if (keys.has(key)) {
-    return false;
-  }
-  memory?.value(key, memoryEstimateBytes.hashEntryKey);
-  keys.add(key);
-  return true;
+  return addMemoryTrackedSetValue(keys, key, memory);
 }
 
 function rowAccumulator(
