@@ -1,6 +1,6 @@
 {
   "name": "iceberg-sql",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Embedded SQL engine for Iceberg tables and in-memory data.",
   "repository": {
     "type": "git",

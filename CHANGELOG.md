@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.1 — 2026-12-06
+
+- Improve SQL joins, `MERGE`, row mutations, and Iceberg branch and snapshot
+  selection.
+- Keep Iceberg position-delete reads within configured query memory limits.
+- Clarify the API guide and improve expression and temporal handling.
+
 ## 0.3.0 — 2026-12-05
 
 - Separate the core table provider from optional optimization, snapshot, and
