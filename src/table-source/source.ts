@@ -8,7 +8,7 @@ import type {
   IcebergSchema, IcebergSnapshotMetadata,
 } from '../iceberg/table-metadata.ts';
 import type { MutationRequest } from '../session/mutation.ts';
-import type { TableAction } from '../iceberg/write/table-command.ts';
+import type { TableAction } from '../table-action.ts';
 import { bindStructOrder } from '../values/struct-order.ts';
 import { requireValue } from '../shared/require-value.ts';
 

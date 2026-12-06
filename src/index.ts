@@ -110,8 +110,8 @@ export type {
   CompactOptions,
   SchemaEdit,
   SchemaEditor,
-  TableAction,
 } from './iceberg/write/table-command.ts';
+export type { TableAction } from './table-action.ts';
 export type {
   IcebergFormatVersion,
   UpgradeableIcebergFormatVersion,

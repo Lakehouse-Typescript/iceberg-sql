@@ -25,8 +25,8 @@ import {
 } from '../format-version.ts';
 import type { UpgradeableIcebergFormatVersion } from '../format-version.ts';
 import { runV4TableAction } from './table-command-v4.ts';
-import type { TableAction } from './table-command-procedures.ts';
-export type { TableAction } from './table-command-procedures.ts';
+import type { TableAction } from '../../table-action.ts';
+export type { TableAction } from '../../table-action.ts';
 export { resolveProcedure } from './table-command-procedures.ts';
 
 export type SchemaEditor = {
