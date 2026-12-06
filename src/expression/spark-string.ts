@@ -7,18 +7,13 @@ import { signed32Bits } from '../values/constants.ts';
 import { requireValue } from '../shared/require-value.ts';
 import { arity, requireType, strict } from './scalar-signature.ts';
 import type { ScalarCall } from './scalar-signature.ts';
-import { castInteger, isList, sqlString, valueType } from '../values/values.ts';
+import { castInteger, isList, valueType } from '../values/values.ts';
 import type { SqlType, SqlValue } from '../values/values.ts';
-import { sparkDoubleString, sparkFloatString } from './expression-cast.ts';
+import { sparkTextTypes, sparkTextValue } from './spark-text.ts';
+import { sparkIntegerTypes } from './spark-scalar-types.ts';
+import { sliceCodePoints } from './string-code-points.ts';
 
-const textTypes = new Set<SqlType>([
-  'string', 'integer', 'bigint', 'decimal', 'double', 'boolean',
-  'date', 'timestamp', 'timestamptz', 'unknown',
-]);
-const textOrList = new Set<SqlType>([...textTypes, 'list']);
-const integerTypes = new Set<SqlType>([
-  'integer', 'bigint', 'string', 'unknown',
-]);
+const textOrList = new Set<SqlType>([...sparkTextTypes, 'list']);
 const textMatches = {
   startswith: String.prototype.startsWith,
   endswith: String.prototype.endsWith,
@@ -39,13 +34,10 @@ function text(
     throw invalidArgument('Expected a string argument');
   }
   const type = declared ?? valueType(value);
-  if (!textTypes.has(type)) {
+  if (!sparkTextTypes.has(type)) {
     throw invalidArgument('Expected a string argument');
   }
-  if (typeof value === 'number' && type === 'double') {
-    return float ? sparkFloatString(value) : sparkDoubleString(value);
-  }
-  return sqlString(value);
+  return sparkTextValue(value, type, float);
 }
 
 function integer(value: ScalarValue | undefined): number {
@@ -63,7 +55,7 @@ function concatWithSeparator(
   if (!separator) {
     throw invalidArgument('CONCAT_WS expects a separator');
   }
-  requireType('concat_ws', [separator], textTypes, 'string separator');
+  requireType('concat_ws', [separator], sparkTextTypes, 'string separator');
   requireType('concat_ws', inputs, textOrList, 'strings or lists');
   return {
     type: 'string',
@@ -271,8 +263,9 @@ function takeSide(input: string, count: number, left: boolean): string {
   if (count <= 0) {
     return '';
   }
-  const points = Array.from(input);
-  return left ? points.slice(0, count).join('') : points.slice(-count).join('');
+  return left
+    ? sliceCodePoints(input, 1, count)
+    : sliceCodePoints(input, -count, count);
 }
 
 function stringSearchCall(
@@ -286,7 +279,7 @@ function stringSearchCall(
     case 'contains':
     case 'instr': {
       arity(name, args, 2);
-      requireType(name, args, textTypes, 'string');
+      requireType(name, args, sparkTextTypes, 'string');
       if (name === 'instr') {
         return strict('integer', ([input, needle]) =>
           position(
@@ -306,8 +299,10 @@ function stringSearchCall(
     case 'locate':
     case 'position':
       arity(name, args, 2, name === 'locate' ? 3 : 2);
-      requireType(name, args.slice(0, 2), textTypes, 'string');
-      requireType(name, args.slice(2), integerTypes, 'integer start position');
+      requireType(name, args.slice(0, 2), sparkTextTypes, 'string');
+      requireType(
+        name, args.slice(2), sparkIntegerTypes, 'integer start position',
+      );
       return strict('integer', ([needle, input, start = 1]) =>
         locate(
           text(input, args[1], floatArguments?.[1]),
@@ -330,8 +325,8 @@ function stringCharacterCall(
     case 'left':
     case 'right':
       arity(name, args, 2);
-      requireType(name, args.slice(0, 1), textTypes, 'string');
-      requireType(name, args.slice(1), integerTypes, 'integer length');
+      requireType(name, args.slice(0, 1), sparkTextTypes, 'string');
+      requireType(name, args.slice(1), sparkIntegerTypes, 'integer length');
       return strict('string', ([input, count]) => {
         const result = takeSide(
           text(input, args[0], floatArguments?.[0]),
@@ -343,7 +338,7 @@ function stringCharacterCall(
       });
     case 'initcap':
       arity(name, args, 1);
-      requireType(name, args, textTypes, 'string');
+      requireType(name, args, sparkTextTypes, 'string');
       return strict('string', ([value]) => {
         const input = text(value, args[0], floatArguments?.[0]).toLowerCase();
         const result = input.replace(
@@ -356,14 +351,14 @@ function stringCharacterCall(
       });
     case 'ascii':
       arity(name, args, 1);
-      requireType(name, args, textTypes, 'string');
+      requireType(name, args, sparkTextTypes, 'string');
       return strict('integer', ([value]) => {
         const input = text(value, args[0], floatArguments?.[0]);
         return input.codePointAt(0) ?? 0;
       });
     case 'chr':
       arity(name, args, 1);
-      requireType(name, args, integerTypes, 'integer');
+      requireType(name, args, sparkIntegerTypes, 'integer');
       return strict('string', ([value]) => {
         const point = integer(value);
         if (point < 0) {
@@ -373,7 +368,7 @@ function stringCharacterCall(
       });
     case 'octet_length':
       arity(name, args, 1);
-      requireType(name, args, textTypes, 'string');
+      requireType(name, args, sparkTextTypes, 'string');
       return strict('integer', ([value]) =>
         new TextEncoder().encode(
           text(value, args[0], floatArguments?.[0]),
@@ -394,9 +389,11 @@ function stringTransformCall(
     case 'lpad':
     case 'rpad':
       arity(name, args, 2, 3);
-      requireType(name, args.slice(0, 1), textTypes, 'string');
-      requireType(name, args.slice(1, 2), integerTypes, 'integer length');
-      requireType(name, args.slice(2), textTypes, 'string padding');
+      requireType(name, args.slice(0, 1), sparkTextTypes, 'string');
+      requireType(
+        name, args.slice(1, 2), sparkIntegerTypes, 'integer length',
+      );
+      requireType(name, args.slice(2), sparkTextTypes, 'string padding');
       return strict('string', ([input, length, fill = ' ']) =>
         pad(
           text(input, args[0], floatArguments?.[0]),
@@ -409,8 +406,8 @@ function stringTransformCall(
       );
     case 'split_part':
       arity(name, args, 3);
-      requireType(name, args.slice(0, 2), textTypes, 'string');
-      requireType(name, args.slice(2), integerTypes, 'integer index');
+      requireType(name, args.slice(0, 2), sparkTextTypes, 'string');
+      requireType(name, args.slice(2), sparkIntegerTypes, 'integer index');
       return strict('string', ([input, delimiter, index]) =>
         splitPart(
           text(input, args[0], floatArguments?.[0]),
@@ -420,7 +417,7 @@ function stringTransformCall(
       );
     case 'translate':
       arity(name, args, 3);
-      requireType(name, args, textTypes, 'string');
+      requireType(name, args, sparkTextTypes, 'string');
       return strict('string', ([input, matching, replacement]) =>
         translate(
           text(input, args[0], floatArguments?.[0]),
@@ -431,8 +428,8 @@ function stringTransformCall(
       );
     case 'repeat':
       arity(name, args, 2);
-      requireType(name, args.slice(0, 1), textTypes, 'string');
-      requireType(name, args.slice(1), integerTypes, 'integer count');
+      requireType(name, args.slice(0, 1), sparkTextTypes, 'string');
+      requireType(name, args.slice(1), sparkIntegerTypes, 'integer count');
       return strict('string', ([input, count]) => {
         const value = text(input, args[0], floatArguments?.[0]);
         const repeat = Math.max(0, integer(count));
@@ -441,20 +438,15 @@ function stringTransformCall(
       });
     case 'substr':
       arity(name, args, 2, 3);
-      requireType(name, args.slice(0, 1), textTypes, 'string');
-      requireType(name, args.slice(1, 3), integerTypes, 'integer');
+      requireType(name, args.slice(0, 1), sparkTextTypes, 'string');
+      requireType(name, args.slice(1, 3), sparkIntegerTypes, 'integer');
       return strict('string', ([input, start, count]) => {
-        const characters = Array.from(
-          text(input, args[0], floatArguments?.[0]),
+        const value = text(input, args[0], floatArguments?.[0]);
+        return sliceCodePoints(
+          value,
+          integer(start),
+          count === undefined ? undefined : integer(count),
         );
-        const position = integer(start);
-        const offset = position < 0
-          ? characters.length + position
-          : Math.max(0, position - 1);
-        const first = Math.max(0, offset);
-        const end = count === undefined ? undefined
-          : Math.max(first, offset + integer(count));
-        return characters.slice(first, end).join('');
       });
     default:
       return undefined;

@@ -1,4 +1,5 @@
 import { invalidArgument, SqlError } from '../shared/errors.ts';
+import { zeroPad } from '../shared/format.ts';
 import { requireValue } from '../shared/require-value.ts';
 import { fixedWidthClockFieldDigits } from '../shared/numeric-constants.ts';
 import {
@@ -104,6 +105,16 @@ export function isCalendarInterval(
   value: SqlInterval,
 ): value is SqlCalendarInterval {
   return value.type === 'calendar_interval';
+}
+
+export function requireStandardInterval(
+  value: SqlInterval,
+  message: string,
+): SqlStandardInterval {
+  if (isCalendarInterval(value)) {
+    throw invalidArgument(message);
+  }
+  return value;
 }
 
 export function toCalendarInterval(value: SqlInterval): SqlCalendarInterval {
@@ -396,11 +407,10 @@ export function formatInterval(value: SqlInterval): string {
     rest %= units[field];
     const digits =
       field === 'hour' || field === 'minute' || field === 'second'
-        ? String(whole).padStart(fixedWidthClockFieldDigits, '0')
+        ? zeroPad(whole, fixedWidthClockFieldDigits)
         : String(whole);
     return field === 'second' && rest
-      ? `${digits}.${String(rest)
-          .padStart(microsecondPrecision, '0')
+      ? `${digits}.${zeroPad(rest, microsecondPrecision)
           .replace(/0+$/, '')}`
       : digits;
   });

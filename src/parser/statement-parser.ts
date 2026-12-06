@@ -170,17 +170,7 @@ export class StatementParser extends StatementAlterParser {
       } else if (statement.location === undefined && this.take('location')) {
         statement.location = this.string();
       } else if (!statement.properties && this.take('tblproperties')) {
-        this.expect('(');
-        const entries = this.list<[string, string]>(() => {
-          const key = this.string();
-          this.expect('=');
-          return [key, this.string()];
-        });
-        this.expect(')');
-        if (new Set(entries.map(([key]) => key)).size !== entries.length) {
-          this.error('Duplicate table property');
-        }
-        statement.properties = Object.fromEntries(entries);
+        statement.properties = this.stringProperties();
       } else {
         if (this.take('as')) {
           statement.source = this.query();

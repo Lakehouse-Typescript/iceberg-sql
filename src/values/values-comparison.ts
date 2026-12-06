@@ -5,6 +5,7 @@ import {
   commonIntervalType,
   convertInterval,
   isCalendarInterval,
+  toCalendarInterval,
 } from './interval.ts';
 import type { SqlValue, SqlRow, ComparisonCoercion } from './values-core.ts';
 import {
@@ -23,6 +24,8 @@ import {
 import { align } from './values-arithmetic.ts';
 import { keyPart } from './values-keys.ts';
 import { structFieldOrder } from './struct-field-order.ts';
+import { compareBytes } from '../shared/bytes.ts';
+import { hasKind } from './value-kind.ts';
 
 type Primitive = string | number | bigint | boolean;
 type NonNull = Exclude<SqlValue, null>;
@@ -34,19 +37,11 @@ function stringOrder(left: string, right: string): number {
   if (left === right || (!surrogate.test(left) && !surrogate.test(right))) {
     return ordered(left, right);
   }
-  return byteOrder(encoder.encode(left), encoder.encode(right)) ||
-    ordered(left, right);
-}
-
-function byteOrder(left: Uint8Array, right: Uint8Array): number {
-  for (let index = 0; index < Math.min(left.length, right.length); index++) {
-    const difference = requireValue(left[index], 'Missing comparison byte') -
-      requireValue(right[index], 'Missing comparison byte');
-    if (difference) {
-      return difference;
-    }
-  }
-  return left.length - right.length;
+  return compareBytes(
+    encoder.encode(left),
+    encoder.encode(right),
+    'Missing comparison byte',
+  ) || ordered(left, right);
 }
 
 function primitiveOrder(left: Primitive, right: Primitive): number {
@@ -71,8 +66,8 @@ function ordered(left: Primitive, right: Primitive): number {
 
 function compareIntervals(left: SqlInterval, right: SqlInterval): number {
   if (isCalendarInterval(left) || isCalendarInterval(right)) {
-    const first = intervalComponents(left);
-    const second = intervalComponents(right);
+    const first = toCalendarInterval(left);
+    const second = toCalendarInterval(right);
     if (first.months !== second.months) {
       return first.months < second.months ? -1 : 1;
     }
@@ -97,17 +92,6 @@ function compareIntervals(left: SqlInterval, right: SqlInterval): number {
     convertInterval(left, type).value,
     convertInterval(right, type).value,
   );
-}
-
-function intervalComponents(value: SqlInterval) {
-  if (isCalendarInterval(value)) {
-    return value;
-  }
-  return value.type === 'interval year' ||
-      value.type === 'interval year to month' ||
-      value.type === 'interval month'
-    ? { months: value.value, days: 0n, microseconds: 0n }
-    : { months: 0n, days: 0n, microseconds: value.value };
 }
 
 function compareDecimals(left: NonNull, right: NonNull): number {
@@ -138,8 +122,7 @@ function compareDecimals(left: NonNull, right: NonNull): number {
 
 function temporalOrder(left: NonNull, right: NonNull): number | undefined {
   if (
-    typeof left === 'object' && left.kind === 'time' &&
-    typeof right === 'object' && right.kind === 'time'
+    hasKind(left, 'time') && hasKind(right, 'time')
   ) {
     return ordered(left.microseconds, right.microseconds);
   }
@@ -165,10 +148,9 @@ function temporalOrder(left: NonNull, right: NonNull): number | undefined {
 
 function compoundOrder(left: NonNull, right: NonNull): number | undefined {
   if (
-    typeof left === 'object' && left.kind === 'binary' &&
-    typeof right === 'object' && right.kind === 'binary'
+    hasKind(left, 'binary') && hasKind(right, 'binary')
   ) {
-    return byteOrder(left.bytes, right.bytes);
+    return compareBytes(left.bytes, right.bytes, 'Missing comparison byte');
   }
   if (isList(left) && isList(right)) {
     return compareRows(left.elements, right.elements);
@@ -215,14 +197,12 @@ export function compare(left: NonNull, right: NonNull): number {
     return primitiveOrder(left, right);
   }
   if (
-    (typeof left === 'object' && left.kind === 'variant') ||
-    (typeof right === 'object' && right.kind === 'variant')
+    hasKind(left, 'variant') || hasKind(right, 'variant')
   ) {
     throw invalidArgument('VARIANT values are not comparable');
   }
   if (
-    (typeof left === 'object' && left.kind === 'file') ||
-    (typeof right === 'object' && right.kind === 'file')
+    hasKind(left, 'file') || hasKind(right, 'file')
   ) {
     throw invalidArgument('FILE values are not comparable');
   }

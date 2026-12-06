@@ -6,6 +6,7 @@ import {
 } from '../values/constants.ts';
 import { invalidArgument } from '../shared/errors.ts';
 import type { Expr, ExprCall } from '../parser/ast.ts';
+import { identifierKey } from '../parser/identifiers.ts';
 import type { SqlValue } from '../values/values.ts';
 import {
   decimal, exactInteger, isDecimal, valueType,
@@ -75,7 +76,7 @@ function decimalChoices(
 function decimalExtractType(
   expression: Extract<Expr, { type: 'extract' }>,
 ): DecimalType | undefined {
-  if (expression.field.name.toLowerCase() !== 'second') {
+  if (identifierKey(expression.field.name) !== 'second') {
     return;
   }
   return { precision: 8, scale: microsecondPrecision };

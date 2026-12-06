@@ -6,6 +6,7 @@ import {
   maximumGroupDepth,
   maximumPatternLength,
   maximumRepetition,
+  RegexParserCursor,
 } from './regex-engine-support.ts';
 import type { Node, Predicate, RegexFlags } from './regex-engine-support.ts';
 import { RegexEscapeParser } from './regex-engine-escapes.ts';
@@ -21,16 +22,14 @@ import {
 } from '../shared/unicode-constants.ts';
 import { requireValue } from '../shared/require-value.ts';
 
-export class Parser {
+export class Parser extends RegexParserCursor {
   readonly groupNames = new Map<string, number>();
-  private index = 0;
   private groupCount = 0;
   private depth = 0;
-  private readonly source: string;
   private flags: RegexFlags;
 
   constructor(source: string, flags: RegexFlags) {
-    this.source = source;
+    super(source);
     this.flags = flags;
     if (source.length > maximumPatternLength) {
       syntax(`Regular expression exceeds ${maximumPatternLength} characters`);
@@ -43,18 +42,6 @@ export class Parser {
       syntax(`Unexpected '${this.peek()}' in regular expression`);
     }
     return { node, groupCount: this.groupCount };
-  }
-
-  private peek(): string | undefined {
-    return this.source[this.index];
-  }
-
-  private take(expected: string): boolean {
-    if (this.peek() !== expected) {
-      return false;
-    }
-    this.index++;
-    return true;
   }
 
   private nextCodePoint(char: string): number {

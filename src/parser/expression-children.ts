@@ -1,4 +1,25 @@
-import type { Expr, ExprCall } from './ast.ts';
+import type {
+  Expr,
+  ExprCall,
+  ExprRef,
+  WindowSpecification,
+} from './ast.ts';
+
+export function windowExpressions(
+  specification?: WindowSpecification,
+): Expr[] {
+  const { partitionBy = [], orderBy = [], frame } = specification ?? {};
+  const frameExpressions = frame
+    ? [frame.start, frame.end].flatMap((bound) =>
+        'offset' in bound ? [bound.offset] : [],
+      )
+    : [];
+  return [
+    ...partitionBy,
+    ...orderBy.map(({ by }) => by),
+    ...frameExpressions,
+  ];
+}
 
 function caseExpressionChildren(
   expression: Extract<Expr, { type: 'case' }>,
@@ -11,18 +32,10 @@ function caseExpressionChildren(
 }
 
 function callExpressionChildren(expression: ExprCall): readonly Expr[] {
-  const frame = expression.over?.frame;
   return [
     ...expression.args,
     ...(expression.filter ? [expression.filter] : []),
-    ...(expression.over?.partitionBy ?? []),
-    ...(expression.over?.orderBy ?? []).map(({ by }) => by),
-    ...(frame?.start && 'offset' in frame.start
-      ? [frame.start.offset]
-      : []),
-    ...(frame?.end && 'offset' in frame.end
-      ? [frame.end.offset]
-      : []),
+    ...windowExpressions(expression.over),
   ];
 }
 
@@ -60,4 +73,17 @@ export function expressionChildren(expression: Expr): readonly Expr[] {
     default:
       return [];
   }
+}
+
+export function expressionReferences(expression: Expr): ExprRef[] {
+  const references: ExprRef[] = [];
+  function visit(current: Expr): void {
+    if (current.type === 'ref') {
+      references.push(current);
+      return;
+    }
+    expressionChildren(current).forEach(visit);
+  }
+  visit(expression);
+  return references;
 }

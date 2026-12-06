@@ -1,10 +1,14 @@
 import { invalidArgument } from '../shared/errors.ts';
+import { zeroPad } from '../shared/format.ts';
+import { escapeRegExp } from '../shared/regexp.ts';
 import { requireValue } from '../shared/require-value.ts';
 import {
   dateParts,
   dayOfYear,
+  isoDayOfWeek,
   makeDate,
 } from '../values/values-date.ts';
+import { isLeapYear } from '../values/gregorian-date.ts';
 import type { SqlDate } from '../values/values-core.ts';
 import { timestampDay, timestampParts } from '../values/timestamp.ts';
 import type { SqlTimestamp } from '../values/timestamp.ts';
@@ -19,6 +23,7 @@ const dayNames = [
   'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday',
   'Sunday',
 ];
+const maximumDateParsingPatternLength = 256;
 
 function monthName(month: number): string {
   return requireValue(monthNames[month - 1], 'Missing month name');
@@ -69,10 +74,6 @@ function parts(pattern: string): PatternPart[] {
   return result;
 }
 
-function pad(value: number, width: number): string {
-  return String(value).padStart(width, '0');
-}
-
 function readDateParts(value: SqlDate | SqlTimestamp) {
   return value.kind === 'date'
     ? { ...dateParts(value), hour: 0, minute: 0, second: 0n }
@@ -85,7 +86,10 @@ export function formatSparkDateTime(
 ): string {
   const fields = readDateParts(value);
   const epochDay = value.kind === 'date' ? value.day : timestampDay(value);
-  const weekday = Number(((BigInt(epochDay) + 3n) % 7n + 7n) % 7n);
+  const date: SqlDate = value.kind === 'date'
+    ? value
+    : { kind: 'date', day: epochDay };
+  const weekday = isoDayOfWeek(date) - 1;
   return parts(pattern).map((part) => {
     if ('literal' in part) {
       return part.literal;
@@ -93,8 +97,8 @@ export function formatSparkDateTime(
     const { token, width } = part;
     switch (token) {
       case 'y':
-        return width === 2 ? pad(fields.year % 100, 2) :
-          String(fields.year).padStart(width, '0');
+        return width === 2 ? zeroPad(fields.year % 100, 2) :
+          zeroPad(fields.year, width);
       case 'M':
         if (width >= 4) {
           return monthName(fields.month);
@@ -102,25 +106,21 @@ export function formatSparkDateTime(
         if (width === 3) {
           return monthName(fields.month).slice(0, 3);
         }
-        return pad(fields.month, width);
-      case 'd': return pad(fields.day, width);
+        return zeroPad(fields.month, width);
+      case 'd': return zeroPad(fields.day, width);
       case 'D': {
-        const date: SqlDate = value.kind === 'date'
-          ? value
-          : { kind: 'date', day: timestampDay(value) };
-        return pad(dayOfYear(date), width);
+        return zeroPad(dayOfYear(date), width);
       }
       case 'E':
         return width >= 4
           ? dayName(weekday)
           : dayName(weekday).slice(0, 3);
-      case 'H': return pad(fields.hour, width);
-      case 'h': return pad((fields.hour + 11) % 12 + 1, width);
-      case 'm': return pad(fields.minute, width);
-      case 's': return pad(Number(fields.second / 1_000_000_000n), width);
+      case 'H': return zeroPad(fields.hour, width);
+      case 'h': return zeroPad((fields.hour + 11) % 12 + 1, width);
+      case 'm': return zeroPad(fields.minute, width);
+      case 's': return zeroPad(Number(fields.second / 1_000_000_000n), width);
       case 'S': {
-        const fraction = String(fields.second % 1_000_000_000n)
-          .padStart(9, '0');
+        const fraction = zeroPad(fields.second % 1_000_000_000n, 9);
         return width <= 9
           ? fraction.slice(0, width)
           : fraction.padEnd(width, '0');
@@ -145,14 +145,30 @@ export function parseSparkDate(
   input: string,
   pattern: string,
 ): SqlDate {
+  if (pattern.length > maximumDateParsingPatternLength) {
+    throw invalidArgument(
+      `Date parsing pattern exceeds ${maximumDateParsingPatternLength} ` +
+        'characters',
+    );
+  }
   const patternParts = parts(pattern);
   let source = '^';
+  const fields = new Set<string>();
   for (const part of patternParts) {
     if ('literal' in part) {
-      source += part.literal.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      source += escapeRegExp(part.literal);
       continue;
     }
     const { token, width } = part;
+    if (width > 4) {
+      throw invalidArgument(
+        `Unsupported date parsing pattern: ${token.repeat(width)}`,
+      );
+    }
+    if (fields.has(token)) {
+      throw invalidArgument(`Duplicate date field in pattern: ${token}`);
+    }
+    fields.add(token);
     if (token === 'y' || token === 'M' || token === 'd' || token === 'D') {
       let digits: string;
       if (token === 'y') {
@@ -172,7 +188,13 @@ export function parseSparkDate(
     );
   }
   source += '$';
-  const match = new RegExp(source).exec(input);
+  let matcher: RegExp;
+  try {
+    matcher = new RegExp(source);
+  } catch (cause) {
+    throw invalidArgument('Invalid date parsing pattern', { cause });
+  }
+  const match = matcher.exec(input);
   if (!match) {
     throw invalidArgument(`Invalid date: ${input}`);
   }
@@ -193,7 +215,7 @@ export function parseSparkDate(
     year += 2000;
   }
   if (parsed.D !== undefined) {
-    const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+    const leap = isLeapYear(BigInt(year));
     if (parsed.D < 1 || parsed.D > (leap ? 366 : 365)) {
       throw invalidArgument(`Invalid date: ${input}`);
     }

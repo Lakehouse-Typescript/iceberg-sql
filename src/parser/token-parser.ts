@@ -151,6 +151,20 @@ export abstract class TokenParser {
     return items;
   }
 
+  protected stringProperties(): Record<string, string> {
+    this.expect('(');
+    const entries = this.list<[string, string]>(() => {
+      const key = this.string();
+      this.expect('=');
+      return [key, this.string()];
+    });
+    this.expect(')');
+    if (new Set(entries.map(([key]) => key)).size !== entries.length) {
+      this.error('Duplicate table property');
+    }
+    return Object.fromEntries(entries);
+  }
+
   protected canName(): boolean {
     const token = this.peek();
     return (

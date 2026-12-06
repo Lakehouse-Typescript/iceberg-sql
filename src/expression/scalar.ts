@@ -27,20 +27,27 @@ import {
   power10,
   roundDecimal,
   signedInteger,
-  sqlString,
 } from '../values/values.ts';
 import type { SqlType, SqlValue } from '../values/values.ts';
 import type { DecimalType } from '../values/decimal-type.ts';
 import type { IcebergFieldType } from '../table-source/source.ts';
 import {
   interval,
-  isCalendarInterval,
   isIntervalType,
+  requireStandardInterval,
 } from '../values/interval.ts';
-import { arity, requireType, strict } from './scalar-signature.ts';
+import {
+  arity,
+  dateTimeInputTypes,
+  numericArgumentTypes,
+  requireType,
+  strict,
+  stringArgumentTypes,
+} from './scalar-signature.ts';
 import type { ScalarCall } from './scalar-signature.ts';
 import { sparkScalar } from './spark-scalar.ts';
-import { sparkDoubleString, sparkFloatString } from './expression-cast.ts';
+import { sparkTextTypes, sparkTextValue } from './spark-text.ts';
+import { floorRemainder } from '../shared/bigint.ts';
 import { jsonScalarCall } from './json-scalar.ts';
 import { requireValue } from '../shared/require-value.ts';
 import {
@@ -49,26 +56,6 @@ import {
 } from '../runtime/limits.ts';
 import { greatestLeastCall } from './scalar-extremum.ts';
 import { collectionLength } from './scalar-collection.ts';
-
-const numeric = new Set<SqlType>([
-  'integer',
-  'bigint',
-  'decimal',
-  'double',
-  'unknown',
-]);
-const text = new Set<SqlType>(['string', 'unknown']);
-const textCoercible = new Set<SqlType>([
-  'string', 'integer', 'bigint', 'decimal', 'double', 'boolean',
-  'date', 'timestamp', 'timestamptz', 'unknown',
-]);
-const temporal = new Set<SqlType>([
-  'timestamp',
-  'timestamptz',
-  'date',
-  'string',
-  'unknown',
-]);
 
 function trim(
   value: string,
@@ -131,6 +118,12 @@ function roundHalfEven(value: ReturnType<typeof decimal>, scale: number) {
     return value;
   }
   const shift = value.scale - scale;
+  const coefficientDigits = (
+    value.coefficient < 0n ? -value.coefficient : value.coefficient
+  ).toString().length;
+  if (shift > coefficientDigits) {
+    return decimal(0n, Math.max(0, scale));
+  }
   const divisor = power10(shift);
   const remainder = value.coefficient % divisor;
   let coefficient = value.coefficient / divisor;
@@ -160,7 +153,7 @@ const truncationUnits: Readonly<Record<string, bigint>> = {
 };
 
 function floor(value: bigint, unit: bigint): bigint {
-  return value - (((value % unit) + unit) % unit);
+  return value - floorRemainder(value, unit);
 }
 
 function truncationTimestamp(value: Exclude<SqlValue, null>) {
@@ -245,14 +238,9 @@ export function concatCall(
     throw invalidArgument('CONCAT expects strings or lists');
   }
   return strict('string', (values) => {
-    const parts = values.map((value, index) => {
-      if (typeof value !== 'number' || args[index] !== 'double') {
-        return sqlString(value);
-      }
-      return floatArguments?.[index]
-        ? sparkFloatString(value)
-        : sparkDoubleString(value);
-    });
+    const parts = values.map((value, index) =>
+      sparkTextValue(value, args[index], floatArguments?.[index])
+    );
     let length = 0;
     for (const part of parts) {
       length += part.length;
@@ -262,30 +250,16 @@ export function concatCall(
   });
 }
 
-function scalarText(
-  value: Exclude<SqlValue, null>,
-  type: SqlType | undefined,
-  float: boolean | undefined,
-): string {
-  if (typeof value === 'string') {
-    return value;
-  }
-  if (typeof value === 'number' && type === 'double') {
-    return float ? sparkFloatString(value) : sparkDoubleString(value);
-  }
-  return sqlString(value);
-}
-
 function textCall(
   name: string,
   args: readonly SqlType[],
   floatArguments?: readonly boolean[],
 ): ScalarCall {
   arity(name, args, 1);
-  requireType(name, args, textCoercible, 'string');
+  requireType(name, args, sparkTextTypes, 'string');
   const length = name.endsWith('length');
   return strict(length ? 'integer' : 'string', ([value]) => {
-    const input = scalarText(
+    const input = sparkTextValue(
       requireValue(value, `Missing ${name} argument`),
       args[0],
       floatArguments?.[0],
@@ -364,8 +338,12 @@ function dateTruncCall(
   valueType: SqlType,
 ): ScalarCall {
   arity('date_trunc', args, 2);
-  requireType('date_trunc', [formatType], text, 'string format');
-  requireType('date_trunc', [valueType], temporal, 'date or timestamp');
+  requireType(
+    'date_trunc', [formatType], stringArgumentTypes, 'string format',
+  );
+  requireType(
+    'date_trunc', [valueType], dateTimeInputTypes, 'date or timestamp',
+  );
   return strict(
     valueType === 'timestamptz' ? 'timestamptz' : 'timestamp',
     ([format, value]) => {
@@ -383,15 +361,15 @@ function trimCall(
   floatArguments: readonly boolean[] | undefined,
 ): ScalarCall {
   arity(name, args, 1, 2);
-  requireType(name, args, text, 'string');
+  requireType(name, args, stringArgumentTypes, 'string');
   return strict('string', ([value, characters = ' ']) =>
     trim(
-      scalarText(
+      sparkTextValue(
         requireValue(value, `Missing ${name} argument`),
         args[0],
         floatArguments?.[0],
       ),
-      scalarText(
+      sparkTextValue(
         requireValue(characters, `Missing ${name} trim characters`),
         args[1],
         floatArguments?.[1],
@@ -408,17 +386,20 @@ function absoluteCall(
   const [type = 'unknown'] = args;
   arity(name, args, 1);
   if (!isIntervalType(type)) {
-    requireType(name, args, numeric, 'numeric or interval');
+    requireType(name, args, numericArgumentTypes, 'numeric or interval');
   }
   return strict(type, ([value]) => {
     if (value === undefined) {
       throw invalidArgument('ABS expects a numeric value');
     }
     if (isInterval(value)) {
-      if (isCalendarInterval(value)) {
-        throw invalidArgument('ABS does not support calendar_interval');
-      }
-      return value.value < 0n ? interval(-value.value, value.type) : value;
+      const standard = requireStandardInterval(
+        value,
+        'ABS does not support calendar_interval',
+      );
+      return standard.value < 0n
+        ? interval(-standard.value, standard.type)
+        : standard;
     }
     if (isDecimal(value)) {
       return value.coefficient < 0n
@@ -444,7 +425,7 @@ function roundCall(
 ): ScalarCall {
   const [type = 'unknown'] = args;
   arity(name, args, 1, 2);
-  requireType(name, args, numeric, 'numeric');
+  requireType(name, args, numericArgumentTypes, 'numeric');
   return strict(type, ([value, places = 0]) => {
     if (value === undefined) {
       throw invalidArgument('ROUND expects a numeric value');

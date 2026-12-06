@@ -9,7 +9,8 @@ import type { Token } from './tokenize.ts';
 import { TokenParser } from './token-parser.ts';
 import { expressionPrecedence } from './expression-precedence.ts';
 import { maximumSqlExpressionChainLength } from './parser-limits.ts';
-import { expressionChildren } from './expression-parser-children.ts';
+import { expressionChildren } from './expression-children.ts';
+import { identifierKey } from './identifiers.ts';
 import { requireValue } from '../shared/require-value.ts';
 
 const precedence = {
@@ -404,7 +405,7 @@ export abstract class ExpressionParser extends TokenParser {
     }
     if (this.has('extract') && this.has('(', 1)) {
       this.position += 2;
-      const field = { name: this.name().name.toLowerCase() };
+      const field = { name: identifierKey(this.name().name) };
       this.expect('from');
       const from = this.expression();
       this.expect(')');
@@ -450,7 +451,7 @@ export abstract class ExpressionParser extends TokenParser {
         this.has('zone', 3) &&
         this.peek(4).kind === 'string';
       if (explicitZone || this.peek(1).kind === 'string') {
-        const type = this.name().name.toLowerCase();
+        const type = identifierKey(this.name().name);
         const explicitTypeZone =
           type === 'timestamp' &&
           (this.has('with') || this.has('without'));

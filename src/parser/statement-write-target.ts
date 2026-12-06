@@ -1,4 +1,5 @@
 import type { QName } from './ast.ts';
+import { identifierKey } from './identifiers.ts';
 import { qualified } from './token-parser.ts';
 
 export function writeTarget(name: QName): { target: QName; branch?: string } {
@@ -8,7 +9,7 @@ export function writeTarget(name: QName): { target: QName; branch?: string } {
   ];
   const suffix = name.name;
   if (
-    parts.length < 2 || !suffix.toLowerCase().startsWith('branch_')
+    parts.length < 2 || !identifierKey(suffix).startsWith('branch_')
   ) {
     return { target: name };
   }

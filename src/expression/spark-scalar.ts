@@ -1,5 +1,10 @@
 import { invalidArgument, SqlError } from '../shared/errors.ts';
-import { arity, requireType, strict } from './scalar-signature.ts';
+import {
+  arity,
+  requireType,
+  strict,
+  stringArgumentTypes,
+} from './scalar-signature.ts';
 import type { ScalarCall } from './scalar-signature.ts';
 import { requireValue } from '../shared/require-value.ts';
 import {
@@ -30,19 +35,15 @@ import { regexCall } from './spark-regex.ts';
 import { stringCall } from './spark-string.ts';
 import { sparkHashCall } from './spark-hash.ts';
 import { sparkDateScalar } from './spark-scalar-date.ts';
+import {
+  sparkIntegerTypes,
+  sparkNumericTypes,
+} from './spark-scalar-types.ts';
 import { sequenceCall } from './spark-sequence.ts';
 import type { IcebergFieldType } from '../table-source/source.ts';
 
-const numeric = new Set<SqlType>([
-  'integer',
-  'bigint',
-  'decimal',
-  'double',
-  'string',
-  'unknown',
-]);
 const numericOrInterval = new Set<SqlType>([
-  ...numeric,
+  ...sparkNumericTypes,
   'calendar_interval',
   'interval year', 'interval year to month', 'interval month',
   'interval day', 'interval day to hour', 'interval day to minute',
@@ -50,9 +51,7 @@ const numericOrInterval = new Set<SqlType>([
   'interval hour to second', 'interval minute', 'interval minute to second',
   'interval second',
 ]);
-const integer = new Set<SqlType>([
-  'integer', 'bigint', 'string', 'unknown',
-]);
+const arrayTypes = new Set<SqlType>(['list', 'unknown']);
 function collectionCall(
   name: string,
   args: readonly SqlType[],
@@ -86,24 +85,26 @@ function collectionCall(
     requireType(
       name,
       args.filter((_, index) => index % 2 === 0),
-      new Set(['string', 'unknown']),
+      stringArgumentTypes,
       'string field names',
     );
     return {
       type: 'struct',
       evaluate(values) {
-        const fields: Record<string, SqlValue> = {};
+        const names = new Set<string>();
+        const entries: [string, SqlValue][] = [];
         for (let index = 0; index < values.length; index += 2) {
           const name = values[index];
           if (typeof name !== 'string') {
             throw invalidArgument('NAMED_STRUCT field names must be strings');
           }
-          if (Object.hasOwn(fields, name)) {
+          if (names.has(name)) {
             throw invalidArgument('NAMED_STRUCT field names must be unique');
           }
-          fields[name] = values[index + 1] ?? null;
+          names.add(name);
+          entries.push([name, values[index + 1] ?? null]);
         }
-        return { kind: 'struct', fields };
+        return { kind: 'struct', fields: Object.fromEntries(entries) };
       },
     };
   }
@@ -132,7 +133,7 @@ function collectionCall(
   if (name === 'array_remove') {
     arity(name, args, 2);
     requireType(
-      name, args.slice(0, 1), new Set(['list', 'unknown']), 'array',
+      name, args.slice(0, 1), arrayTypes, 'array',
     );
     return strict('list', ([array, sought]) => {
       const input = requireValue(array, 'Missing ARRAY_REMOVE array');
@@ -150,7 +151,7 @@ function collectionCall(
   }
   if (name === 'array_contains') {
     arity(name, args, 2);
-    requireType(name, args.slice(0, 1), new Set(['list', 'unknown']), 'array');
+    requireType(name, args.slice(0, 1), arrayTypes, 'array');
     return strict('boolean', ([array, sought]) => {
       const arrayValue = requireValue(array, 'Missing array argument');
       const soughtValue = requireValue(sought, 'Missing sought value');
@@ -239,7 +240,7 @@ function floorOrCeil(
 
 function pmodCall(args: readonly SqlType[]): ScalarCall {
   arity('pmod', args, 2);
-  requireType('pmod', args, numeric, 'numeric');
+  requireType('pmod', args, sparkNumericTypes, 'numeric');
   const leftType = requireValue(args[0], 'Missing first pmod type');
   const rightType = requireValue(args[1], 'Missing second pmod type');
   const type = arithmeticType('%', leftType, rightType);
@@ -271,7 +272,9 @@ function tryDivideCall(
   requireType(
     'try_divide', args.slice(0, 1), numericOrInterval, 'numeric or interval',
   );
-  requireType('try_divide', args.slice(1), numeric, 'numeric divisor');
+  requireType(
+    'try_divide', args.slice(1), sparkNumericTypes, 'numeric divisor',
+  );
   const leftType = requireValue(args[0], 'Missing dividend type');
   const inputRightType = requireValue(args[1], 'Missing divisor type');
   const rightType = inputRightType === 'string' ? 'double' : inputRightType;
@@ -298,9 +301,9 @@ function floorCeilCall(
   args: readonly SqlType[],
 ): ScalarCall {
   arity(name, args, 1, 2);
-  requireType(name, args.slice(0, 1), numeric, 'numeric');
+  requireType(name, args.slice(0, 1), sparkNumericTypes, 'numeric');
   if (args.length === 2) {
-    requireType(name, args.slice(1), integer, 'integer');
+    requireType(name, args.slice(1), sparkIntegerTypes, 'integer');
     return strict('decimal', ([value, scale]) => {
       const places = requireValue(scale, 'Missing rounding scale');
       const position = Number(castInteger(places, signed32Bits));
@@ -324,7 +327,7 @@ function floorCeilCall(
 
 function signCall(name: string, args: readonly SqlType[]): ScalarCall {
   arity(name, args, 1);
-  requireType(name, args, numeric, 'numeric');
+  requireType(name, args, sparkNumericTypes, 'numeric');
   return strict('double', ([value]) => Math.sign(floating(
     requireValue(value, `Missing ${name} value`),
   )));
@@ -332,7 +335,7 @@ function signCall(name: string, args: readonly SqlType[]): ScalarCall {
 
 function isNanCall(args: readonly SqlType[]): ScalarCall {
   arity('isnan', args, 1);
-  requireType('isnan', args, numeric, 'numeric');
+  requireType('isnan', args, sparkNumericTypes, 'numeric');
   return strict('boolean', ([value]) => {
     const input = requireValue(value, 'Missing isnan argument');
     return Number.isNaN(
@@ -374,7 +377,7 @@ export function sparkScalar(
     case 'pow':
     case 'power':
       arity(name, args, 2);
-      requireType(name, args, numeric, 'numeric');
+      requireType(name, args, sparkNumericTypes, 'numeric');
       return strict('double', ([x, y]) =>
         Math.pow(
           floating(requireValue(x, 'Missing base')),

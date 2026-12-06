@@ -1,4 +1,5 @@
 import {
+  dayOfWeek,
   dayOfYear,
   isoDayOfWeek,
   isoWeekOfYear,
@@ -36,7 +37,7 @@ export function extractDatePart(
       return parts.day;
     case 'dow':
     case 'dayofweek':
-      return Number(((BigInt(source.day) + 4n) % 7n + 7n) % 7n) + 1;
+      return dayOfWeek(source);
     case 'isodow':
     case 'dayofweek_iso':
       return isoDayOfWeek(source);

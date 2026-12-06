@@ -1,11 +1,35 @@
 import { columnAccess, findColumnAccess } from './expression-columns.ts';
 import type { ScopeColumn } from './expression-columns.ts';
 import { groupingExpressions } from '../parser/ast.ts';
-import type {
-  Expr, ExprCall, SelectFromStatement, WindowSpecification,
-} from '../parser/ast.ts';
+import type { Expr, ExprCall, SelectFromStatement } from '../parser/ast.ts';
+import {
+  expressionChildren,
+  expressionReferences,
+  windowExpressions,
+} from '../parser/expression-children.ts';
 import { aggregateName } from '../query/aggregate/aggregate-functions.ts';
 import type { ExpressionContext } from './expression-context.ts';
+
+export { expressionChildren, expressionReferences, windowExpressions };
+
+export function expressionColumnIndices(
+  expressions: readonly Expr[],
+  columns: readonly ScopeColumn[],
+): number[] {
+  const indices = new Set<number>();
+  for (const expression of expressions) {
+    for (const reference of expressionReferences(expression)) {
+      if (
+        reference.dateFallback &&
+        !findColumnAccess(columns, reference)
+      ) {
+        continue;
+      }
+      indices.add(columnAccess(columns, reference).index);
+    }
+  }
+  return [...indices];
+}
 
 export function isAggregate(
   expression: Expr,
@@ -32,50 +56,6 @@ export function isConstant(
   return expressionChildren(expression).every((child) =>
     isConstant(child, context),
   );
-}
-
-export function expressionChildren(expression: Expr): readonly Expr[] {
-  switch (expression.type) {
-    case 'binary':
-      return [
-        expression.left,
-        expression.right,
-        ...(expression.escape ? [expression.escape] : []),
-      ];
-    case 'subscript':
-      return [expression.value, expression.index];
-    case 'field':
-      return [expression.value];
-    case 'unary':
-    case 'cast':
-      return [expression.operand];
-    case 'ternary':
-      return [expression.value, expression.lo, expression.hi];
-    case 'substring':
-      return [
-        expression.value,
-        ...(expression.from ? [expression.from] : []),
-        ...(expression.for ? [expression.for] : []),
-      ];
-    case 'extract':
-      return [expression.from];
-    case 'case':
-      return [
-        ...(expression.value ? [expression.value] : []),
-        ...expression.whens.flatMap(({ when, value }) => [when, value]),
-        ...(expression.else ? [expression.else] : []),
-      ];
-    case 'call':
-      return [
-        ...expression.args,
-        ...(expression.filter ? [expression.filter] : []),
-        ...windowExpressions(expression.over),
-      ];
-    case 'list':
-      return expression.expressions;
-    default:
-      return [];
-  }
 }
 
 export function selectExpressions(
@@ -108,22 +88,6 @@ export function conjunction(expressions: readonly Expr[]): Expr | undefined {
       : item;
   }
   return result;
-}
-
-export function windowExpressions(
-  specification?: WindowSpecification,
-): Expr[] {
-  const { partitionBy = [], orderBy = [], frame } = specification ?? {};
-  const frameExpressions = frame
-    ? [frame.start, frame.end].flatMap((bound) =>
-        'offset' in bound ? [bound.offset] : [],
-      )
-    : [];
-  return [
-    ...partitionBy,
-    ...orderBy.map(({ by }) => by),
-    ...frameExpressions,
-  ];
 }
 
 export function expressionKey(

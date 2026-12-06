@@ -13,9 +13,15 @@ import {
   valueType,
 } from '../values/values.ts';
 import { cast } from './expression-cast.ts';
-import { arity, requireType, strict } from './scalar-signature.ts';
+import {
+  arity,
+  requireType,
+  strict,
+  stringArgumentTypes,
+} from './scalar-signature.ts';
 import type { ScalarCall } from './scalar-signature.ts';
 import { parseJsonObjectPath } from '../values/variant-path.ts';
+import { isJsonPrimitive } from './json-document.ts';
 import {
   fromJsonValue,
   getJsonObject,
@@ -31,7 +37,6 @@ import {
   variantAtPath,
 } from '../values/variant.ts';
 
-const string = new Set<SqlType>(['string', 'unknown']);
 const variant = new Set<SqlType>(['variant', 'unknown']);
 const jsonSerializable = new Set<SqlType>([
   'struct', 'list', 'map', 'variant', 'unknown',
@@ -45,10 +50,7 @@ function targetFromLiteral(
 }
 
 function decodedJsonValue(value: SqlValue): unknown {
-  if (
-    value === null || typeof value === 'string' || typeof value === 'boolean' ||
-    typeof value === 'number' || typeof value === 'bigint'
-  ) {
+  if (isJsonPrimitive(value)) {
     return value;
   }
   if (isStruct(value)) {
@@ -75,7 +77,7 @@ export function jsonScalarCall(
   switch (name) {
     case 'parse_json':
       arity(name, args, 1);
-      requireType(name, args, string, 'string');
+      requireType(name, args, stringArgumentTypes, 'string');
       return strict('variant', ([value]) => {
         if (typeof value !== 'string') {
           throw invalidArgument('PARSE_JSON expects a string');
@@ -86,9 +88,11 @@ export function jsonScalarCall(
     case 'try_variant_get': {
       arity(name, args, 2, 3);
       requireType(name, args.slice(0, 1), variant, 'VARIANT');
-      requireType(name, args.slice(1, 2), string, 'string path');
+      requireType(name, args.slice(1, 2), stringArgumentTypes, 'string path');
       if (args.length === 3) {
-        requireType(name, args.slice(2), string, 'string target type');
+        requireType(
+          name, args.slice(2), stringArgumentTypes, 'string target type',
+        );
         if (literalArgs?.[2] === undefined) {
           throw invalidArgument(
             `${name.toUpperCase()} target type must be a string literal`,
@@ -126,7 +130,7 @@ export function jsonScalarCall(
     }
     case 'get_json_object':
       arity(name, args, 2);
-      requireType(name, args, string, 'string');
+      requireType(name, args, stringArgumentTypes, 'string');
       return strict('string', ([json, path]) => {
         if (typeof json !== 'string' || typeof path !== 'string') {return null;}
         try {
@@ -137,7 +141,7 @@ export function jsonScalarCall(
       });
     case 'from_json': {
       arity(name, args, 2);
-      requireType(name, args, string, 'string');
+      requireType(name, args, stringArgumentTypes, 'string');
       const schemaLiteral = literalArgs?.[1];
       if (schemaLiteral === undefined) {
         throw invalidArgument('FROM_JSON schema must be a string literal');

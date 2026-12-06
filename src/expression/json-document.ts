@@ -1,4 +1,13 @@
 import { jsonDecimalParts } from '../values/variant.ts';
+import { formatScaledInteger } from '../values/decimal-format.ts';
+
+export function isJsonPrimitive(
+  value: unknown,
+): value is null | string | boolean | number | bigint {
+  return value === null || typeof value === 'string' ||
+    typeof value === 'boolean' || typeof value === 'number' ||
+    typeof value === 'bigint';
+}
 
 export function isJsonRecord(value: unknown): value is Record<string, unknown> {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
@@ -8,7 +17,8 @@ export function isJsonRecord(value: unknown): value is Record<string, unknown> {
   return prototype === Object.prototype || prototype === null;
 }
 
-export function stringifyJsonDocument(value: unknown): string {
+export function stringifyJsonPrimitive(value: unknown): string | undefined {
+  if (!isJsonPrimitive(value)) {return;}
   if (value === null) {return 'null';}
   if (typeof value === 'string') {return JSON.stringify(value);}
   if (typeof value === 'boolean') {return value ? 'true' : 'false';}
@@ -16,19 +26,17 @@ export function stringifyJsonDocument(value: unknown): string {
     return Number.isFinite(value) ? String(value) : 'null';
   }
   if (typeof value === 'bigint') {return value.toString();}
+}
+
+export function stringifyJsonDocument(value: unknown): string {
+  const primitive = stringifyJsonPrimitive(value);
+  if (primitive !== undefined) {return primitive;}
   if (Array.isArray(value)) {
     return '[' + value.map(stringifyJsonDocument).join(',') + ']';
   }
   const parsedDecimal = jsonDecimalParts(value);
   if (parsedDecimal) {
-    const digits = parsedDecimal.unscaled.toString();
-    const scale = parsedDecimal.scale;
-    const negative = digits.startsWith('-');
-    const absolute = negative ? digits.slice(1) : digits;
-    const padded = absolute.padStart(scale + 1, '0');
-    const integer = scale ? padded.slice(0, -scale) : padded;
-    const fraction = scale ? '.' + padded.slice(-scale) : '';
-    return (negative ? '-' : '') + integer + fraction;
+    return formatScaledInteger(parsedDecimal.unscaled, parsedDecimal.scale);
   }
   if (isJsonRecord(value)) {
     return '{' + Object.entries(value).map(([key, entry]) =>

@@ -1,5 +1,6 @@
 import { sparkDoubleString } from './values-string.ts';
 import { structFieldOrder } from './struct-field-order.ts';
+import { hasKind } from './value-kind.ts';
 import type { SqlValue } from './values-core.ts';
 
 type StructValue = Extract<SqlValue, { kind: 'struct' }>;
@@ -7,18 +8,15 @@ type ListValue = Extract<SqlValue, { kind: 'list' }>;
 type MapValue = Extract<SqlValue, { kind: 'map' }>;
 
 function isStructValue(value: SqlValue): value is StructValue {
-  return typeof value === 'object' && value !== null &&
-    'kind' in value && value.kind === 'struct';
+  return hasKind(value, 'struct');
 }
 
 function isListValue(value: SqlValue): value is ListValue {
-  return typeof value === 'object' && value !== null &&
-    'kind' in value && value.kind === 'list';
+  return hasKind(value, 'list');
 }
 
 function isMapValue(value: SqlValue): value is MapValue {
-  return typeof value === 'object' && value !== null &&
-    'kind' in value && value.kind === 'map';
+  return hasKind(value, 'map');
 }
 
 function typeProperty(type: unknown, key: string): unknown {

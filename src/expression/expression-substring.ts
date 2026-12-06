@@ -1,7 +1,8 @@
 import { invalidArgument } from '../shared/errors.ts';
 import type { Expr } from '../parser/ast.ts';
-import { sqlNumber, sqlString } from '../values/values.ts';
-import { sparkDoubleString, sparkFloatString } from './expression-cast.ts';
+import { sqlNumber } from '../values/values.ts';
+import { sparkTextValue } from './spark-text.ts';
+import { sliceCodePoints } from './string-code-points.ts';
 import type { Evaluate } from './expression-columns.ts';
 import type { Compile, TypeOf } from './expression-context.ts';
 
@@ -25,25 +26,14 @@ export function bindSubstring<Input>(
     if (value === null || from === null || count === null) {
       return null;
     }
-    let input: string;
-    if (typeof value === 'string') {
-      input = value;
-    } else if (
-      typeof value === 'number' && typeOf(expression.value) === 'double'
-    ) {
-      input = isFloat(expression.value)
-        ? sparkFloatString(value)
-        : sparkDoubleString(value);
-    } else {
-      input = sqlString(value);
-    }
-    const characters = Array.from(input);
+    const float = typeof value === 'number' && valueType === 'double'
+      ? isFloat(expression.value)
+      : false;
+    const input = sparkTextValue(value, valueType, float);
     const position = Math.trunc(sqlNumber(from));
-    const offset = position < 0 ? characters.length + position
-      : Math.max(0, position - 1);
-    const first = Math.max(0, offset);
-    const end = count === undefined ? undefined
-      : Math.max(first, offset + Math.trunc(sqlNumber(count)));
-    return characters.slice(first, end).join('');
+    const substringLength = count === undefined
+      ? undefined
+      : Math.trunc(sqlNumber(count));
+    return sliceCodePoints(input, position, substringLength);
   };
 }

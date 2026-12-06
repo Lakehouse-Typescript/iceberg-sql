@@ -1,5 +1,6 @@
 import { invalidArgument } from '../shared/errors.ts';
 import { requireValue } from '../shared/require-value.ts';
+import { escapeRegExp } from '../shared/regexp.ts';
 import { compileRegex } from './regex-engine.ts';
 import type { CompiledRegex } from './regex-engine.ts';
 import type { Expr } from '../parser/ast.ts';
@@ -29,7 +30,7 @@ function likePattern(
       tokens.push(char === '%' ? '.*' : '.');
       continue;
     }
-    tokens.push(char.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+    tokens.push(escapeRegExp(char));
   }
   try {
     return compileRegex(`\\A(?:${tokens.join('')})\\z`, {

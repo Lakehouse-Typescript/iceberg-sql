@@ -34,7 +34,12 @@ import {
   parseJsonDocument,
   jsonDecimalParts,
 } from '../values/variant.ts';
-import { isJsonRecord, stringifyJsonDocument } from './json-document.ts';
+import {
+  isJsonPrimitive,
+  isJsonRecord,
+  stringifyJsonDocument,
+  stringifyJsonPrimitive,
+} from './json-document.ts';
 export { stringifyJsonDocument } from './json-document.ts';
 
 export interface ParsedJsonSchema {
@@ -45,6 +50,8 @@ export interface ParsedJsonSchema {
 
 const schemaCache = new Map<string, ParsedJsonSchema>();
 const typeCache = new Map<string, ParsedJsonSchema>();
+const base64Alphabet =
+  'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 
 function selectCastType(statement: Statement): DataType | undefined {
   if (statement.type !== 'select' || statement.columns.length !== 1) {return;}
@@ -228,13 +235,11 @@ function decodeBase64(value: string): Uint8Array {
     throw invalidArgument('Invalid base64 JSON value');
   }
   const content = normalized.replace(/=+$/, '');
-  const alphabet =
-    'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
   const bytes: number[] = [];
   let buffer = 0;
   let bits = 0;
   for (const character of content) {
-    const digit = alphabet.indexOf(character);
+    const digit = base64Alphabet.indexOf(character);
     buffer = (buffer << 6) | digit;
     bits += 6;
     if (bits >= 8) {
@@ -249,10 +254,7 @@ function decodeBase64(value: string): Uint8Array {
 }
 
 function asSqlValue(value: unknown): SqlValue {
-  if (
-    value === null || typeof value === 'string' || typeof value === 'boolean' ||
-    typeof value === 'number' || typeof value === 'bigint'
-  ) {
+  if (isJsonPrimitive(value)) {
     return value;
   }
   if (Array.isArray(value)) {
@@ -375,8 +377,6 @@ function childType(
 }
 
 function base64(bytes: Uint8Array): string {
-  const alphabet =
-    'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
   let result = '';
   for (let index = 0; index < bytes.length; index += 3) {
     const first = requireValue(bytes[index], 'Missing JSON byte');
@@ -384,30 +384,28 @@ function base64(bytes: Uint8Array): string {
     const third = bytes[index + 2];
     const triple = (first << 16) | ((second ?? 0) << 8) | (third ?? 0);
     result += requireValue(
-      alphabet[(triple >>> 18) & 63], 'Missing base64 alphabet character',
+      base64Alphabet[(triple >>> 18) & 63],
+      'Missing base64 alphabet character',
     ) + requireValue(
-      alphabet[(triple >>> 12) & 63], 'Missing base64 alphabet character',
+      base64Alphabet[(triple >>> 12) & 63],
+      'Missing base64 alphabet character',
     ) + (second === undefined
       ? '='
       : requireValue(
-        alphabet[(triple >>> 6) & 63], 'Missing base64 alphabet character',
+        base64Alphabet[(triple >>> 6) & 63],
+        'Missing base64 alphabet character',
       )) + (third === undefined
       ? '='
       : requireValue(
-        alphabet[triple & 63], 'Missing base64 alphabet character',
+        base64Alphabet[triple & 63], 'Missing base64 alphabet character',
       ));
   }
   return result;
 }
 
 function jsonString(value: SqlValue, type?: IcebergFieldType): string {
-  if (value === null) {return 'null';}
-  if (typeof value === 'string') {return JSON.stringify(value);}
-  if (typeof value === 'boolean') {return value ? 'true' : 'false';}
-  if (typeof value === 'number') {
-    return Number.isFinite(value) ? String(value) : 'null';
-  }
-  if (typeof value === 'bigint') {return value.toString();}
+  const primitive = stringifyJsonPrimitive(value);
+  if (primitive !== undefined) {return primitive;}
   if (isDecimal(value)) {return formatDecimal(value);}
   if (isDate(value) || isTimestamp(value) || value.kind === 'time') {
     return JSON.stringify(sqlString(value));

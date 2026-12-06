@@ -23,6 +23,7 @@ import type {
 } from '../values/interval.ts';
 import { ExpressionParser } from './expression-parser.ts';
 import { expressionPrecedence } from './expression-precedence.ts';
+import { identifierKey } from './identifiers.ts';
 import { qualified } from './token-parser.ts';
 
 export abstract class LiteralParser extends ExpressionParser {
@@ -44,11 +45,11 @@ export abstract class LiteralParser extends ExpressionParser {
   }
 
   #intervalQualifier(start: string): SqlIntervalType {
-    start = start.toLowerCase();
+    start = identifierKey(start);
     if (!this.take('to')) {
       return intervalType(start);
     }
-    const end = this.name().name.toLowerCase();
+    const end = identifierKey(this.name().name);
     if (start === end) {
       throw invalidArgument(
         'An interval range requires different start and end fields',
@@ -186,8 +187,8 @@ export abstract class LiteralParser extends ExpressionParser {
       name = this.name().name;
       parts.push(name);
     }
-    const functionName = qualified(parts.map((part) => part.toLowerCase()));
-    if (name.toLowerCase() === 'array' && this.take('[')) {
+    const functionName = qualified(parts.map(identifierKey));
+    if (identifierKey(name) === 'array' && this.take('[')) {
       const args = this.has(']') ? [] : this.list(() => this.expression());
       this.expect(']');
       return { type: 'call', function: functionName, args };
@@ -322,7 +323,7 @@ export abstract class LiteralParser extends ExpressionParser {
   }
 
   protected type(): DataType {
-    let name = this.name().name.toLowerCase();
+    let name = identifierKey(this.name().name);
     if (name === 'interval') {
       try {
         return { name: this.#intervalQualifier(this.name().name) };
@@ -378,7 +379,7 @@ export abstract class LiteralParser extends ExpressionParser {
   }
 
   protected timestampType(name: string): string {
-    name = name.toLowerCase();
+    name = identifierKey(name);
     if (name === 'timestamp_ntz') {
       return 'timestamp';
     }

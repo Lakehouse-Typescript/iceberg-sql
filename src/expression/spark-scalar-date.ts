@@ -1,5 +1,12 @@
 import { invalidArgument, SqlError } from '../shared/errors.ts';
-import { arity, requireType, strict } from './scalar-signature.ts';
+import {
+  arity,
+  dateTimeInputTypes,
+  integerArgumentTypes,
+  requireType,
+  strict,
+  stringArgumentTypes,
+} from './scalar-signature.ts';
 import type { ScalarCall } from './scalar-signature.ts';
 import { requireValue } from '../shared/require-value.ts';
 import {
@@ -33,6 +40,7 @@ import {
 } from '../values/values.ts';
 import {
   dayOfYear,
+  dayOfWeek,
   isoDayOfWeek,
   isoWeekOfYear,
   lastDayOfMonth,
@@ -42,24 +50,12 @@ import {
   formatSparkDateTime,
   parseSparkDate,
 } from './spark-datetime-format.ts';
+import {
+  sparkIntegerTypes,
+  sparkNumericTypes,
+} from './spark-scalar-types.ts';
 import type { SqlType, SqlValue } from '../values/values.ts';
 
-const dates = new Set<SqlType>([
-  'date',
-  'timestamp',
-  'timestamptz',
-  'string',
-  'unknown',
-]);
-const numeric = new Set<SqlType>([
-  'integer', 'bigint', 'decimal', 'double', 'string', 'unknown',
-]);
-const integer = new Set<SqlType>([
-  'integer', 'bigint', 'string', 'unknown',
-]);
-const intervalInteger = new Set<SqlType>([
-  'integer', 'bigint', 'unknown',
-]);
 type DatePartName =
   | 'year'
   | 'month'
@@ -99,7 +95,7 @@ function datePartCall(
   args: readonly SqlType[],
 ): ScalarCall {
   arity(name, args, 1);
-  requireType(name, args, dates, 'date or timestamp');
+  requireType(name, args, dateTimeInputTypes, 'date or timestamp');
   return strict('integer', ([value]) => {
     const input = requireValue(value, `Missing ${name} argument`);
     const date = dateValue(input);
@@ -113,7 +109,7 @@ function datePartCall(
       case 'dayofyear': return dayOfYear(date);
       case 'weekofyear': return isoWeekOfYear(date);
       case 'dayofweek':
-        return Number(((BigInt(date.day) + 4n) % 7n + 7n) % 7n) + 1;
+        return dayOfWeek(date);
       case 'weekday': return isoDayOfWeek(date) - 1;
       case 'hour': {
         if (isTimestamp(input)) {
@@ -132,11 +128,13 @@ function datePartCall(
 
 function dateFormatCall(args: readonly SqlType[]): ScalarCall {
   arity('date_format', args, 2);
-  requireType('date_format', args.slice(0, 1), dates, 'date or timestamp');
+  requireType(
+    'date_format', args.slice(0, 1), dateTimeInputTypes, 'date or timestamp',
+  );
   requireType(
     'date_format',
     args.slice(1),
-    new Set(['string', 'unknown']),
+    stringArgumentTypes,
     'string pattern',
   );
   return strict('string', ([value, pattern]) => {
@@ -160,11 +158,13 @@ function dateFormatCall(args: readonly SqlType[]): ScalarCall {
 
 function toDateCall(args: readonly SqlType[]): ScalarCall {
   arity('to_date', args, 1, 2);
-  requireType('to_date', args.slice(0, 1), dates, 'date or timestamp');
+  requireType(
+    'to_date', args.slice(0, 1), dateTimeInputTypes, 'date or timestamp',
+  );
   requireType(
     'to_date',
     args.slice(1),
-    new Set(['string', 'unknown']),
+    stringArgumentTypes,
     'string pattern',
   );
   return strict('date', ([value, pattern]) => {
@@ -181,7 +181,7 @@ function toDateCall(args: readonly SqlType[]): ScalarCall {
 
 function lastDayCall(args: readonly SqlType[]): ScalarCall {
   arity('last_day', args, 1);
-  requireType('last_day', args, dates, 'date');
+  requireType('last_day', args, dateTimeInputTypes, 'date');
   return strict('date', ([value]) =>
     lastDayOfMonth(dateValue(requireValue(value, 'Missing date'))),
   );
@@ -189,7 +189,7 @@ function lastDayCall(args: readonly SqlType[]): ScalarCall {
 
 function makeDateCall(args: readonly SqlType[]): ScalarCall {
   arity('make_date', args, 3);
-  requireType('make_date', args, integer, 'integer date parts');
+  requireType('make_date', args, sparkIntegerTypes, 'integer date parts');
   return strict('date', ([year, month, date]) =>
     makeDate(
         Number(castInteger(requireValue(year, 'Missing year'), signed32Bits)),
@@ -201,9 +201,11 @@ function makeDateCall(args: readonly SqlType[]): ScalarCall {
 
 function makeIntervalCall(args: readonly SqlType[]): ScalarCall {
   arity('make_interval', args, 0, 7);
-  requireType('make_interval', args.slice(0, 6), intervalInteger, 'integer');
   requireType(
-    'make_interval', args.slice(6), numeric, 'numeric seconds',
+    'make_interval', args.slice(0, 6), integerArgumentTypes, 'integer',
+  );
+  requireType(
+    'make_interval', args.slice(6), sparkNumericTypes, 'numeric seconds',
   );
   return strict('calendar_interval', (values) => {
     const integerPart = (index: number) =>
@@ -245,7 +247,9 @@ function makeIntervalCall(args: readonly SqlType[]): ScalarCall {
 
 function monthsBetweenCall(args: readonly SqlType[]): ScalarCall {
   arity('months_between', args, 2, 3);
-  requireType('months_between', args.slice(0, 2), dates, 'date or timestamp');
+  requireType(
+    'months_between', args.slice(0, 2), dateTimeInputTypes, 'date or timestamp',
+  );
   requireType(
     'months_between',
     args.slice(2),
@@ -293,9 +297,9 @@ function monthsBetweenCall(args: readonly SqlType[]): ScalarCall {
 
 function nextDayCall(args: readonly SqlType[]): ScalarCall {
   arity('next_day', args, 2);
-  requireType('next_day', args.slice(0, 1), dates, 'date');
+  requireType('next_day', args.slice(0, 1), dateTimeInputTypes, 'date');
   requireType(
-    'next_day', args.slice(1), new Set(['string', 'unknown']), 'weekday string',
+    'next_day', args.slice(1), stringArgumentTypes, 'weekday string',
   );
   const weekdays: Readonly<Record<string, number>> = {
     SU: 0, MO: 1, TU: 2, WE: 3, TH: 4, FR: 5, SA: 6,
@@ -306,7 +310,7 @@ function nextDayCall(args: readonly SqlType[]): ScalarCall {
       : undefined;
     if (target === undefined) {return null;}
     const input = dateValue(requireValue(value, 'Missing date'));
-    const current = Number(((BigInt(input.day) + 4n) % 7n + 7n) % 7n);
+    const current = dayOfWeek(input) - 1;
     const distance = (target - current + 7) % 7 || 7;
     return date(input.day + distance);
   });
@@ -317,8 +321,8 @@ function dateAddCall(
   args: readonly SqlType[],
 ): ScalarCall {
   arity(name, args, 2);
-  requireType(name, args.slice(0, 1), dates, 'date');
-  requireType(name, args.slice(1), integer, 'integer');
+  requireType(name, args.slice(0, 1), dateTimeInputTypes, 'date');
+  requireType(name, args.slice(1), sparkIntegerTypes, 'integer');
   return strict('date', ([start, days]) => {
     const offset = requireValue(days, 'Missing number of days');
     const count = typeof offset === 'string'
@@ -336,8 +340,10 @@ function dateAddCall(
 
 function addMonthsCall(args: readonly SqlType[]): ScalarCall {
   arity('add_months', args, 2);
-  requireType('add_months', args.slice(0, 1), dates, 'date');
-  requireType('add_months', args.slice(1), integer, 'integer months');
+  requireType('add_months', args.slice(0, 1), dateTimeInputTypes, 'date');
+  requireType(
+    'add_months', args.slice(1), sparkIntegerTypes, 'integer months',
+  );
   return strict('date', ([start, months]) => {
     const count = castInteger(
       requireValue(months, 'Missing month count'),
@@ -352,7 +358,7 @@ function dateDiffCall(
   args: readonly SqlType[],
 ): ScalarCall {
   arity(name, args, 2);
-  requireType(name, args, dates, 'date');
+  requireType(name, args, dateTimeInputTypes, 'date');
   return strict(
     'integer',
     ([end, start]) =>

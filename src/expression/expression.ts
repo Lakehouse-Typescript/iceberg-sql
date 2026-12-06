@@ -1,5 +1,5 @@
 import {
-  getSqlErrorCode, invalidArgument, SqlError,
+  invalidArgument, isInvalidValueError, SqlError,
 } from '../shared/errors.ts';
 import {
   checkStringLength,
@@ -67,8 +67,14 @@ export {
   expressionType,
 } from './expression-types.ts';
 export {
-  conjunction, expressionChildren, isAggregate, isConstant,
-  selectExpressions, windowExpressions,
+  conjunction,
+  expressionChildren,
+  expressionColumnIndices,
+  expressionReferences,
+  isAggregate,
+  isConstant,
+  selectExpressions,
+  windowExpressions,
 } from './expression-tree.ts';
 export type {
   Compile, ExpressionContext, SubqueryExpression, TypeOf,
@@ -391,8 +397,7 @@ function bindCast<Input>(
       const value = convertValue(operand(empty));
       return () => value;
     } catch (error) {
-      const code = getSqlErrorCode(error);
-      if (code !== 'INVALID_ARGUMENT' && code !== 'NUMERIC_OUT_OF_RANGE') {
+      if (!isInvalidValueError(error)) {
         throw error;
       }
       return () => { throw error; };

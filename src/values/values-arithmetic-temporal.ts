@@ -1,13 +1,12 @@
 import { calendarInterval, isIntervalSqlType } from './interval.ts';
 import type { SqlType } from './values-core.ts';
 import type { DecimalOperator } from './decimal-type.ts';
+import { isTimestampType } from './temporal-types.ts';
 
 export function temporalType(
   value: SqlType,
 ): value is 'date' | 'timestamp' | 'timestamptz' {
-  return (
-    value === 'date' || value === 'timestamp' || value === 'timestamptz'
-  );
+  return value === 'date' || isTimestampType(value);
 }
 
 function dateOffset(

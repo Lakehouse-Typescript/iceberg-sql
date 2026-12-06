@@ -1,7 +1,10 @@
 import { invalidArgument, SqlError } from '../shared/errors.ts';
+import { zeroPad } from '../shared/format.ts';
 import { requireValue } from '../shared/require-value.ts';
 import { formatDecimal } from './decimal-format.ts';
 export { formatDecimal } from './decimal-format.ts';
+import { hasKind } from './value-kind.ts';
+import { isTimestampType } from './temporal-types.ts';
 import { fixedWidthClockFieldDigits } from '../shared/numeric-constants.ts';
 import {
   maximumDecimalExponent,
@@ -228,47 +231,31 @@ export function roundDecimal(value: Decimal, scale: number): Decimal {
 }
 
 export function isDecimal(value: SqlValue): value is Decimal {
-  return (
-    value !== null && typeof value === 'object' && value.kind === 'decimal'
-  );
+  return hasKind(value, 'decimal');
 }
 
 export function isDate(value: SqlValue): value is SqlDate {
-  return (
-    value !== null && typeof value === 'object' && value.kind === 'date'
-  );
+  return hasKind(value, 'date');
 }
 
 export function isTimestamp(value: SqlValue): value is SqlTimestamp {
-  return (
-    value !== null &&
-    typeof value === 'object' &&
-    value.kind === 'timestamp'
-  );
+  return hasKind(value, 'timestamp');
 }
 
 export function isInterval(value: SqlValue): value is SqlInterval {
-  return (
-    value !== null && typeof value === 'object' && value.kind === 'interval'
-  );
+  return hasKind(value, 'interval');
 }
 
 export function isStruct(value: SqlValue): value is SqlStruct {
-  return (
-    value !== null && typeof value === 'object' && value.kind === 'struct'
-  );
+  return hasKind(value, 'struct');
 }
 
 export function isList(value: SqlValue): value is SqlList {
-  return (
-    value !== null && typeof value === 'object' && value.kind === 'list'
-  );
+  return hasKind(value, 'list');
 }
 
 export function isMap(value: SqlValue): value is SqlMap {
-  return (
-    value !== null && typeof value === 'object' && value.kind === 'map'
-  );
+  return hasKind(value, 'map');
 }
 
 export function time(microseconds: bigint): SqlTime {
@@ -289,10 +276,12 @@ function formatTime({ microseconds }: SqlTime): string {
     (seconds / secondsPerMinuteBigInt) % secondsPerMinuteBigInt,
     seconds % secondsPerMinuteBigInt,
   ]
-    .map((part) => String(part).padStart(fixedWidthClockFieldDigits, '0'))
+    .map((part) => zeroPad(part, fixedWidthClockFieldDigits))
     .join(':');
-  const fraction = String(microseconds % microsecondsPerSecond)
-    .padStart(microsecondPrecision, '0')
+  const fraction = zeroPad(
+    microseconds % microsecondsPerSecond,
+    microsecondPrecision,
+  )
     .replace(/0+$/, '');
   return fraction ? `${clock}.${fraction}` : clock;
 }
@@ -452,7 +441,7 @@ export function promoteValue(value: SqlValue, type: SqlType): SqlValue {
   ) {
     return castBooleanText(value);
   }
-  if (type === 'timestamp' || type === 'timestamptz') {
+  if (isTimestampType(type)) {
     const zoned = type === 'timestamptz';
     if (isDate(value)) {
       return timestamp(BigInt(value.day) * nanosPerDay, zoned);

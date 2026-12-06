@@ -1,5 +1,5 @@
 import {
-  getSqlErrorCode, invalidArgument, SqlError,
+  invalidArgument, isInvalidValueError, SqlError,
 } from '../shared/errors.ts';
 import { requireValue } from '../shared/require-value.ts';
 import { signed64Bits } from '../values/constants.ts';
@@ -124,8 +124,7 @@ function membershipEvaluator<Input>(
       );
       return (row) => contains(left(row));
     } catch (error) {
-      const code = getSqlErrorCode(error);
-      if (code !== 'INVALID_ARGUMENT' && code !== 'NUMERIC_OUT_OF_RANGE') {
+      if (!isInvalidValueError(error)) {
         throw error;
       }
     }

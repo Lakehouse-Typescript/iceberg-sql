@@ -1,4 +1,5 @@
 import { invalidArgument } from '../shared/errors.ts';
+import { bytesToHex } from '../shared/bytes.ts';
 import type { SqlValue } from './values.ts';
 import { binary, date, decimal, time } from './values.ts';
 import { readSigned, variantType } from './variant-types.ts';
@@ -10,7 +11,7 @@ type PrimitiveDecoder = (
   type: number,
 ) => SqlValue;
 
-function decodeUtf8(bytes: Uint8Array): string {
+export function decodeVariantUtf8(bytes: Uint8Array): string {
   try {
     return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
   } catch (error) {
@@ -55,7 +56,7 @@ function variableValue(
     throw invalidArgument('Invalid Variant variable value size');
   }
   const raw = bytes.subarray(5);
-  return type === variantType.String ? decodeUtf8(raw) : binary(raw);
+  return type === variantType.String ? decodeVariantUtf8(raw) : binary(raw);
 }
 
 function timestampValue(
@@ -76,9 +77,7 @@ function timestampValue(
 
 function uuidValue(bytes: Uint8Array): string {
   if (bytes.length !== 17) {throw invalidArgument('Invalid Variant UUID');}
-  const hex = Array.from(bytes.subarray(1), (part) =>
-    part.toString(16).padStart(2, '0'),
-  ).join('');
+  const hex = bytesToHex(bytes.subarray(1));
   return [
     hex.slice(0, 8),
     hex.slice(8, 12),
@@ -148,7 +147,7 @@ export function decodeVariantPrimitive(bytes: Uint8Array): SqlValue {
     if (length + 1 !== bytes.length) {
       throw invalidArgument('Invalid Variant string');
     }
-    return decodeUtf8(bytes.subarray(1));
+    return decodeVariantUtf8(bytes.subarray(1));
   }
   if (kind !== 0) {
     throw invalidArgument('Expected a primitive Iceberg Variant value');

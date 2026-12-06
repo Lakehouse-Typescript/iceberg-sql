@@ -2,6 +2,7 @@ import {
   digit,
   horizontalWhitespace,
   literal,
+  RegexParserCursor,
   syntax,
   whitespace,
   verticalWhitespace,
@@ -47,36 +48,24 @@ export interface ClassAtom {
 }
 
 const invalidClassEscapes = new Set(['A', 'B', 'R', 'Z', 'z']);
+const characterTypeEscapes = new Set([
+  'd', 'D', 's', 'S', 'w', 'W', 'h', 'H', 'v', 'V',
+]);
 
-export class RegexEscapeParser {
-  private readonly source: string;
+export class RegexEscapeParser extends RegexParserCursor {
   private readonly flags: RegexFlags;
-  private index: number;
 
   constructor(
     source: string,
     index: number,
     flags: RegexFlags,
   ) {
-    this.source = source;
-    this.index = index;
+    super(source, index);
     this.flags = flags;
   }
 
   get position(): number {
     return this.index;
-  }
-
-  private peek(): string | undefined {
-    return this.source[this.index];
-  }
-
-  private take(expected: string): boolean {
-    if (this.peek() !== expected) {
-      return false;
-    }
-    this.index++;
-    return true;
   }
 
   private nextCodePoint(): number {
@@ -110,10 +99,7 @@ export class RegexEscapeParser {
             : property,
         };
       }
-      if (escaped === 'd' || escaped === 'D' || escaped === 's' ||
-        escaped === 'S' || escaped === 'w' || escaped === 'W' ||
-        escaped === 'h' || escaped === 'H' || escaped === 'v' ||
-        escaped === 'V') {
+      if (characterTypeEscapes.has(escaped)) {
         const test = this.characterEscape(escaped);
         return { test };
       }
@@ -164,10 +150,7 @@ export class RegexEscapeParser {
           : property,
       };
     }
-    if (escaped === 'd' || escaped === 'D' || escaped === 's' ||
-      escaped === 'S' || escaped === 'w' || escaped === 'W' ||
-      escaped === 'h' || escaped === 'H' || escaped === 'v' ||
-      escaped === 'V') {
+    if (characterTypeEscapes.has(escaped)) {
       return { kind: 'character', test: this.characterEscape(escaped) };
     }
     const codePoint = this.escapedLiteral(escaped);
@@ -303,14 +286,6 @@ export class RegexEscapeParser {
   }
 
   private unicodeEscape(): number {
-    if (this.peek() === '{') {
-      this.index++;
-      const value = this.readHexDigits();
-      if (!this.take('}') || value > maximumUnicodeCodePoint) {
-        syntax('Invalid Unicode escape');
-      }
-      return value;
-    }
     const high = this.hexEscape(unicodeEscapeDigits);
     if (
       high < highSurrogateMinimum ||

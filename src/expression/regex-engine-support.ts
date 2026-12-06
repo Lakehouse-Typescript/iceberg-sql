@@ -108,6 +108,28 @@ export function syntax(message: string): never {
   throw new SyntaxError(message);
 }
 
+export class RegexParserCursor {
+  protected readonly source: string;
+  protected index: number;
+
+  constructor(source: string, index = 0) {
+    this.source = source;
+    this.index = index;
+  }
+
+  protected peek(): string | undefined {
+    return this.source[this.index];
+  }
+
+  protected take(expected: string): boolean {
+    if (this.peek() !== expected) {
+      return false;
+    }
+    this.index++;
+    return true;
+  }
+}
+
 export function lineTerminator(codePoint: number | undefined): boolean {
   return codePoint === unicodeCodePoint.lineFeed ||
     codePoint === unicodeCodePoint.carriageReturn ||

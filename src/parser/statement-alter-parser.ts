@@ -105,18 +105,10 @@ export class StatementAlterParser extends StatementCreateParser {
         };
       } else {
         this.expect('tblproperties');
-        this.expect('(');
-        const entries = this.list<[string, string]>(() => {
-          const key = this.string();
-          this.expect('=');
-          return [key, this.string()];
-        });
-        this.expect(')');
-        if (new Set(entries.map(([key]) => key)).size !== entries.length) {
-          this.error('Duplicate table property');
-        }
-        const properties = Object.fromEntries(entries);
-        action = { type: 'set-properties', properties };
+        action = {
+          type: 'set-properties',
+          properties: this.stringProperties(),
+        };
       }
     } else if (this.take('drop')) {
       action = this.dropAction();

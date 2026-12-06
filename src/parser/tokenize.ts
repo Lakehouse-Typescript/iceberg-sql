@@ -1,6 +1,7 @@
 import { SqlSyntaxError } from '../shared/errors.ts';
 import { requireValue } from '../shared/require-value.ts';
 import { SqlLimitError } from '../runtime/limits.ts';
+import { identifierKey } from './identifiers.ts';
 import {
   hexadecimalRadix,
   octalRadix,
@@ -204,7 +205,7 @@ function readSimple(
   const identifier = matched(word, sql, offset);
   if (identifier) {
     return {
-      kind: 'word', text: identifier.toLowerCase(), offset,
+      kind: 'word', text: identifierKey(identifier), offset,
       end: offset + identifier.length,
     };
   }

@@ -1,4 +1,6 @@
 import { invalidArgument, SqlError } from '../shared/errors.ts';
+import { isTimestampType } from '../values/temporal-types.ts';
+import { floorDivide } from '../shared/bigint.ts';
 import {
   defaultDecimalPrecision, maximumTimestampPrecision, microsecondPrecision,
   nanosecondsPerSecond, signed32Bits, signed64Bits,
@@ -30,10 +32,10 @@ import {
 import {
   calendarInterval,
   convertInterval,
-  isCalendarInterval,
   interval,
   intervalEndUnit,
   isIntervalType,
+  requireStandardInterval,
 } from '../values/interval.ts';
 import {
   castBooleanText, castFloating, numericTypes,
@@ -145,7 +147,7 @@ export function bindTryCast(
   checkCastInput(input, target);
   if (target === 'decimal') {
     decimalAtScale(decimal(0n), ...decimalModifiers(type.modifiers));
-  } else if (target === 'timestamp' || target === 'timestamptz') {
+  } else if (isTimestampType(target)) {
     timestampPrecision(type.modifiers);
   }
   return (value) => {
@@ -173,10 +175,10 @@ function castInterval(
   input: SqlType,
 ): SqlValue {
   if (isInterval(value)) {
-    if (isCalendarInterval(value)) {
-      throw invalidArgument(`Cannot cast calendar_interval to ${name}`);
-    }
-    return convertInterval(value, name);
+    return convertInterval(
+      requireStandardInterval(value, `Cannot cast calendar_interval to ${name}`),
+      name,
+    );
   }
   if (typeof value === 'string') {
     return interval(value, name);
@@ -233,11 +235,7 @@ function castBoolean(value: Exclude<SqlValue, null>): boolean {
 }
 
 function timestampSeconds(value: SqlTimestamp): bigint {
-  const nanos = value.epochNanoseconds;
-  const whole = nanos / nanosecondsPerSecond;
-  return nanos < 0n && nanos % nanosecondsPerSecond !== 0n
-    ? whole - 1n
-    : whole;
+  return floorDivide(value.epochNanoseconds, nanosecondsPerSecond);
 }
 
 function timestampFromNumeric(value: Exclude<SqlValue, null>): bigint {
@@ -287,10 +285,11 @@ function castIntegerTarget(
     return value ? 1n : 0n;
   }
   if (isInterval(value)) {
-    if (isCalendarInterval(value)) {
-      throw invalidArgument('Cannot cast calendar_interval to an integer');
-    }
-    const integer = value.value / intervalEndUnit(value.type);
+    const interval = requireStandardInterval(
+      value,
+      'Cannot cast calendar_interval to an integer',
+    );
+    const integer = interval.value / intervalEndUnit(interval.type);
     return asNumber ? Number(signedInteger(integer, bits)) : integer;
   }
   const integer = castInteger(value, bits);
@@ -428,12 +427,13 @@ function castDecimal(
 ): SqlValue {
   let result: Decimal;
   if (isInterval(value)) {
-    if (isCalendarInterval(value)) {
-      throw invalidArgument('Cannot cast calendar_interval to decimal');
-    }
-    result = value.type.endsWith('second')
-      ? decimal(value.value, microsecondPrecision)
-      : decimal(value.value / intervalEndUnit(value.type));
+    const interval = requireStandardInterval(
+      value,
+      'Cannot cast calendar_interval to decimal',
+    );
+    result = interval.type.endsWith('second')
+      ? decimal(interval.value, microsecondPrecision)
+      : decimal(interval.value / intervalEndUnit(interval.type));
   } else if (isTimestamp(value)) {
     result = decimal(value.epochNanoseconds, maximumTimestampPrecision);
   } else if (typeof value === 'boolean') {

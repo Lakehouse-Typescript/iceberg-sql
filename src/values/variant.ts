@@ -5,7 +5,10 @@ import {
   maxVariantDepth,
   readUnsigned,
 } from './variant-types.ts';
-import { decodeVariantPrimitive } from './variant-primitive.ts';
+import {
+  decodeVariantPrimitive,
+  decodeVariantUtf8,
+} from './variant-primitive.ts';
 import type { VariantPathSegment } from './variant-path.ts';
 
 export { jsonDecimalParts, parseJsonDocument } from './variant-json.ts';
@@ -14,14 +17,6 @@ export { parseJsonPath } from './variant-path.ts';
 export type { VariantPathSegment } from './variant-path.ts';
 
 const primitive = decodeVariantPrimitive;
-
-function decodeUtf8(bytes: Uint8Array): string {
-  try {
-    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-  } catch (error) {
-    throw invalidArgument('Invalid UTF-8 in Iceberg Variant', { cause: error });
-  }
-}
 
 function dictionary(metadata: Uint8Array): readonly string[] {
   const header = metadata[0];
@@ -47,7 +42,9 @@ function dictionary(metadata: Uint8Array): readonly string[] {
     if (end < offset || start + end > metadata.length) {
       throw invalidArgument('Invalid Iceberg Variant dictionary offset');
     }
-    names.push(decodeUtf8(metadata.subarray(start + offset, start + end)));
+    names.push(
+      decodeVariantUtf8(metadata.subarray(start + offset, start + end)),
+    );
     offset = end;
   }
   if (start + offset !== metadata.length) {

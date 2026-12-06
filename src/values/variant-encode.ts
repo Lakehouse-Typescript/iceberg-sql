@@ -1,5 +1,6 @@
 import { invalidArgument } from '../shared/errors.ts';
 import { requireValue } from '../shared/require-value.ts';
+import { compareBytes } from '../shared/bytes.ts';
 import type { SqlVariant } from './values.ts';
 import {
   maxVariantDepth,
@@ -108,15 +109,6 @@ function encodeContainer(
   return result;
 }
 
-function compareBytes(left: Uint8Array, right: Uint8Array): number {
-  for (let index = 0; index < Math.min(left.length, right.length); index++) {
-    const difference = requireValue(left[index], 'Missing Variant byte') -
-      requireValue(right[index], 'Missing Variant byte');
-    if (difference) {return difference;}
-  }
-  return left.length - right.length;
-}
-
 function encodeDictionary(names: readonly string[]): Uint8Array {
   const encoded = names.map((name) => new TextEncoder().encode(name));
   const size = encoded.reduce((sum, value) => sum + value.length, 0);
@@ -130,7 +122,9 @@ function encodeDictionary(names: readonly string[]): Uint8Array {
   for (const [index, name] of encoded.entries()) {
     writeUnsigned(result, 1 + (index + 1) * width, width, offset);
     result.set(name, start + offset);
-    if (previous && compareBytes(previous, name) >= 0) {sorted = false;}
+    if (previous &&
+      compareBytes(previous, name, 'Missing Variant byte') >= 0
+    ) {sorted = false;}
     previous = name;
     offset += name.length;
   }
@@ -201,7 +195,11 @@ function encodeValue(
     }
     const encoder = new TextEncoder();
     members.sort((left, right) =>
-      compareBytes(encoder.encode(left.name), encoder.encode(right.name))
+      compareBytes(
+        encoder.encode(left.name),
+        encoder.encode(right.name),
+        'Missing Variant byte',
+      )
     );
     return encodeContainer(
       members.map(({ value }) => value),

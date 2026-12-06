@@ -8,6 +8,7 @@ import type {
 import type { SqlRow, SqlValue } from '../values/values.ts';
 import { isStruct } from '../values/values.ts';
 import { sameIdentifier } from '../parser/identifiers.ts';
+import { uniqueMatch } from '../shared/unique-match.ts';
 
 export interface ScopeColumn extends EngineColumn {
   readonly qualifier?: string | undefined;
@@ -37,23 +38,17 @@ export function findColumnIndex(
   columns: readonly ScopeColumn[],
   reference: ExprRef,
 ): number {
-  let index = -1;
-  for (const [i, column] of columns.entries()) {
-    if (
-      !sameIdentifier(column.name, reference.name) ||
-      !matchesQualifier(column, reference.table)
-    ) {
-      continue;
-    }
-    if (index !== -1) {
-      throw new SqlError(
-        'AMBIGUOUS_COLUMN',
-        `Ambiguous column: ${reference.name}`,
-      );
-    }
-    index = i;
-  }
-  return index;
+  const match = uniqueMatch(
+    columns.entries(),
+    ([, column]) =>
+      sameIdentifier(column.name, reference.name) &&
+      matchesQualifier(column, reference.table),
+    () => new SqlError(
+      'AMBIGUOUS_COLUMN',
+      `Ambiguous column: ${reference.name}`,
+    ),
+  );
+  return match?.[0] ?? -1;
 }
 
 export function columnIndex(
@@ -100,13 +95,11 @@ export function structField(
   if (type?.type !== 'struct') {
     return;
   }
-  const matches = type.fields.filter((field) =>
-    sameIdentifier(field.name, name),
+  return uniqueMatch(
+    type.fields,
+    (field) => sameIdentifier(field.name, name),
+    () => new SqlError('AMBIGUOUS_COLUMN', `Ambiguous struct field: ${name}`),
   );
-  if (matches.length > 1) {
-    throw new SqlError('AMBIGUOUS_COLUMN', `Ambiguous struct field: ${name}`);
-  }
-  return matches[0];
 }
 
 export function findColumnAccess(
@@ -182,13 +175,14 @@ export function readFields(
       value = value.fields[name] ?? null;
       continue;
     }
-    const matches = Object.keys(value.fields).filter((key) =>
-      sameIdentifier(key, name),
+    const key = uniqueMatch(
+      Object.keys(value.fields),
+      (key) => sameIdentifier(key, name),
+      () => new SqlError(
+        'AMBIGUOUS_COLUMN',
+        `Ambiguous struct field: ${name}`,
+      ),
     );
-    if (matches.length > 1) {
-      throw new SqlError('AMBIGUOUS_COLUMN', `Ambiguous struct field: ${name}`);
-    }
-    const key = matches[0];
     value = key === undefined ? null : (value.fields[key] ?? null);
   }
   return value;

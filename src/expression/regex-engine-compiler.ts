@@ -118,13 +118,17 @@ export class Compiler {
     return { start: left.start, outs: right.outs };
   }
 
+  private split(start: number, greedy: boolean): number {
+    return this.emit({
+      op: 'split',
+      out: greedy ? start : -1,
+      alternate: greedy ? -1 : start,
+    });
+  }
+
   private optional(node: Node, greedy: boolean): Fragment {
     const body = this.node(node);
-    const split = this.emit({
-      op: 'split',
-      out: greedy ? body.start : -1,
-      alternate: greedy ? -1 : body.start,
-    });
+    const split = this.split(body.start, greedy);
     return {
       start: split,
       outs: [
@@ -136,11 +140,7 @@ export class Compiler {
 
   private star(node: Node, greedy: boolean): Fragment {
     const body = this.node(node);
-    const split = this.emit({
-      op: 'split',
-      out: greedy ? body.start : -1,
-      alternate: greedy ? -1 : body.start,
-    });
+    const split = this.split(body.start, greedy);
     this.patch(body.outs, split);
     return {
       start: split,

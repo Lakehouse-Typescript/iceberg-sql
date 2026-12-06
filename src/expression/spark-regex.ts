@@ -9,14 +9,11 @@ import { compileRegex } from './regex-engine.ts';
 import type { CompiledRegex, RegexMatch } from './regex-engine.ts';
 import { arity, requireType, strict } from './scalar-signature.ts';
 import type { ScalarCall } from './scalar-signature.ts';
-import { exactInteger, signedInteger, sqlString } from '../values/values.ts';
+import { exactInteger, signedInteger } from '../values/values.ts';
 import type { SqlType, SqlValue } from '../values/values.ts';
-import { sparkDoubleString, sparkFloatString } from './expression-cast.ts';
+import { sparkTextTypes, sparkTextValue } from './spark-text.ts';
+import { sliceCodePoints } from './string-code-points.ts';
 
-const strings = new Set<SqlType>([
-  'string', 'integer', 'bigint', 'decimal', 'double', 'boolean',
-  'date', 'timestamp', 'timestamptz', 'unknown',
-]);
 const integers = new Set<SqlType>(['integer', 'unknown']);
 
 function text(
@@ -27,13 +24,7 @@ function text(
   if (value === undefined || value === null) {
     throw invalidArgument('Missing string argument');
   }
-  if (typeof value === 'string') {
-    return value;
-  }
-  if (typeof value === 'number' && type === 'double') {
-    return float ? sparkFloatString(value) : sparkDoubleString(value);
-  }
-  return sqlString(value);
+  return sparkTextValue(value, type, float);
 }
 
 function regex(pattern: string): CompiledRegex {
@@ -141,9 +132,7 @@ function replaceRegex(
   if (position < 1) {
     throw invalidArgument('REGEXP_REPLACE position must be positive');
   }
-  const start = Array.from(input)
-    .slice(0, position - 1)
-    .join('').length;
+  const start = sliceCodePoints(input, 1, position - 1).length;
   if (position > 1 && start === input.length) {
     return input;
   }
@@ -209,7 +198,7 @@ export function regexCall(
   switch (name) {
     case 'replace':
       arity(name, args, 2, 3);
-      requireType(name, args, strings, 'string');
+      requireType(name, args, sparkTextTypes, 'string');
       return strict('string', ([input, search, replacement = '']) => {
         const needle = text(search, args[1], floatArguments?.[1]);
         return replaceLiteral(
@@ -225,7 +214,7 @@ export function regexCall(
     case 'regexp_count':
     case 'regexp_substr':
       arity(name, args, 2);
-      requireType(name, args, strings, 'string');
+      requireType(name, args, sparkTextTypes, 'string');
       if (name === 'regexp_count') {
         return strict(
           'integer',
@@ -255,7 +244,7 @@ export function regexCall(
     case 'regexp_extract_all':
     case 'split':
       arity(name, args, 2, 3);
-      requireType(name, args.slice(0, 2), strings, 'string');
+      requireType(name, args.slice(0, 2), sparkTextTypes, 'string');
       requireType(name, args.slice(2), integers, 'integer');
       if (name === 'split') {
         return strict('list', ([input, pattern, limit]) =>
@@ -287,7 +276,7 @@ export function regexCall(
       });
     case 'regexp_replace':
       arity(name, args, 3, 4);
-      requireType(name, args.slice(0, 3), strings, 'string');
+      requireType(name, args.slice(0, 3), sparkTextTypes, 'string');
       requireType(name, args.slice(3), integers, 'integer');
       return strict('string', ([input, pattern, replacement, position]) =>
         replaceRegex(

@@ -17,7 +17,11 @@ import {
   sqlString,
 } from '../values/values.ts';
 import type { SqlType, SqlValue } from '../values/values.ts';
-import { arity, requireType } from './scalar-signature.ts';
+import {
+  arity,
+  numericArgumentTypes,
+  requireType,
+} from './scalar-signature.ts';
 import type { ScalarCall } from './scalar-signature.ts';
 import { dateValue } from './spark-scalar-date.ts';
 
@@ -161,9 +165,6 @@ export function sequenceCall(args: readonly SqlType[]): ScalarCall {
   const firstType = requireValue(args[0], 'Missing sequence start type');
   const lastType = requireValue(args[1], 'Missing sequence end type');
   const temporalTypes = new Set<SqlType>(['date', 'timestamp', 'timestamptz']);
-  const sequenceNumericTypes = new Set<SqlType>([
-    'integer', 'bigint', 'decimal', 'double', 'unknown',
-  ]);
   const temporal = temporalTypes.has(firstType) || temporalTypes.has(lastType);
   if (temporal) {
     requireType(
@@ -175,11 +176,11 @@ export function sequenceCall(args: readonly SqlType[]): ScalarCall {
     }
   } else {
     requireType(
-      'sequence', args.slice(0, 2), sequenceNumericTypes, 'numeric endpoints',
+      'sequence', args.slice(0, 2), numericArgumentTypes, 'numeric endpoints',
     );
     if (args.length === 3) {
       requireType(
-        'sequence', args.slice(2), sequenceNumericTypes, 'numeric step',
+        'sequence', args.slice(2), numericArgumentTypes, 'numeric step',
       );
     }
   }

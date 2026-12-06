@@ -7,7 +7,12 @@ import {
   signedInteger,
 } from '../values/values.ts';
 import type { SqlType } from '../values/values.ts';
-import { arity, requireType, strict } from './scalar-signature.ts';
+import {
+  arity,
+  integerArgumentTypes,
+  requireType,
+  strict,
+} from './scalar-signature.ts';
 import type { ScalarCall } from './scalar-signature.ts';
 
 export function collectionLength(
@@ -23,7 +28,7 @@ export function collectionLength(
     requireType(
       name,
       [args[1] ?? 'unknown'],
-      new Set<SqlType>(['integer', 'bigint', 'unknown']),
+      integerArgumentTypes,
       'integer dimension',
     );
   }

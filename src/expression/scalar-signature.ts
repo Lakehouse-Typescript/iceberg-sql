@@ -1,6 +1,30 @@
 import { invalidArgument } from '../shared/errors.ts';
 import type { SqlType, SqlValue } from '../values/values.ts';
 
+export const dateTimeInputTypes: ReadonlySet<SqlType> = new Set([
+  'date',
+  'timestamp',
+  'timestamptz',
+  'string',
+  'unknown',
+]);
+export const stringArgumentTypes: ReadonlySet<SqlType> = new Set([
+  'string',
+  'unknown',
+]);
+export const integerArgumentTypes: ReadonlySet<SqlType> = new Set([
+  'integer',
+  'bigint',
+  'unknown',
+]);
+export const numericArgumentTypes: ReadonlySet<SqlType> = new Set([
+  'integer',
+  'bigint',
+  'decimal',
+  'double',
+  'unknown',
+]);
+
 export interface ScalarCall {
   readonly type: SqlType;
   evaluate(values: readonly SqlValue[]): SqlValue;

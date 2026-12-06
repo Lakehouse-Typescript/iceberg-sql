@@ -1,7 +1,6 @@
 import { invalidArgument } from '../shared/errors.ts';
-import {
-  hexadecimalDigitsPerByte, hexadecimalRadix,
-} from '../shared/numeric-constants.ts';
+import { bytesToHex } from '../shared/bytes.ts';
+import { hasKind } from './value-kind.ts';
 import { toCalendarInterval } from './interval.ts';
 import type { SqlValue, SqlRow } from './values-core.ts';
 import {
@@ -17,7 +16,7 @@ import {
 } from './values-core.ts';
 
 function assertKeyValue(value: SqlValue): void {
-  if (value !== null && typeof value === 'object' && value.kind === 'file') {
+  if (hasKind(value, 'file')) {
     throw invalidArgument('FILE values cannot be used as keys');
   }
 }
@@ -38,11 +37,7 @@ export function keyPart(value: SqlValue): string {
       case 'time':
         return `time${value.microseconds}`;
       case 'binary':
-        return 'binary' + Array.from(value.bytes, (byte) =>
-          byte
-            .toString(hexadecimalRadix)
-            .padStart(hexadecimalDigitsPerByte, '0'),
-        ).join('');
+        return 'binary' + bytesToHex(value.bytes);
       case 'variant':
         throw invalidArgument('VARIANT values cannot be used as keys');
     }

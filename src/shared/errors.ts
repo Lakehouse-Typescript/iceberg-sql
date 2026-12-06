@@ -94,3 +94,8 @@ export function getSqlErrorCode(error: unknown): SqlErrorCode | undefined {
     // An arbitrary thrown value can be a proxy with a throwing trap.
   }
 }
+
+export function isInvalidValueError(error: unknown): boolean {
+  const code = getSqlErrorCode(error);
+  return code === 'INVALID_ARGUMENT' || code === 'NUMERIC_OUT_OF_RANGE';
+}

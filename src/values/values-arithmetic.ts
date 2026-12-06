@@ -1,4 +1,5 @@
 import { invalidArgument, SqlError } from '../shared/errors.ts';
+import { floorDivide } from '../shared/bigint.ts';
 import {
   maximumDecimalPrecision,
   maximumSigned32,
@@ -238,7 +239,7 @@ function shiftTime(
     );
     if (type === 'date') {
       return date(Number(signedInteger(
-        floorDivideBigInt(result, nanosPerDay), signed32Bits,
+        floorDivide(result, nanosPerDay), signed32Bits,
       )));
     }
     signedInteger(result / nanosecondsPerMicrosecond, signed64Bits);
@@ -266,11 +267,6 @@ function shiftTime(
   return timestamp(result, type === 'timestamptz');
 }
 
-function floorDivideBigInt(value: bigint, divisor: bigint): bigint {
-  const quotient = value / divisor;
-  return value % divisor < 0n ? quotient - 1n : quotient;
-}
-
 function temporalArithmetic(
   op: Arithmetic,
   left: Exclude<SqlValue, null>,
@@ -279,8 +275,8 @@ function temporalArithmetic(
   const type = arithmeticType(op, valueType(left), valueType(right));
   if (isInterval(left) && isInterval(right)) {
     if (isCalendarInterval(left) || isCalendarInterval(right)) {
-      const leftParts = intervalParts(left);
-      const rightParts = intervalParts(right);
+      const leftParts = toCalendarInterval(left);
+      const rightParts = toCalendarInterval(right);
       const sign = op === '+' ? 1n : -1n;
       return makeCalendarInterval(
         leftParts.months + sign * rightParts.months,
@@ -378,10 +374,6 @@ function standardIntervalResultType(type: SqlType): SqlIntervalType {
     throw new SqlError('INTERNAL_ERROR', 'Expected a standard interval type');
   }
   return result;
-}
-
-function intervalParts(value: SqlInterval) {
-  return toCalendarInterval(value);
 }
 
 function scaleIntervalComponent(

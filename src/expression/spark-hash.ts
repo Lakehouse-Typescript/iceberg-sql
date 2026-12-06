@@ -1,7 +1,10 @@
 import { md5, sha1 } from '@noble/hashes/legacy.js';
 import { sha224, sha256, sha384, sha512 } from '@noble/hashes/sha2.js';
 import { invalidArgument } from '../shared/errors.ts';
+import { bytesToHex } from '../shared/bytes.ts';
+import { floorDivide } from '../shared/bigint.ts';
 import { requireValue } from '../shared/require-value.ts';
+import { hasKind } from '../values/value-kind.ts';
 import {
   isDate, isDecimal, isInterval, isList, isMap, isStruct, isTimestamp,
 } from '../values/values.ts';
@@ -9,13 +12,21 @@ import type { SqlType, SqlValue } from '../values/values.ts';
 import type { IcebergFieldType } from '../table-source/source.ts';
 import { icebergNestedType } from '../iceberg/scan/read-values.ts';
 import { nanosecondsPerMicrosecond } from '../values/constants.ts';
-import { arity, requireType, strict } from './scalar-signature.ts';
+import {
+  arity,
+  integerArgumentTypes,
+  requireType,
+  strict,
+} from './scalar-signature.ts';
 import type { ScalarCall } from './scalar-signature.ts';
 import { calendarInterval, isCalendarInterval } from '../values/interval.ts';
 
 const encoder = new TextEncoder();
 const c1 = 0xcc9e2d51;
 const c2 = 0x1b873593;
+const stringOrBinaryTypes = new Set<SqlType>([
+  'string', 'binary', 'unknown',
+]);
 
 function rotateLeft(value: number, bits: number): number {
   return (value << bits) | (value >>> (32 - bits));
@@ -84,11 +95,6 @@ function decimalBytes(value: bigint): Uint8Array {
     encoded >>= 8n;
   }
   return bytes;
-}
-
-function floorDivide(value: bigint, divisor: bigint): bigint {
-  const quotient = value / divisor;
-  return value % divisor < 0n ? quotient - 1n : quotient;
 }
 
 function numberBytes(
@@ -199,12 +205,6 @@ function hashValue(
   throw invalidArgument('HASH does not support this value');
 }
 
-function hexadecimal(bytes: Uint8Array): string {
-  return Array.from(
-    bytes, (byte) => byte.toString(16).padStart(2, '0'),
-  ).join('');
-}
-
 function crc32(bytes: Uint8Array): bigint {
   let checksum = 0xffff_ffff;
   for (const byte of bytes) {
@@ -219,7 +219,7 @@ function crc32(bytes: Uint8Array): bigint {
 
 function inputBytes(value: SqlValue): Uint8Array {
   if (typeof value === 'string') {return encoder.encode(value);}
-  if (value !== null && typeof value === 'object' && value.kind === 'binary') {
+  if (hasKind(value, 'binary')) {
     return value.bytes;
   }
   throw invalidArgument('Hash functions expect a string or binary value');
@@ -244,27 +244,27 @@ export function sparkHashCall(
   if (name === 'md5') {
     arity(name, args, 1);
     requireType(
-      name, args, new Set(['string', 'binary', 'unknown']), 'string or binary',
+      name, args, stringOrBinaryTypes, 'string or binary',
     );
     return strict('string', ([value]) => {
       const input = requireValue(value, 'Missing hash input');
-      return hexadecimal(md5(inputBytes(input)));
+      return bytesToHex(md5(inputBytes(input)));
     });
   }
   if (name === 'sha1') {
     arity(name, args, 1);
     requireType(
-      name, args, new Set(['string', 'binary', 'unknown']), 'string or binary',
+      name, args, stringOrBinaryTypes, 'string or binary',
     );
     return strict('string', ([value]) => {
       const input = requireValue(value, 'Missing hash input');
-      return hexadecimal(sha1(inputBytes(input)));
+      return bytesToHex(sha1(inputBytes(input)));
     });
   }
   if (name === 'crc32') {
     arity(name, args, 1);
     requireType(
-      name, args, new Set(['string', 'binary', 'unknown']), 'string or binary',
+      name, args, stringOrBinaryTypes, 'string or binary',
     );
     return strict('bigint', ([value]) => {
       const input = requireValue(value, 'Missing hash input');
@@ -276,13 +276,13 @@ export function sparkHashCall(
     requireType(
       name,
       args.slice(0, 1),
-      new Set(['string', 'binary', 'unknown']),
+      stringOrBinaryTypes,
       'string or binary',
     );
     requireType(
       name,
       args.slice(1),
-      new Set(['integer', 'bigint', 'unknown']),
+      integerArgumentTypes,
       'integer bit length',
     );
     return strict('string', ([value, bits]) => {
@@ -300,7 +300,7 @@ export function sparkHashCall(
       } else if (bitLength === 512) {
         digest = sha512(input);
       }
-      return digest ? hexadecimal(digest) : null;
+      return digest ? bytesToHex(digest) : null;
     });
   }
   return undefined;
