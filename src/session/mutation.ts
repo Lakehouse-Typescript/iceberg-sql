@@ -43,6 +43,21 @@ export type RowAction =
   | { type: 'delete' }
   | { type: 'update'; values: RowPatch };
 type UpdateRow = (row: SqlRow) => RowPatch;
+
+export function mutationTargetColumns(
+  provider: RuntimeTableProvider,
+  target: MutationStatement['target'],
+): ScopeColumn[] {
+  const { alias, schema, name } = target;
+  return provider.columns
+    .filter(({ hidden }) => !hidden)
+    .map((column) => ({
+      ...column,
+      qualifier: alias ?? name,
+      namespace: alias === undefined ? schema : undefined,
+    }));
+}
+
 export type MutationRequest = (
   | {
       type: 'delete'; where: ScanPredicate;
@@ -379,14 +394,7 @@ export function mutationRequest(
   maxStringLength?: number,
   subqueries?: ReadonlyMap<Expr, SubqueryExpression>,
 ): MutationRequest {
-  const { alias, schema, name } = statement.target;
-  const target = provider.columns
-    .filter(({ hidden }) => !hidden)
-    .map((column) => ({
-      ...column,
-      qualifier: alias ?? name,
-      namespace: alias === undefined ? schema : undefined,
-    }));
+  const target = mutationTargetColumns(provider, statement.target);
   const branch = statement.target.branch;
   if (statement.type === 'merge') {
     const request = merge(

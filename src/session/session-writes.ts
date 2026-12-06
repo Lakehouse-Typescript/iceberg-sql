@@ -3,7 +3,10 @@ import type {
   EngineColumn,
   RuntimeTableProvider,
 } from '../table-source/source.ts';
-import { mutationRequest } from './mutation.ts';
+import {
+  mutationRequest,
+  mutationTargetColumns,
+} from './mutation.ts';
 import { tableName } from './table-references.ts';
 import type { SqlRow, SqlValue } from '../values/values.ts';
 import type {
@@ -190,14 +193,7 @@ export async function mutateRows(
     (statement.type === 'delete' || statement.type === 'update') &&
     statement.where
   ) {
-    const { alias, schema, name: targetName } = statement.target;
-    const columns = target.columns.filter(({ hidden }) => !hidden).map(
-      (column) => ({
-        ...column,
-        qualifier: alias ?? targetName,
-        namespace: alias === undefined ? schema : undefined,
-      }),
-    );
+    const columns = mutationTargetColumns(target, statement.target);
     subqueries = planner.prepareMutationSubqueries(
       statement.where,
       columns,
