@@ -12,6 +12,7 @@ import {
 } from '../../src/index.ts';
 import type { SqlValue } from '../../src/index.ts';
 import { compareDuckDbFloat } from '../common/duckdb-reference.ts';
+import { normalizeDecimalText } from '../common/format.ts';
 import {
   isFixture,
   isRecord,
@@ -60,13 +61,9 @@ function compareValue(
         (typeof expected === 'number' && Number.isSafeInteger(expected)),
       at,
     );
-    const normalized = (value: string) =>
-      value.includes('.')
-        ? value.replace(/0+$/, '').replace(/\.$/, '')
-        : value;
     assert.equal(
-      normalized(formatDecimal(actual)),
-      normalized(formatDecimal(decimal(String(expected)))),
+      normalizeDecimalText(formatDecimal(actual)),
+      normalizeDecimalText(formatDecimal(decimal(String(expected)))),
       at,
     );
   } else if (

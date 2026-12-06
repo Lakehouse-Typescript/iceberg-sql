@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
 import {
   isList,
   isNumber,
   isRecord,
   isString,
-  parseJson,
+  loadJson,
 } from '../common/fixture-data.ts';
+import { medianSorted } from '../common/statistics.ts';
 
 interface Report {
   engine: string;
@@ -107,10 +107,8 @@ function isReport(value: unknown): value is Report {
   );
 }
 
-async function load(path: string): Promise<Report> {
-  const report = parseJson(await readFile(path, 'utf8'));
-  assert(isReport(report), `Invalid workload report: ${path}`);
-  return report;
+function load(path: string): Promise<Report> {
+  return loadJson(path, isReport, `Invalid workload report: ${path}`);
 }
 const [sql, spark, baseline] = await Promise.all([
   load(sqlPath),
@@ -155,13 +153,6 @@ if (pairedSpeedup) {
   assert(sql.pairId, 'Median paired speedup requires a paired run');
 }
 
-function median(sorted: readonly number[]): number {
-  const lower = sorted[Math.floor((sorted.length - 1) / 2)];
-  const upper = sorted[Math.floor(sorted.length / 2)];
-  assert(lower !== undefined && upper !== undefined);
-  return (lower + upper) / 2;
-}
-
 function summarize(report: Report) {
   const queries = report.queries.toSorted((a, b) =>
     a.name.localeCompare(b.name),
@@ -199,7 +190,13 @@ function summarize(report: Report) {
     const sorted = samplesMs.toSorted((a, b) => a - b);
     const p95 = sorted[Math.ceil(0.95 * sorted.length) - 1];
     assert(p95 !== undefined);
-    return { name, median: median(sorted), p95, peakRssKiB, samplesMs };
+    return {
+      name,
+      median: medianSorted(sorted),
+      p95,
+      peakRssKiB,
+      samplesMs,
+    };
   });
 }
 
@@ -240,7 +237,7 @@ for (const [index, current] of left.entries()) {
   const medianSpeedup = competitor.median / current.median;
   fasterMedianCount += medianSpeedup > 1 ? 1 : 0;
   const speedup = pairedSpeedup
-    ? median(competitor.samplesMs.map((sample, index) => {
+    ? medianSorted(competitor.samplesMs.map((sample, index) => {
         const sqlSample = current.samplesMs[index];
         assert(sqlSample !== undefined);
         return sample / sqlSample;

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type {
@@ -9,6 +10,16 @@ import type {
 
 export function parseJson(text: string): unknown {
   const value: unknown = JSON.parse(text);
+  return value;
+}
+
+export async function loadJson<Value>(
+  path: string,
+  isValue: (value: unknown) => value is Value,
+  message: string,
+): Promise<Value> {
+  const value = parseJson(await readFile(path, 'utf8'));
+  assert(isValue(value), message);
   return value;
 }
 

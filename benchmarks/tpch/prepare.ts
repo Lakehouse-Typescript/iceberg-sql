@@ -12,6 +12,7 @@ import {
   parseRows,
 } from '../common/fixture-data.ts';
 import type { FixtureTable } from '../common/fixture-data.ts';
+import { quoteSqlString } from '../common/format.ts';
 
 const [directory = '.benchmark/sf1', ...extra] = process.argv.slice(2);
 if (extra.length) {
@@ -32,7 +33,6 @@ const names = [
   'orders',
   'lineitem',
 ];
-const sqlString = (value: string) => `'${value.replaceAll("'", "''")}'`;
 const execute = (sql: string) =>
   execFileSync(duckdb, ['-json', database], {
     input: sql,
@@ -90,7 +90,7 @@ for (const name of names) {
       'COPY ' +
         `${name}` +
         ' TO ' +
-        `${sqlString(file)}` +
+        `${quoteSqlString(file)}` +
         ' (FORMAT PARQUET, FIELD_IDS {' +
         `${fields.join(', ')}` +
         '}, ROW_GROUP_SIZE 32768);',

@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { access, readFile, stat, writeFile } from 'node:fs/promises';
+import { readFile, stat, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import type { IcebergField } from '../../src/index.ts';
+import { quoteSqlString } from './format.ts';
+import { fileExists } from './files.ts';
+import { icebergType } from './iceberg-type.ts';
 import {
   isFixture,
   isList,
@@ -68,28 +71,11 @@ const module = await loadTableModule();
 assert(isRecord(module) && isLocalTableApi(module.LocalTable));
 const { LocalTable } = module;
 
-function icebergType(type: string): string {
-  const types: Record<string, string> = {
-    BIGINT: 'long',
-    INTEGER: 'int',
-    DATE: 'date',
-    VARCHAR: 'string',
-  };
-  const primitive = Object.hasOwn(types, type) ? types[type] : undefined;
-  if (primitive !== undefined) {
-    return primitive;
-  }
-  if (/^DECIMAL\(\d+,\d+\)$/i.test(type)) {
-    return type.toLowerCase();
-  }
-  throw new Error(`Unsupported fixture type: ${type}`);
-}
-
 async function verifiedParquet(
   source: FixtureTable,
   fields: readonly { id: number; name: string }[],
 ): Promise<DataFile> {
-  const quote = `'${source.file.replaceAll("'", "''")}'`;
+  const quote = quoteSqlString(source.file);
   const sql = `SELECT num_rows, (
     SELECT list(struct_pack(name := name, id := field_id) ORDER BY field_id)
     FROM parquet_schema(${quote}) WHERE field_id IS NOT NULL
@@ -137,16 +123,8 @@ for (const source of fixture.tables) {
     required: column.null === 'NO',
   }));
   const directory = join(target, 'iceberg', source.name);
-  const exists = await access(
+  const exists = await fileExists(
     join(directory, 'metadata', 'version-hint.text'),
-  ).then(
-    () => true,
-    (error: NodeJS.ErrnoException) => {
-      if (error.code === 'ENOENT') {
-        return false;
-      }
-      throw error;
-    },
   );
   const table = exists
     ? await LocalTable.open(directory)

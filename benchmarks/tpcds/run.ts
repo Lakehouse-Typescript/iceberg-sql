@@ -10,6 +10,7 @@ import {
 } from '../../src/index.ts';
 import type { SqlValue } from '../../src/index.ts';
 import { compareDuckDbFloat } from '../common/duckdb-reference.ts';
+import { normalizeDecimalText } from '../common/format.ts';
 import {
   checkTpcdsScale,
   tpcdsQueryIds,
@@ -48,10 +49,7 @@ function isReference(value: unknown): value is Reference {
 }
 
 function normalizedDecimal(value: string): string {
-  const text = formatDecimal(decimal(value));
-  return text.includes('.')
-    ? text.replace(/0+$/, '').replace(/\.$/, '')
-    : text;
+  return normalizeDecimalText(formatDecimal(decimal(value)));
 }
 
 function compareValue(

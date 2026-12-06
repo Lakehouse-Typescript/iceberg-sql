@@ -3,6 +3,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import type { IcebergField } from '../../src/index.ts';
 import { isDuckColumn, isRecord, parseJson } from '../common/fixture-data.ts';
+import { icebergType } from '../common/iceberg-type.ts';
 import type { DuckColumn, RegisteredTable } from '../common/fixture-data.ts';
 
 interface SourceFile {
@@ -107,24 +108,6 @@ function isSourceFixture(value: unknown): value is SourceFixture {
   );
 }
 
-function icebergType(type: string): string {
-  const types: Record<string, string> = {
-    BIGINT: 'long',
-    INTEGER: 'int',
-    DATE: 'date',
-    VARCHAR: 'string',
-    BOOLEAN: 'boolean',
-  };
-  const primitive = types[type];
-  if (primitive !== undefined) {
-    return primitive;
-  }
-  if (/^DECIMAL\(\d+,\d+\)$/i.test(type)) {
-    return type.toLowerCase();
-  }
-  throw new Error(`Unsupported generated column type: ${type}`);
-}
-
 const [directory, ...extra] = process.argv.slice(2);
 if (extra.length) {
   throw new Error('Usage: register.ts [generated fixture directory]');
@@ -148,7 +131,11 @@ for (const tableSource of source.tables) {
   const fields = tableSource.columns.map((column, index) => ({
     id: index + 1,
     name: column.column_name,
-    type: icebergType(column.column_type),
+    type: icebergType(
+      column.column_type,
+      { BOOLEAN: 'boolean' },
+      'Unsupported generated column type',
+    ),
     required: column.null === 'NO',
     ...(column.distinctValues !== undefined && {
       distinctValues: column.distinctValues,

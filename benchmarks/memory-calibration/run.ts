@@ -5,6 +5,7 @@ import { availableParallelism } from 'node:os';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { median } from '../common/statistics.ts';
 import { SqlSession } from '../../src/index.ts';
 import type {
   Column, ScanRequest, SqlValue, TableProviderWithCapabilities,
@@ -277,14 +278,6 @@ async function sample(
     heapUsedBeforeQueryBytes: memoryBefore.heapUsed,
     heapUsedAfterQueryBytes: memoryAfter.heapUsed,
   };
-}
-
-function median(values: readonly number[]): number {
-  const sorted = values.toSorted((left, right) => left - right);
-  const lower = sorted[Math.floor((sorted.length - 1) / 2)];
-  const upper = sorted[Math.floor(sorted.length / 2)];
-  assert(lower !== undefined && upper !== undefined);
-  return (lower + upper) / 2;
 }
 
 function summarize(samples: readonly Sample[]) {

@@ -9,6 +9,8 @@ import {
   isRecord,
   parseRows,
 } from '../common/fixture-data.ts';
+import { quoteSqlString } from '../common/format.ts';
+import { quoteSqlIdentifier } from '../../src/shared/format.ts';
 
 const [directory = '.benchmark/tpcds-sf1', ...requested] =
   process.argv.slice(2);
@@ -17,10 +19,8 @@ const target = resolve(directory);
 const database = join(target, 'reference.duckdb');
 const duckdb = process.env.DUCKDB_BIN ?? 'duckdb';
 const extension = process.env.DUCKDB_TPCDS_EXTENSION;
-const quote = (value: string) => `'${value.replaceAll("'", "''")}'`;
-const identifier = (value: string) => `"${value.replaceAll('"', '""')}"`;
 const load = extension
-  ? `LOAD ${quote(resolve(extension))};`
+  ? `LOAD ${quoteSqlString(resolve(extension))};`
   : 'LOAD tpcds;';
 
 function execute(sql: string, readOnly = true): string {
@@ -62,7 +62,7 @@ const tables = query(
 ).map(({ name }) => {
   assert(typeof name === 'string', 'Expected a TPC-DS table name');
   const [total] = query(
-    `SELECT COUNT(*) AS count FROM ${identifier(name)}`,
+    `SELECT COUNT(*) AS count FROM ${quoteSqlIdentifier(name)}`,
     isRecord,
   );
   const count = total?.count;
@@ -71,7 +71,7 @@ const tables = query(
 });
 checkTpcdsScale(1, tables);
 const fixture = tables.map(({ name, count }) => {
-  const table = identifier(name);
+  const table = quoteSqlIdentifier(name);
   const columns = query(`DESCRIBE ${table}`, isDuckColumn);
   const integers = columns.filter(
     ({ column_type: columnType }) =>
@@ -79,7 +79,7 @@ const fixture = tables.map(({ name, count }) => {
   );
   if (integers.length) {
     const stats = integers.map(({ column_name: columnName }) => {
-      const field = identifier(columnName);
+      const field = quoteSqlIdentifier(columnName);
       return `approx_count_distinct(${field}) AS ${field}`;
     });
     const [values] = query(
@@ -96,14 +96,14 @@ const fixture = tables.map(({ name, count }) => {
   const file = join(target, `${name}.parquet`);
   const fields = columns.map(
     ({ column_name: columnName }, index) =>
-      `${identifier(columnName)}: ${index + 1}`,
+      `${quoteSqlIdentifier(columnName)}: ${index + 1}`,
   );
   if (!existsSync(file)) {
     execute(
       'COPY ' +
         `${table}` +
         ' TO ' +
-        `${quote(file)}` +
+        `${quoteSqlString(file)}` +
         ' (FORMAT PARQUET, FIELD_IDS {' +
         `${fields.join(', ')}` +
         '}, ROW_GROUP_SIZE 32768);',

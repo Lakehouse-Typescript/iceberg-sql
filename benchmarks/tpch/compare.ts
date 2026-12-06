@@ -1,12 +1,11 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
 import {
   isList,
   isNumber,
   isRecord,
   isString,
-  parseJson,
+  loadJson,
 } from '../common/fixture-data.ts';
 
 interface Report {
@@ -65,10 +64,8 @@ function isReport(value: unknown): value is Report {
   );
 }
 
-async function load(path: string): Promise<Report> {
-  const value = parseJson(await readFile(path, 'utf8'));
-  assert(isReport(value), `Unexpected TPC-H report: ${path}`);
-  return value;
+function load(path: string): Promise<Report> {
+  return loadJson(path, isReport, `Unexpected TPC-H report: ${path}`);
 }
 
 const [iceberg, spark] = await Promise.all([

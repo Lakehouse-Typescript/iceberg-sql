@@ -1,22 +1,14 @@
-import { access, writeFile } from 'node:fs/promises';
+import { writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
+import { fileExists } from '../common/files.ts';
 
 export function pairedTrials(directory: string | undefined) {
   if (!directory) {
     return;
   }
   const mark = (name: string) => writeFile(join(directory, name), '');
-  const exists = (name: string) =>
-    access(join(directory, name)).then(
-      () => true,
-      (error: NodeJS.ErrnoException) => {
-        if (error.code === 'ENOENT') {
-          return false;
-        }
-        throw error;
-      },
-    );
+  const exists = (name: string) => fileExists(join(directory, name));
   async function wait(name: string, retry?: string): Promise<boolean> {
     const stop = performance.now() + 180_000;
     while (performance.now() < stop) {
