@@ -24,6 +24,7 @@ import {
 } from '../query-plan/output-column.ts';
 import { profiled } from '../runtime/profile.ts';
 import { mergeTypes, promoteValue, valueType } from '../values/values.ts';
+import { isTimestampType } from '../values/temporal-types.ts';
 import type { SqlRow, SqlType } from '../values/values.ts';
 import { requireValue } from '../shared/require-value.ts';
 import { memoryEstimateBytes } from '../runtime/memory-estimates.ts';
@@ -317,7 +318,7 @@ export function valuesRelation(
         icebergType = decimalTypeName(fixed);
       } else if (type === 'double' && !nonFloatColumns.has(index)) {
         icebergType = 'float';
-      } else if (type === 'timestamp' || type === 'timestamptz') {
+      } else if (isTimestampType(type)) {
         icebergType = literalStorageType(
           type,
           rows.map((row) => row[index] ?? null),

@@ -15,6 +15,7 @@ import type { IcebergNestedType } from '../table-source/source.ts';
 import type { SqlType,SqlRow } from '../values/values.ts';
 import { isList, isMap, truth } from '../values/values.ts';
 import { profiled } from '../runtime/profile.ts';
+import { isLeftOnlyJoin } from '../query/join/join-type.ts';
 
 type Unnest = Extract<From, { type: 'unnest' }>;
 
@@ -75,7 +76,7 @@ export function unnestRelation(
   subqueries?: ReadonlyMap<Expr, SubqueryExpression>,
 ): Relation {
   const join = from.join?.type;
-  const leftOnly = join === 'SEMI JOIN' || join === 'ANTI JOIN';
+  const leftOnly = isLeftOnlyJoin(join);
   if (
     join === 'RIGHT JOIN' ||
     join === 'FULL JOIN' ||

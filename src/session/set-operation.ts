@@ -21,11 +21,18 @@ import { hashKey, rowKey } from '../values/values.ts';
 import type { HashKey, SqlRow, SqlValue } from '../values/values.ts';
 import type { ColumnBatch } from '../table-source/source.ts';
 import { setColumn, setPromoter } from './set-column.ts';
-import { canonicalDistinctRow } from '../query/select/select-stream.ts';
+import {
+  canonicalDistinctRow,
+  paginate,
+} from '../query/select/select-stream.ts';
 import {
   measureColumnBatches, measureRows, profiled,
 } from '../runtime/profile.ts';
-import { valueBytes, workingMemory } from '../runtime/working-memory.ts';
+import {
+  addMemoryTrackedSetValue,
+  valueBytes,
+  workingMemory,
+} from '../runtime/working-memory.ts';
 import {
   cooperativeYield,
   cooperativeYieldInterval,
@@ -131,12 +138,7 @@ function setReader<Input>(
       if (!all) {
         const keys = new Set<HashKey>();
         const remember = (key: HashKey) => {
-          if (keys.has(key)) {
-            return false;
-          }
-          memory?.value(key, setEntryBytes);
-          keys.add(key);
-          return true;
+          return addMemoryTrackedSetValue(keys, key, memory, setEntryBytes);
         };
         if (operation !== 'union') {
           await indexRight(memory ? remember : (key) => keys.add(key));
@@ -343,21 +345,6 @@ export function orderQuery(
     estimatedRows: estimatePageRows(input.estimatedRows, take, skip),
     plan: limitStep ?? sortStep ?? input.plan,
     rows(signal) {
-      async function* limitedRows() {
-        if (!take) {
-          return;
-        }
-        let index = 0;
-        for await (const row of rows) {
-          if (index++ < skip) {
-            continue;
-          }
-          yield row;
-          if (index - skip === take) {
-            return;
-          }
-        }
-      }
       const source = (async function* () {
         yield* input.rows(signal);
       })();
@@ -378,7 +365,9 @@ export function orderQuery(
             signal,
           )
         : source;
-      return limitStep ? measureRows(limitStep, limitedRows(), signal) : rows;
+      return limitStep
+        ? measureRows(limitStep, paginate(rows, skip, take), signal)
+        : rows;
     },
   };
 }

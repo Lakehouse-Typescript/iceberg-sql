@@ -31,6 +31,13 @@ export function statementTables(statement: Statement): Map<string, QName> {
       where: statement.where,
     });
   }
+  if (statement.type === 'update') {
+    return tableReferences({
+      type: 'select',
+      columns: statement.assignments.map(({ value }) => ({ expr: value })),
+      ...(statement.where && { where: statement.where }),
+    });
+  }
   return isQuery(statement) ? tableReferences(statement) : new Map();
 }
 
@@ -66,29 +73,48 @@ export function resolveRegisteredBranchFallbacks(
     if (!provider) {
       continue;
     }
-    if (isWriteTarget(statement, name)) {
-      const branchProvider = provider.atSnapshot?.({ ref: fallback.branch });
-      setBranchQualifiers(statement, key, fallback.target.name);
-      rebaseName(name, fallback.target);
-      setWriteBranch(statement, fallback.branch);
-      if (branchProvider) {
-        scope.set(key, branchProvider);
-      }
-      scope.set(tableKey(name), provider);
-      continue;
-    }
-    const branchProvider = provider.atSnapshot?.({ ref: fallback.branch });
-    if (!branchProvider) {
-      throw new SqlError(
-        'INVALID_OPERATION',
-        `Branch selection requires an Iceberg table: ${tableName(name)}`,
-      );
-    }
-    setBranchQualifier(name, fallback.target.name);
-    setBranchQualifiers(statement, key, fallback.target.name);
-    scope.set(key, branchProvider);
+    applyResolvedBranchFallback(
+      statement,
+      key,
+      name,
+      fallback.target,
+      fallback.branch,
+      provider,
+      scope,
+    );
   }
   return scope;
+}
+
+export function applyResolvedBranchFallback(
+  statement: Statement,
+  key: string,
+  name: QName,
+  target: QName,
+  branch: string,
+  provider: RuntimeTableProvider,
+  scope: Map<string, RuntimeTableProvider>,
+): void {
+  const branchProvider = provider.atSnapshot?.({ ref: branch });
+  if (isWriteTarget(statement, name)) {
+    setBranchQualifiers(statement, key, target.name);
+    rebaseName(name, target);
+    setWriteBranch(statement, branch);
+    if (branchProvider) {
+      scope.set(key, branchProvider);
+    }
+    scope.set(tableKey(name), provider);
+    return;
+  }
+  if (!branchProvider) {
+    throw new SqlError(
+      'INVALID_OPERATION',
+      `Branch selection requires an Iceberg table: ${tableName(name)}`,
+    );
+  }
+  setBranchQualifier(name, target.name);
+  setBranchQualifiers(statement, key, target.name);
+  scope.set(key, branchProvider);
 }
 
 export function isWriteTarget(statement: Statement, name: QName): boolean {

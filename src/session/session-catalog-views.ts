@@ -20,7 +20,11 @@ import {
 import type {
   IcebergMutationTable,
 } from '../iceberg/write/row-mutations.ts';
-import { identifierKey, sameIdentifier } from '../parser/identifiers.ts';
+import {
+  hasDuplicateIdentifiers,
+  identifierKey,
+  sameIdentifier,
+} from '../parser/identifiers.ts';
 import { parseSql } from '../parser/parse.ts';
 import { requireValue } from '../shared/require-value.ts';
 import type { SqlRow } from '../values/values.ts';
@@ -80,10 +84,7 @@ function viewColumnSlots(
       'View schema must contain at least one column',
     );
   }
-  if (
-    new Set(columns.map(({ name }) => identifierKey(name))).size !==
-      columns.length
-  ) {
+  if (hasDuplicateIdentifiers(columns.map(({ name }) => name))) {
     throw new SqlError(
       'INVALID_RESPONSE',
       'View schema contains duplicate columns',

@@ -9,6 +9,7 @@ import type {
 } from '../parser/ast.ts';
 import {
   expressionChildren,
+  expressionReferences,
   findColumnIndex,
 } from '../expression/expression.ts';
 import type { ScopeColumn } from '../expression/expression.ts';
@@ -23,16 +24,6 @@ interface OuterDimensionCandidate {
   readonly dimension: Relation;
   readonly innerJoin: Join & { on: Expr };
   readonly outerJoin: Join & { on: Expr };
-}
-
-function collectReferences(expression: Expr, output: ExprRef[]): void {
-  if (expression.type === 'ref') {
-    output.push(expression);
-    return;
-  }
-  expressionChildren(expression).forEach((child) =>
-    collectReferences(child, output),
-  );
 }
 
 function requiredColumns(
@@ -103,11 +94,7 @@ function referencesUseColumns(
   expressions: readonly Expr[],
   columns: readonly ScopeColumn[],
 ): boolean {
-  const references = expressions.flatMap((expression) => {
-    const collected: ExprRef[] = [];
-    collectReferences(expression, collected);
-    return collected;
-  });
+  const references = expressions.flatMap(expressionReferences);
   try {
     return references.every(
       (reference) => findColumnIndex(columns, reference) >= 0,
@@ -288,7 +275,5 @@ export function applyOuterDimensionBeforeFanout(
 }
 
 function collectJoinReferences(join: Join & { on: Expr }): ExprRef[] {
-  const references: ExprRef[] = [];
-  collectReferences(join.on, references);
-  return references;
+  return expressionReferences(join.on);
 }

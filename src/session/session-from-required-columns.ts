@@ -1,7 +1,7 @@
 import { SqlError } from '../shared/errors.ts';
-import type { Expr, From, SelectFromStatement } from '../parser/ast.ts';
+import type { From, SelectFromStatement } from '../parser/ast.ts';
 import {
-  expressionChildren,
+  expressionReferences,
   findColumnAccess,
 } from '../expression/expression.ts';
 import type { ScopeColumn } from '../expression/expression.ts';
@@ -23,13 +23,6 @@ export function requiredJoinColumns(
     return;
   }
   const references = referencedColumns({ ...statement, from: undefined });
-  const collect = (expression: Expr) => {
-    if (expression.type === 'ref') {
-      references.push(expression);
-      return;
-    }
-    expressionChildren(expression).forEach(collect);
-  };
   for (let index = joinIndex + 1; index < sources.length; index++) {
     const source = sources[index];
     const join = source?.join;
@@ -37,7 +30,9 @@ export function requiredJoinColumns(
       break;
     }
     if (join.on) {
-      collect(join.on);
+      for (const reference of expressionReferences(join.on)) {
+        references.push(reference);
+      }
     }
     for (const column of join.using ?? []) {
       references.push({ type: 'ref', name: column.name });

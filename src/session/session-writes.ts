@@ -14,7 +14,13 @@ import type {
 } from '../parser/ast.ts';
 import { type SessionPlanner } from './session-plan.ts';
 import type { ExecuteResult } from './session.ts';
-import { identifierKey, sameIdentifier } from '../parser/identifiers.ts';
+import {
+  addUniqueIdentifier,
+  hasDuplicateIdentifiers,
+  identifierKey,
+  sameIdentifier,
+} from '../parser/identifiers.ts';
+import { uniqueMatch } from '../shared/unique-match.ts';
 import {
   compileExpression,
   expressionChildren,
@@ -23,6 +29,7 @@ import {
 } from '../expression/expression.ts';
 import { cast } from '../expression/expression-cast.ts';
 import { comparable } from '../table-source/scan-literal.ts';
+import { isTimestampType } from '../values/temporal-types.ts';
 import type { IcebergPredicate } from '../table-source/scan-predicate.ts';
 import { promoteValue } from '../values/values.ts';
 
@@ -46,8 +53,8 @@ function staticPartitionType(column: EngineColumn): DataType | undefined {
   if (
     column.type === 'integer' || column.type === 'bigint' ||
     column.type === 'double' || column.type === 'boolean' ||
-    column.type === 'date' || column.type === 'timestamp' ||
-    column.type === 'timestamptz' || column.type === 'string'
+    column.type === 'date' || isTimestampType(column.type) ||
+    column.type === 'string'
   ) {
     return { name: column.type };
   }
@@ -78,29 +85,12 @@ function evaluateStaticPartitions(
     maxStringLength: planner.maxStringLength,
   };
   return assignments.map(({ column: name, value: expression }) => {
-    const key = identifierKey(name.name);
-    if (seen.has(key)) {
+    if (!addUniqueIdentifier(seen, name.name)) {
       throw invalidArgument(
         'Static PARTITION columns must be unique: ' + name.name,
       );
     }
-    seen.add(key);
-    const matches = target.columns.filter((candidate) =>
-      !candidate.hidden && sameIdentifier(candidate.name, name.name),
-    );
-    if (matches.length > 1) {
-      throw new SqlError(
-        'AMBIGUOUS_COLUMN',
-        'Ambiguous static PARTITION column: ' + name.name,
-      );
-    }
-    const column = matches[0];
-    if (!column) {
-      throw new SqlError(
-        'COLUMN_NOT_FOUND',
-        'Unknown static PARTITION column: ' + name.name,
-      );
-    }
+    const column = writableTargetColumn(target, name.name, 'static PARTITION');
     if (
       containsQueryExpression(expression) || !isConstant(expression, context)
     ) {
@@ -241,30 +231,35 @@ function partitionSpecColumns(
   const columns: EngineColumn[] = [];
   const seen = new Set<string>();
   for (const { name } of names) {
-    const key = identifierKey(name);
-    if (seen.has(key)) {
+    if (!addUniqueIdentifier(seen, name)) {
       throw invalidArgument('PARTITION columns must be unique: ' + name);
     }
-    seen.add(key);
-    const matches = target.columns.filter((candidate) =>
-      !candidate.hidden && sameIdentifier(candidate.name, name),
-    );
-    if (matches.length > 1) {
-      throw new SqlError(
-        'AMBIGUOUS_COLUMN',
-        'Ambiguous PARTITION column: ' + name,
-      );
-    }
-    const column = matches[0];
-    if (!column) {
-      throw new SqlError(
-        'COLUMN_NOT_FOUND',
-        'Unknown PARTITION column: ' + name,
-      );
-    }
-    columns.push(column);
+    columns.push(writableTargetColumn(target, name, 'PARTITION'));
   }
   return columns;
+}
+
+function writableTargetColumn(
+  target: RuntimeTableProvider,
+  name: string,
+  context: 'static PARTITION' | 'PARTITION' | 'INSERT target',
+): EngineColumn {
+  const column = uniqueMatch(
+    target.columns,
+    (candidate) =>
+      !candidate.hidden && sameIdentifier(candidate.name, name),
+    () => new SqlError(
+      'AMBIGUOUS_COLUMN',
+      `Ambiguous ${context} column: ${name}`,
+    ),
+  );
+  if (!column) {
+    throw new SqlError(
+      'COLUMN_NOT_FOUND',
+      `Unknown ${context} column: ${name}`,
+    );
+  }
+  return column;
 }
 
 function insertTargetColumns(
@@ -278,7 +273,7 @@ function insertTargetColumns(
     target.columns.filter(({ hidden, name }) =>
       !hidden && !staticKeys.has(identifierKey(name)),
     ).map(({ name }) => name);
-  if (new Set(names.map(identifierKey)).size !== names.length) {
+  if (hasDuplicateIdentifiers(names)) {
     throw invalidArgument('INSERT target columns must be unique');
   }
   if (names.some((column) => staticKeys.has(identifierKey(column)))) {
@@ -300,25 +295,9 @@ function insertTargetColumns(
       );
     }
   }
-  const columns = names.map((name) => {
-    const matches = target.columns.filter((candidate) =>
-      !candidate.hidden && sameIdentifier(candidate.name, name),
-    );
-    if (matches.length > 1) {
-      throw new SqlError(
-        'AMBIGUOUS_COLUMN',
-        'Ambiguous INSERT target column: ' + name,
-      );
-    }
-    const column = matches[0];
-    if (!column) {
-      throw new SqlError(
-        'COLUMN_NOT_FOUND',
-        'Unknown INSERT target column: ' + name,
-      );
-    }
-    return column;
-  });
+  const columns = names.map((name) =>
+    writableTargetColumn(target, name, 'INSERT target'),
+  );
   const missing = target.columns.find(
     ({ name, nullable, hasWriteDefault, hidden }) =>
       !hidden && nullable === false && !hasWriteDefault &&

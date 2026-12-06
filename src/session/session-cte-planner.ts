@@ -1,5 +1,8 @@
 import { invalidArgument } from '../shared/errors.ts';
-import { identifierKey } from '../parser/identifiers.ts';
+import {
+  addUniqueIdentifier,
+  identifierKey,
+} from '../parser/identifiers.ts';
 import type { SelectStatement, WithStatement } from '../parser/ast.ts';
 import type { Relation } from '../query-plan/plan.ts';
 import type { SqlRow } from '../values/values.ts';
@@ -45,10 +48,9 @@ export class SessionCtePlanner {
     for (const [index, binding] of statement.bind.entries()) {
       const { alias, statement: query } = binding;
       const key = identifierKey(alias.name);
-      if (current.has(key)) {
+      if (!addUniqueIdentifier(current, alias.name)) {
         throw invalidArgument('Duplicate CTE: ' + alias.name);
       }
-      current.add(key);
       const recursive =
         statement.recursive && recursiveTerms(query, alias.name);
       if (recursive) {

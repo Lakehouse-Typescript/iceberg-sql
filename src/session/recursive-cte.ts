@@ -9,11 +9,13 @@ import type { IcebergFieldType } from '../table-source/source.ts';
 import type { SelectStatement, WithStatement } from '../parser/ast.ts';
 import { recursiveReferences } from './table-references.ts';
 import { rowKey } from '../values/values.ts';
+import { isTimestampType } from '../values/temporal-types.ts';
 import type { SqlRow } from '../values/values.ts';
 import { requireValue } from '../shared/require-value.ts';
 import { recursionLevel, SqlLimitError } from '../runtime/limits.ts';
 import type { ResolvedSqlLimits } from '../runtime/limits.ts';
 import {
+  addMemoryTrackedSetValue,
   inheritWorkingMemory,
   scopeSubqueryMemory,
   workingMemory,
@@ -178,7 +180,7 @@ export function recursiveRelation(
           `(${leftType ?? column.type}, ${rightType ?? next.type})`,
       );
     }
-    return (column.type === 'timestamp' || column.type === 'timestamptz') &&
+    return isTimestampType(column.type) &&
       next.icebergType?.endsWith('_ns')
       ? { ...column, icebergType: next.icebergType }
       : column;
@@ -194,8 +196,11 @@ export function recursiveRelation(
     async *rows(signal) {
       let input = anchor;
       let produced = 0;
-      const seen = all ? undefined : new Set<string>();
       const budget = workingMemory(signal);
+      const seen = all ? undefined : new Set<string>();
+      const seenMemory = seen
+        ? budget?.reserve('RecursiveUnion distinct keys')
+        : undefined;
       let previousMemory: MemoryReservation | undefined;
       let currentMemory: MemoryReservation | undefined;
       try {
@@ -215,7 +220,7 @@ export function recursiveRelation(
                   maxLevel,
               );
             }
-            if (seen && duplicateRow(seen, row)) {
+            if (seen && duplicateRow(seen, row, seenMemory)) {
               continue;
             }
             if (++produced > maxRows) {
@@ -243,16 +248,17 @@ export function recursiveRelation(
       } finally {
         previousMemory?.release();
         currentMemory?.release();
+        seenMemory?.release();
       }
     },
   });
 }
 
-function duplicateRow(seen: Set<string>, row: SqlRow): boolean {
+function duplicateRow(
+  seen: Set<string>,
+  row: SqlRow,
+  memory?: MemoryReservation,
+): boolean {
   const key = rowKey(row);
-  if (seen.has(key)) {
-    return true;
-  }
-  seen.add(key);
-  return false;
+  return !addMemoryTrackedSetValue(seen, key, memory);
 }

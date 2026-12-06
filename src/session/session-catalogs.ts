@@ -38,12 +38,8 @@ import {
 } from './session-catalog-views.ts';
 import type { TableLoads, ViewStack } from './session-catalog-views.ts';
 import {
-  isWriteTarget,
-  rebaseName,
+  applyResolvedBranchFallback,
   resolveRegisteredBranchFallbacks,
-  setBranchQualifier,
-  setBranchQualifiers,
-  setWriteBranch,
   statementTables,
 } from './session-catalog-branches.ts';
 import {
@@ -214,27 +210,15 @@ async function resolveBranchFallback(
     }
     throw fallbackError;
   }
-  if (isWriteTarget(statement, name)) {
-    const branchProvider = provider.atSnapshot?.({ ref: fallback.branch });
-    setBranchQualifiers(statement, key, fallback.target.name);
-    rebaseName(name, fallback.target);
-    setWriteBranch(statement, fallback.branch);
-    if (branchProvider) {
-      scope.set(key, branchProvider);
-    }
-    scope.set(tableKey(name), provider);
-    return true;
-  }
-  const branchProvider = provider.atSnapshot?.({ ref: fallback.branch });
-  if (!branchProvider) {
-    throw new SqlError(
-      'INVALID_OPERATION',
-      `Branch selection requires an Iceberg table: ${tableName(name)}`,
-    );
-  }
-  setBranchQualifier(name, fallback.target.name);
-  setBranchQualifiers(statement, key, fallback.target.name);
-  scope.set(key, branchProvider);
+  applyResolvedBranchFallback(
+    statement,
+    key,
+    name,
+    fallback.target,
+    fallback.branch,
+    provider,
+    scope,
+  );
   return true;
 }
 

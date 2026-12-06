@@ -16,7 +16,10 @@ import type {
 import {
   registeredTableKey, resolvedTable, tableName,
 } from './table-references.ts';
-import { identifierKey } from '../parser/identifiers.ts';
+import {
+  hasDuplicateIdentifiers,
+  identifierKey,
+} from '../parser/identifiers.ts';
 import { resolveProcedure } from '../iceberg/write/table-command.ts';
 import { analyzePlan, analyzeRelation } from '../runtime/profile.ts';
 import type { AnalyzedPlanStep } from '../runtime/profile.ts';
@@ -203,10 +206,7 @@ export class SqlSession {
         `Table already registered or name is empty: ${name}`,
       );
     }
-    if (
-      new Set(table.columns.map(({ name }) => identifierKey(name))).size !==
-      table.columns.length
-    ) {
+    if (hasDuplicateIdentifiers(table.columns.map(({ name }) => name))) {
       throw invalidArgument(`Table ${name} contains duplicate column names`);
     }
     this.#tables.set(key, table);

@@ -1,5 +1,7 @@
 import { invalidArgument } from '../../shared/errors.ts';
+import { runWithAbortSignal } from '../../shared/abortable.ts';
 import { isSupportedIcebergFormatVersion } from '../format-version.ts';
+import { catalogListings } from './catalog-listing.ts';
 import type { IcebergFormatVersion } from '../format-version.ts';
 
 const httpStatus = Object.freeze({
@@ -199,6 +201,9 @@ export interface IcebergLocalCatalog
   ): Promise<PublishedTable>;
 }
 
+type LocalTransactionCreator =
+  NonNullable<IcebergLocalCatalog['createTransaction']>;
+
 function localDefinition({
   properties,
   ...definition
@@ -219,6 +224,24 @@ function localDefinition({
   return { ...definition, properties: tableProperties, formatVersion };
 }
 
+function localTableAs(
+  transaction: LocalTransactionCreator | undefined,
+): SqlCatalog['createTableAs'] {
+  if (!transaction) {
+    return;
+  }
+  return (id, { schema, ...definition }, rows, options) =>
+    transaction(
+      id,
+      schema,
+      async (tableTransaction) => {
+        await tableTransaction.table.append(rows, options);
+      },
+      localDefinition(definition),
+      options,
+    );
+}
+
 export function icebergLocalCatalog(
   catalog: IcebergLocalCatalog,
 ): SqlCatalog {
@@ -227,56 +250,42 @@ export function icebergLocalCatalog(
   const createTransaction = catalog.createTransaction?.bind(catalog);
   const createOrReplaceTransaction =
     catalog.createOrReplaceTransaction?.bind(catalog);
+  const createTableAs = localTableAs(createTransaction);
+  const createOrReplaceTableAs = localTableAs(createOrReplaceTransaction);
   const loadView = catalog.loadView?.bind(catalog);
   const createView = catalog.createView?.bind(catalog);
-  const iterateNamespaces = catalog.iterateNamespaces?.bind(catalog);
-  const iterateTables = catalog.iterateTables?.bind(catalog);
   return {
-    listNamespaces: (parent, options) =>
-      iterateNamespaces
-        ? iterateNamespaces(parent, options)
-        : catalog.listNamespaces(parent, options),
-    ...(iterateNamespaces && {
-      iterateNamespaces: (parent, options) =>
-        iterateNamespaces(parent, options),
-    }),
-    listTables: (namespace, options) =>
-      iterateTables
-        ? iterateTables(namespace, options)
-        : catalog.listTables(namespace, options),
-    ...(iterateTables && {
-      iterateTables: (namespace, options) => iterateTables(namespace, options),
-    }),
+    ...catalogListings(catalog),
     loadTable: (id, options) => catalog.loadTable(id, options),
     ...(dropTable && {
-      async dropTable(id, options) {
-        options?.signal?.throwIfAborted();
-        const dropped = await dropTable(
-          id,
-          { purge: options?.purge ?? false, signal: options?.signal },
+      dropTable(id, options) {
+        return runWithAbortSignal(
+          options?.signal,
+          () => dropTable(
+            id,
+            { purge: options?.purge ?? false, signal: options?.signal },
+          ),
         );
-        options?.signal?.throwIfAborted();
-        return dropped;
       },
     }),
     ...(loadView && {
-      async loadView(id: SqlTableIdentifier, options?: SqlOperationOptions) {
-        options?.signal?.throwIfAborted();
-        const view = await loadView(id, options);
-        options?.signal?.throwIfAborted();
-        return view;
+      loadView(id: SqlTableIdentifier, options?: SqlOperationOptions) {
+        return runWithAbortSignal(
+          options?.signal,
+          () => loadView(id, options),
+        );
       },
     }),
     ...(createView && {
-      async createView(
+      createView(
         id: SqlTableIdentifier,
         definition: SqlViewDefinition,
         options?: SqlOperationOptions,
       ) {
-        options?.signal?.throwIfAborted();
-        const view = await createView(id, definition, options);
-        options?.signal?.throwIfAborted();
-        return view;
+        return runWithAbortSignal(
+          options?.signal,
+          () => createView(id, definition, options),
+        );
       },
     }),
     ...(createNamespace && {
@@ -291,42 +300,8 @@ export function icebergLocalCatalog(
         signal: options?.signal,
       });
     },
-    ...(createTransaction && {
-      createTableAs(
-        id: SqlTableIdentifier,
-        { schema, ...definition }: SqlTableDefinition,
-        rows: AsyncIterable<IcebergRow, unknown, unknown>,
-        options?: SqlOperationOptions,
-      ) {
-        return createTransaction(
-          id,
-          schema,
-          async (tableTransaction) => {
-            await tableTransaction.table.append(rows, options);
-          },
-          localDefinition(definition),
-          options,
-        );
-      },
-    }),
-    ...(createOrReplaceTransaction && {
-      createOrReplaceTableAs(
-        id: SqlTableIdentifier,
-        { schema, ...definition }: SqlTableDefinition,
-        rows: AsyncIterable<IcebergRow, unknown, unknown>,
-        options?: SqlOperationOptions,
-      ) {
-        return createOrReplaceTransaction(
-          id,
-          schema,
-          async (tableTransaction) => {
-            await tableTransaction.table.append(rows, options);
-          },
-          localDefinition(definition),
-          options,
-        );
-      },
-    }),
+    ...(createTableAs && { createTableAs }),
+    ...(createOrReplaceTableAs && { createOrReplaceTableAs }),
   };
 }
 

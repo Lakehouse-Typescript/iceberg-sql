@@ -4,16 +4,7 @@ import {
 } from '../expression/expression.ts';
 import type { ScopeColumn } from '../expression/expression.ts';
 import type { Expr, From } from '../parser/ast.ts';
-
-function conjunctions(expression: Expr): Expr[] {
-  if (expression.type !== 'binary' || expression.op !== 'AND') {
-    return [expression];
-  }
-  return [
-    ...conjunctions(expression.left),
-    ...conjunctions(expression.right),
-  ];
-}
+import { conjunctions } from '../query/join/join-predicates.ts';
 
 export function innerJoinsReorderable(sources: readonly From[]) {
   const joinTypes = sources.every(

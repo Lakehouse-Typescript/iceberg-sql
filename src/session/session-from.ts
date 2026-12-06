@@ -53,6 +53,10 @@ import { applyOuterDimensionBeforeFanout } from './session-from-optimizer.ts';
 
 const maxJoinColumnsForRequiredProjection = 8;
 
+function enforcedWhereIndexes(inputs: readonly FromInput[]): Set<number> {
+  return new Set(inputs.flatMap(({ enforced }) => [...(enforced ?? [])]));
+}
+
 function deferInnerJoinSubqueries(
   statement: SelectFromStatement,
 ): { statement: SelectFromStatement; deferred: boolean } {
@@ -227,9 +231,7 @@ export function planFrom(
       }),
     );
   }
-  const enforced = new Set(
-    inputs.flatMap(({ enforced }) => [...(enforced ?? [])]),
-  );
+  const enforced = enforcedWhereIndexes(inputs);
   const wholeWherePushed =
     planningStatement.where &&
     topTerms.every((_, index) => enforced.has(index))
@@ -344,9 +346,7 @@ function reorderedSource({
     ({ expr }) => expr.type === 'ref' && expr.name === '*',
   );
   const columns = filtered.flatMap((input) => input.columns);
-  const applied = new Set(
-    inputs.flatMap(({ enforced }) => [...(enforced ?? [])]),
-  );
+  const applied = enforcedWhereIndexes(inputs);
   for (const { expression, whereIndex } of whereCandidates) {
     const count = references(expression);
     if (

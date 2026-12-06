@@ -29,6 +29,7 @@ import {
 import type { HashKey, SqlType, SqlValue } from '../values/values.ts';
 import { orderedStruct } from '../values/struct-order.ts';
 import { asDecimal } from '../values/values-core.ts';
+import { isTimestampType } from '../values/temporal-types.ts';
 
 function commonStorage(a: EngineColumn, b: EngineColumn, type: SqlType) {
   if (type === 'decimal') {
@@ -45,7 +46,7 @@ function commonStorage(a: EngineColumn, b: EngineColumn, type: SqlType) {
     }
   }
   if (
-    (type === 'timestamp' || type === 'timestamptz') &&
+    isTimestampType(type) &&
     (a.icebergType?.endsWith('_ns') || b.icebergType?.endsWith('_ns'))
   ) {
     return type + '_ns';
