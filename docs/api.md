@@ -36,6 +36,10 @@ Pass a `parameters` array with the query. The first value fills `$1`, the
 second fills `$2`, and so on. Use `decimal('19.95')`, `date('2026-01-01')`,
 `timestamp('2026-01-01T00:00:00.123456789Z')`, and
 `interval('7', 'interval day')` to create values with these SQL types.
+Numeric parameters use `INTEGER` for safe JavaScript numbers in the signed
+32-bit range, `BIGINT` for wider safe integers and `bigint` values, and
+`DOUBLE` for other numbers. Use `decimal()` for exact decimal values, or cast a
+parameter when an expression needs a specific SQL type.
 
 Use SQL `LIMIT` and `OFFSET` to select a page. Pass `maxResultRows` to cap one
 call and receive `SqlLimitError` if the result grows beyond that ceiling.
@@ -105,6 +109,11 @@ capabilities are separate from the core read contract. Use `IcebergColumn`
 when a column needs Iceberg storage metadata such as its field type or write
 default.
 
+Use `memorySource(columns, rows)` for in-memory data. Each row is a `SqlRow`
+array in column order, with one value per column. The helper requires unique
+column names and matching row widths; supply values that match the declared
+column types.
+
 ## Set session limits
 
 Set limits when you create a session. A limit is the maximum allowed value.
@@ -149,6 +158,9 @@ the session can count them before the query uses them. This also applies to
 queries such as `COUNT(*)`.
 
 `maxWorkingMemoryBytes` sets an estimated memory budget for each statement.
+`SqlSession` defaults to full access, which uses a 256 MiB budget per
+statement. Restricted sessions use 64 MiB by default. Set
+`maxWorkingMemoryBytes: null` to run without a working-memory budget.
 These parts of a query share that budget:
 
 - Joins and sorts.
