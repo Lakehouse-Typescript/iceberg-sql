@@ -241,24 +241,15 @@ export function sparkHashCall(
       ),
     };
   }
-  if (name === 'md5') {
+  if (name === 'md5' || name === 'sha1') {
     arity(name, args, 1);
     requireType(
       name, args, stringOrBinaryTypes, 'string or binary',
     );
+    const digest = name === 'md5' ? md5 : sha1;
     return strict('string', ([value]) => {
       const input = requireValue(value, 'Missing hash input');
-      return bytesToHex(md5(inputBytes(input)));
-    });
-  }
-  if (name === 'sha1') {
-    arity(name, args, 1);
-    requireType(
-      name, args, stringOrBinaryTypes, 'string or binary',
-    );
-    return strict('string', ([value]) => {
-      const input = requireValue(value, 'Missing hash input');
-      return bytesToHex(sha1(inputBytes(input)));
+      return bytesToHex(digest(inputBytes(input)));
     });
   }
   if (name === 'crc32') {

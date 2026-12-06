@@ -53,19 +53,26 @@ function group(match: RegexMatch, index: number): string {
   return match[index] ?? '';
 }
 
+function limitedAppender(
+  parts: string[],
+  maximum: number,
+): (part: string) => void {
+  let length = 0;
+  return (part) => {
+    length += part.length;
+    checkStringLength(length, maximum, 'regexp_replace');
+    parts.push(part);
+  };
+}
+
 function replaceGroup(
   match: RegexMatch,
   replacement: string,
   maximum: number,
 ): string {
   const parts: string[] = [];
-  let length = 0;
   let offset = 0;
-  const append = (part: string) => {
-    length += part.length;
-    checkStringLength(length, maximum, 'regexp_replace');
-    parts.push(part);
-  };
+  const append = limitedAppender(parts, maximum);
   const tokens = /\\(.)|\$(\d+)|\$\{(\w+)\}|\$/gs;
   for (const token of replacement.matchAll(tokens)) {
     const index = requireValue(token.index, 'Missing replacement token index');
@@ -137,12 +144,7 @@ function replaceRegex(
     return input;
   }
   const result: string[] = [];
-  let resultLength = 0;
-  const append = (part: string) => {
-    resultLength += part.length;
-    checkStringLength(resultLength, maximum, 'regexp_replace');
-    result.push(part);
-  };
+  const append = limitedAppender(result, maximum);
   let offset = start;
   append(input.slice(0, start));
   for (const match of regex(pattern).matchAll(input.slice(start))) {
@@ -255,25 +257,29 @@ export function regexCall(
           ),
         );
       }
-      if (name === 'regexp_extract_all') {
-        return strict('list', ([input, pattern, index]) => {
+      const extractAll = name === 'regexp_extract_all';
+      return strict(
+        extractAll ? 'list' : 'string',
+        ([input, pattern, index]) => {
+          const expression = regex(
+            text(pattern, args[1], floatArguments?.[1]),
+          );
+          const source = text(input, args[0], floatArguments?.[0]);
+          if (!extractAll) {
+            const match = expression.matchAll(source).next();
+            return match.done
+              ? ''
+              : group(match.value, optionalInteger(index, 1));
+          }
           return {
             kind: 'list',
             elements: Array.from(
-              regex(text(pattern, args[1], floatArguments?.[1])).matchAll(
-                text(input, args[0], floatArguments?.[0]),
-              ),
+              expression.matchAll(source),
               (match) => group(match, optionalInteger(index, 1)),
             ),
           };
-        });
-      }
-      return strict('string', ([input, pattern, index]) => {
-        const match = regex(
-          text(pattern, args[1], floatArguments?.[1]),
-        ).matchAll(text(input, args[0], floatArguments?.[0])).next();
-        return match.done ? '' : group(match.value, optionalInteger(index, 1));
-      });
+        },
+      );
     case 'regexp_replace':
       arity(name, args, 3, 4);
       requireType(name, args.slice(0, 3), sparkTextTypes, 'string');
