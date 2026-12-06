@@ -1,10 +1,10 @@
 import { invalidArgument, SqlError } from '../../shared/errors.ts';
 import type {
-  AlterTableStatement,
   CallStatement,
   Expr,
   QName,
 } from '../../parser/ast.ts';
+import type { ProcedureAction } from '../../table-action.ts';
 import { compileExpression } from '../../expression/expression.ts';
 import { maximumSigned32, signed32Bits } from '../../values/constants.ts';
 import { exactInteger } from '../../values/values.ts';
@@ -13,38 +13,12 @@ import {
   isUpgradeableIcebergFormatVersion,
   upgradeableIcebergFormatVersions,
 } from '../format-version.ts';
-import type { UpgradeableIcebergFormatVersion } from '../format-version.ts';
 import { parseTableIdentifier } from '../../parser/parse.ts';
 import { nameParts } from '../../session/table-references.ts';
 import { requireValue } from '../../shared/require-value.ts';
 import { snapshotSelection } from '../scan/snapshot-selection.ts';
 
-type ProcedureAction =
-  | { type: 'upgrade'; formatVersion: UpgradeableIcebergFormatVersion }
-  | { type: 'fast-forward'; branch: string; to: string }
-  | { type: 'rollback'; id: bigint }
-  | { type: 'rollback-to-time'; at: bigint }
-  | { type: 'compact'; rewriteAll?: boolean | undefined }
-  | { type: 'rewrite-manifests' }
-  | {
-    type: 'expire';
-    options: {
-      olderThan?: bigint | undefined;
-      retainLast?: number | undefined;
-      cleanupLevel?: 'none' | 'metadata-only' | 'all' | undefined;
-      cleanExpiredMetadata?: boolean | undefined;
-    };
-  }
-  | {
-    type: 'remove-orphan-files';
-    options: {
-      olderThan?: Date | undefined;
-      location?: string | undefined;
-      dryRun?: boolean | undefined;
-    };
-  };
-
-export type TableAction = AlterTableStatement['action'] | ProcedureAction;
+export type { TableAction } from '../../table-action.ts';
 
 function nonempty(value: SqlValue | undefined, name: string): string {
   if (typeof value !== 'string' || !value.length) {

@@ -1,4 +1,5 @@
 import type { SqlIntervalType } from '../values/interval.ts';
+import type { AlterTableAction } from '../table-action.ts';
 
 export interface Name {
   name: string;
@@ -98,38 +99,7 @@ export interface PartitionTransform {
 export interface AlterTableStatement {
   type: 'alter-table';
   target: QName;
-  action:
-    | { type: 'add-column'; column: ColumnDefinition }
-    | { type: 'update-column-type'; column: string; dataType: DataType }
-    | { type: 'set-column-nullability'; column: string; required: boolean }
-    | { type: 'update-column-default'; column: string; value: Expr | null }
-    | { type: 'rename-column'; column: string; name: string }
-    | { type: 'drop-column'; column: string }
-    | { type: 'set-identifier-fields'; columns: string[] }
-    | { type: 'set-properties'; properties: Record<string, string> }
-    | { type: 'add-constraint'; constraint: TableConstraintDefinition }
-    | { type: 'drop-constraint'; name: string }
-    | { type: 'validate-constraint'; name: string }
-    | { type: 'add-partition'; field: PartitionTransform }
-    | { type: 'drop-partition'; name: string | PartitionTransform }
-    | {
-        type: 'replace-partition';
-        name: string | PartitionTransform;
-        field: PartitionTransform;
-      }
-    | {
-        type: 'create-ref';
-        ref: 'branch' | 'tag';
-        name: string;
-        ifNotExists: boolean;
-        version?: Expr | undefined;
-      }
-    | {
-        type: 'drop-ref';
-        ref: 'branch' | 'tag';
-        name: string;
-        ifExists: boolean;
-      };
+  action: AlterTableAction;
 }
 
 export interface CallStatement {
