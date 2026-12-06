@@ -404,14 +404,20 @@ function base64(bytes: Uint8Array): string {
 }
 
 function jsonString(value: SqlValue, type?: IcebergFieldType): string {
+  if (value === null) {return 'null';}
   const primitive = stringifyJsonPrimitive(value);
   if (primitive !== undefined) {return primitive;}
   if (isDecimal(value)) {return formatDecimal(value);}
-  if (isDate(value) || isTimestamp(value) || value.kind === 'time') {
+  if (isDate(value) || isTimestamp(value)) {
     return JSON.stringify(sqlString(value));
   }
-  if (value.kind === 'binary') {return JSON.stringify(base64(value.bytes));}
-  if (value.kind === 'variant') {
+  if (typeof value === 'object' && value.kind === 'time') {
+    return JSON.stringify(sqlString(value));
+  }
+  if (typeof value === 'object' && value.kind === 'binary') {
+    return JSON.stringify(base64(value.bytes));
+  }
+  if (typeof value === 'object' && value.kind === 'variant') {
     return jsonString(decodeVariantValue(value));
   }
   if (isStruct(value)) {

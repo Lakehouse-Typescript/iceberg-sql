@@ -15,7 +15,10 @@ import {
   decimalTypeName,
 } from '../../values/decimal-type.ts';
 import { joinColumn, joinValue } from './join-keys.ts';
-import { hasDuplicateIdentifiers } from '../../parser/identifiers.ts';
+import {
+  hasDuplicateIdentifiers,
+  identifierKey,
+} from '../../parser/identifiers.ts';
 import {
   isLeftOnlyJoin,
   nullExtendsLeftInput,
