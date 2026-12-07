@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.0 — 2026-12-07
+
+- Add the `register_table` procedure and return structured registration
+  results.
+- Improve catalog routing, cancellation, and commit outcome reporting.
+- Refine Spark date parsing, JSON and decimal values, and row mutation rules.
+- Expand SQL correctness and session management coverage.
+
 ## 0.4.1 — 2026-12-06
 
 - Support both `iceberg-typescript` 0.4.x and 0.5.x.
