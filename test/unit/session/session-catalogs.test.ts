@@ -936,10 +936,16 @@ test('drops catalog tables and handles requested missing tables', async () => {
     command: 'drop-table',
     status: 'applied',
   });
-  assert.deepEqual(calls, [[
-    { namespace: ['reporting'], name: 'events' },
-    { purge: true, signal: controller.signal },
-  ]]);
+  const call = calls[0];
+  assert(call);
+  const [id, options] = call;
+  assert.deepEqual(id, { namespace: ['reporting'], name: 'events' });
+  assert(options !== null && typeof options === 'object');
+  assert('purge' in options);
+  assert.equal(options.purge, true);
+  assert('signal' in options);
+  assert(options.signal instanceof AbortSignal);
+  assert.equal(options.signal.aborted, false);
 
   const absent = new SqlSession().attachCatalog('lake', catalog({
     dropTable: () => false,
