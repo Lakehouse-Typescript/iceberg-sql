@@ -103,8 +103,7 @@ jobs:
     name: Local Iceberg workflows
     if: >-
       startsWith(github.ref, 'refs/tags/v') || inputs.release_candidate ||
-      (vars.ICEBERG_TYPESCRIPT_TARBALL_URL != '' &&
-      vars.ICEBERG_TYPESCRIPT_TARBALL_SHA256 != '')
+      github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -115,18 +114,27 @@ jobs:
         with:
           node-version: '24'
           cache: npm
-      - name: Run workflows against the verified upstream package
-        env:
-          TARBALL_URL: ${{ vars.ICEBERG_TYPESCRIPT_TARBALL_URL }}
-          TARBALL_SHA256: ${{ vars.ICEBERG_TYPESCRIPT_TARBALL_SHA256 }}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Lakehouse-Typescript/iceberg-typescript
+          ref: ${{ vars.ICEBERG_TYPESCRIPT_REF || 'main' }}
+          path: iceberg-typescript
+          persist-credentials: false
+      - name: Build Iceberg TypeScript package
+        run: |
+          npm ci --prefix iceberg-typescript --no-audit --no-fund \
+            --prefer-offline
+          archive=$(cd iceberg-typescript && \
+            npm pack --pack-destination "$RUNNER_TEMP" --silent)
+          echo "ICEBERG_TYPESCRIPT_TARBALL=$RUNNER_TEMP/$archive" \
+            >> "$GITHUB_ENV"
+      - name: Run workflows against the Iceberg TypeScript package
         shell: bash
         run: |
-          archive="$RUNNER_TEMP/iceberg-typescript.tgz"
-          bash scripts/verify-upstream.sh "$archive"
           npm ci --no-audit --no-fund --prefer-offline
           deps="$RUNNER_TEMP/iceberg-workflow-deps"
           npm install --prefix "$deps" --ignore-scripts --no-audit --no-fund \
-            "$archive"
+            "$ICEBERG_TYPESCRIPT_TARBALL"
           ICEBERG_TABLE_MODULE=$(cd "$deps" && \
             node -p "require.resolve('iceberg-typescript/table')")
           ICEBERG_TYPESCRIPT_MODULE=$(cd "$deps" && \
