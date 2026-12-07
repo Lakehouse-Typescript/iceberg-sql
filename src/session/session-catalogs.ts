@@ -23,7 +23,6 @@ import {
   nameParts,
   registeredTableKey,
   resolvedTable,
-  tableName,
   tableKey,
 } from './table-references.ts';
 import { identifierKey } from '../parser/identifiers.ts';

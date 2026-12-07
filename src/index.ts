@@ -10,6 +10,7 @@ export type {
   ReadOptions,
   WriteResult,
 } from './session/session.ts';
+export type { RegisterTableResult } from './session/session-register-table.ts';
 export type { PlanStep } from './query-plan/plan.ts';
 export type { AnalyzedPlanStep } from './runtime/profile.ts';
 export type { ScanTelemetry } from './table-source/source.ts';

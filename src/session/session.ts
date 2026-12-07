@@ -34,6 +34,8 @@ import {
   dropCatalogTable,
 } from './session-catalogs.ts';
 import { mutateRows, insertRows } from './session-writes.ts';
+import { registerCatalogTable } from './session-register-table.ts';
+import type { RegisterTableResult } from './session-register-table.ts';
 import { SessionPlanner } from './session-plan.ts';
 import { resolveLimits } from '../runtime/limits.ts';
 import type {
@@ -127,6 +129,7 @@ export type DdlResult = {
 export type ExecuteResult =
   | WriteResult
   | DdlResult
+  | RegisterTableResult
   | {
       readonly kind: 'maintenance';
       readonly metadataLocation?: string | undefined;
@@ -433,15 +436,11 @@ export class SqlSession {
     parameters: SqlRow,
     signal?: AbortSignal,
   ): Promise<ExecuteResult> {
-    const command =
-      statement.type === 'alter-table'
-        ? { ...statement, catalog: undefined }
-        : resolveProcedure(statement, parameters);
-    const { target, action, catalog } = command;
-    if (catalog && !this.#catalogs.has(identifierKey(catalog))) {
-      throw new SqlError(
-        'CATALOG_NOT_FOUND',
-        'Unknown Iceberg catalog: ' + catalog,
+    const { target, action } = statement.type === 'alter-table' ? statement
+      : resolveProcedure(statement, parameters, this.#catalogs);
+    if (action.type === 'register-table') {
+      return registerCatalogTable(
+        this.#catalogs, target, action.metadataLocation, signal,
       );
     }
     const tables = await resolveTables(

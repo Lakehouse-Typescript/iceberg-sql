@@ -219,8 +219,10 @@ export function icebergRestCatalog(
   const createTable = catalog.createTable;
   const { createTableAs, createOrReplaceAs } = tableAsAdapters(catalog);
   const dropTable = catalog.dropTable?.bind(catalog);
+  const registerTable = catalog.registerTable?.bind(catalog);
   return {
     ...catalogListings(catalog),
+    ...(registerTable && { registerTable }),
     ...(dropTable && {
       dropTable(id, options) {
         return runWithAbortSignal(

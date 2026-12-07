@@ -209,6 +209,8 @@ its rows.
 Catalog and storage errors keep the fields and causes from the provider.
 Use `getIcebergErrorCode(error)` from `iceberg-typescript` to get the category
 of an Iceberg error. Cancellation keeps the original reason from the signal.
+For writes, `getSqlErrorCode(error)` also recognizes `COMMIT_STATE_UNKNOWN`.
+Check whether the change was published before retrying.
 
 ## Expose a restricted SQL session
 
@@ -291,9 +293,11 @@ FROM events;
 
 Register an open table with
 `session.register('orders', icebergSource(table))`. This lets SQL use the
-table's schema and storage adapter. Pass `{ fields }` to select Iceberg fields
-or give a custom scan provider the schema it needs. Use `explain()` to see
-which filters can help Iceberg skip files. For a query on one table,
+table's schema and storage adapter. Pass the `CatalogTable` returned by
+`catalog.loadTable()` directly to `icebergSource()`. Pass `{ fields }` to
+select Iceberg fields or give a custom scan provider the schema it needs.
+Use `explain()` to see which filters can help Iceberg skip files.
+For a query on one table,
 `COUNT(*)` can use Iceberg's count API, which accounts for deleted rows.
 
 Use `VERSION AS OF` to select a snapshot by its ID, branch, or tag. Use
@@ -526,6 +530,29 @@ table's history. Set `clean_expired_metadata => TRUE` to prune schema and
 partition spec definitions that the retained snapshots no longer use.
 Use `dry_run => TRUE` to inspect orphan cleanup candidates before deleting
 files. The `execute()` result returns those paths in `orphanFileCleanup`.
+
+### Register an existing Iceberg table
+
+Use `execute()` with a catalog that supports registering tables. Pass the
+table identifier and the path to its existing Iceberg metadata file.
+
+```sql
+CALL lake.system.register_table(
+  table => 'reporting.orders', metadata_file => $1);
+```
+
+The result may include `metadataLocation`. It also returns
+`current_snapshot_id`, `total_records_count`, and `total_data_files_count` as
+nullable `bigint` values. The catalog applies its registration permissions
+and storage rules.
+
+For a catalog move, call `unregisterTable()` on the source
+`iceberg-typescript` catalog, then pass its returned `metadataLocation` to
+`register_table` on the destination. Keep one active catalog entry per
+metadata file so commits follow one metadata pointer.
+
+Before production reads, validate representative data files against the
+metadata schema.
 
 ### Iceberg column types
 

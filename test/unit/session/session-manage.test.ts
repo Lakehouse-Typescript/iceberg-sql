@@ -4,7 +4,46 @@ import { memorySource, SqlSession } from '../../../src/index.ts';
 import type {
   TableProvider,
   TableProviderWriteCapabilities,
+  SqlCatalog,
 } from '../../../src/index.ts';
+
+test('register_table delegates to the catalog and returns snapshot totals', async () => {
+  const metadataLocation = 's3://warehouse/sales/orders/metadata/v3.json';
+  const catalog: SqlCatalog = {
+    listNamespaces: () => [],
+    listTables: () => [],
+    async loadTable() {
+      assert.fail('Registration does not load the destination');
+    },
+    async registerTable(id, location) {
+      assert.deepEqual(id, { namespace: ['recovery'], name: 'orders' });
+      assert.equal(location, metadataLocation);
+      return {
+        metadataLocation,
+        metadata: {
+          'current-snapshot-id': 9007199254740993n,
+          snapshots: [{
+            'snapshot-id': 9007199254740993n,
+            summary: {
+              'total-records': '9007199254740995', 'total-data-files': '2',
+            },
+          }],
+        },
+      };
+    },
+  };
+  const db = new SqlSession().attachCatalog('lake', catalog, ['recovery']);
+  assert.deepEqual(await db.execute(
+    "CALL lake.system.register_table(table => 'orders', metadata_file => $1)",
+    { parameters: [metadataLocation] },
+  ), {
+    kind: 'registration',
+    metadataLocation,
+    current_snapshot_id: 9007199254740993n,
+    total_records_count: 9007199254740995n,
+    total_data_files_count: 2n,
+  });
+});
 
 function managedTable(
   manage: NonNullable<TableProviderWriteCapabilities['manage']>,

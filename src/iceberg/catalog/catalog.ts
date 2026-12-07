@@ -118,6 +118,11 @@ export interface SqlCatalog {
     id: SqlTableIdentifier,
     options?: SqlOperationOptions,
   ): Promise<SqlCatalogTable>;
+  registerTable?(
+    id: SqlTableIdentifier,
+    metadataLocation: string,
+    options?: SqlOperationOptions,
+  ): Promise<PublishedTable>;
   dropTable?(
     id: SqlTableIdentifier,
     options?: SqlDropTableOptions,
@@ -246,6 +251,7 @@ function localTableAs(
 export function icebergLocalCatalog(
   catalog: IcebergLocalCatalog,
 ): SqlCatalog {
+  const registerTable = catalog.registerTable?.bind(catalog);
   const dropTable = catalog.dropTable?.bind(catalog);
   const createNamespace = catalog.createNamespace?.bind(catalog);
   const createTransaction = catalog.createTransaction?.bind(catalog);
@@ -256,6 +262,7 @@ export function icebergLocalCatalog(
   return {
     ...catalogListings(catalog),
     loadTable: (id, options) => catalog.loadTable(id, options),
+    ...(registerTable && { registerTable }),
     ...(dropTable && {
       dropTable(id, options) {
         return runWithAbortSignal(
@@ -286,7 +293,7 @@ export function icebergLocalCatalog(
 }
 
 export type PublishedTable = {
-  metadataLocation?: string;
+  metadataLocation?: string | undefined;
   metadata?: IcebergScanTable['metadata'];
 };
 

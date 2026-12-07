@@ -42,6 +42,7 @@ function bigintValue(value: SqlValue | undefined, name: string): bigint {
 }
 
 const procedureArguments = {
+  register_table: ['table', 'metadata_file'],
   upgrade_table: ['table', 'format_version'],
   fast_forward: ['table', 'branch', 'to'],
   rollback_to_snapshot: ['table', 'snapshot_id'],
@@ -56,6 +57,8 @@ const procedureArguments = {
 };
 
 type ProcedureName = keyof typeof procedureArguments;
+type CatalogProcedureAction = ProcedureAction |
+  { type: 'register-table'; metadataLocation: string };
 
 function isProcedure(name: string): name is ProcedureName {
   return Object.hasOwn(procedureArguments, name);
@@ -146,9 +149,14 @@ function procedureAction(
   name: ProcedureName,
   values: ReadonlyMap<string, ProcedureArgument>,
   time: TimeOf,
-): ProcedureAction {
+): CatalogProcedureAction {
   const value: ValueOf = (key) => values.get(key)?.value;
   switch (name) {
+    case 'register_table':
+      return {
+        type: 'register-table',
+        metadataLocation: nonempty(value('metadata_file'), 'metadata_file'),
+      };
     case 'upgrade_table': {
       const formatVersion = Number(
         bigintValue(value('format_version'), 'format_version'),
@@ -198,7 +206,12 @@ function procedureAction(
 export function resolveProcedure(
   { procedure, args }: CallStatement,
   parameters: SqlRow,
-): { target: QName; action: ProcedureAction; catalog?: string | undefined } {
+  catalogs?: ReadonlyMap<string, unknown>,
+): {
+  target: QName;
+  action: CatalogProcedureAction;
+  catalog?: string | undefined;
+} {
   const path = nameParts(procedure);
   const name = identifierKey(procedure.name);
   if (
@@ -234,6 +247,11 @@ export function resolveProcedure(
   );
   const catalog = path.length === 3 ? path[0] : undefined;
   if (catalog) {
+    if (catalogs && !catalogs.has(identifierKey(catalog))) {
+      throw new SqlError(
+        'CATALOG_NOT_FOUND', 'Unknown Iceberg catalog: ' + catalog,
+      );
+    }
     const table = nameParts(target);
     table.unshift(catalog);
     const name = requireValue(table.pop(), 'Missing table identifier');
