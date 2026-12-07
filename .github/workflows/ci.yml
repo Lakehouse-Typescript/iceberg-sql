@@ -126,6 +126,7 @@ jobs:
             --prefer-offline
           archive=$(cd iceberg-typescript && \
             npm pack --pack-destination "$RUNNER_TEMP" --silent)
+          cp "$RUNNER_TEMP/$archive" "$RUNNER_TEMP/iceberg-typescript.tgz"
           echo "ICEBERG_TYPESCRIPT_TARBALL=$RUNNER_TEMP/$archive" \
             >> "$GITHUB_ENV"
       - name: Run workflows against the Iceberg TypeScript package
@@ -142,14 +143,17 @@ jobs:
           export ICEBERG_TABLE_MODULE
           export ICEBERG_TYPESCRIPT_MODULE
           npm run workflows
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: iceberg-typescript-upstream
+          path: ${{ runner.temp }}/iceberg-typescript.tgz
+          if-no-files-found: error
 
   iceberg-interop:
     name: Release candidate and Iceberg interoperability
     needs: [node, web, iceberg-workflows]
     if: >-
-      startsWith(github.ref, 'refs/tags/v') || inputs.release_candidate ||
-      (vars.ICEBERG_TYPESCRIPT_TARBALL_URL != '' &&
-      vars.ICEBERG_TYPESCRIPT_TARBALL_SHA256 != '')
+      startsWith(github.ref, 'refs/tags/v') || inputs.release_candidate
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     services:
@@ -178,16 +182,19 @@ jobs:
           java-version: '21'
           cache: maven
           cache-dependency-path: test/interoperability/pom.xml
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: iceberg-typescript-upstream
+          path: ${{ runner.temp }}/iceberg-typescript-upstream
       - run: npm ci --no-audit --no-fund --prefer-offline
-      - name: Verify the upstream tarball
+      - name: Checksum the upstream tarball
         id: upstream
-        env:
-          TARBALL_URL: ${{ vars.ICEBERG_TYPESCRIPT_TARBALL_URL }}
-          TARBALL_SHA256: ${{ vars.ICEBERG_TYPESCRIPT_TARBALL_SHA256 }}
         shell: bash
         run: |
-          archive="$RUNNER_TEMP/iceberg-typescript.tgz"
-          digest=$(bash scripts/verify-upstream.sh "$archive")
+          archive="$RUNNER_TEMP/iceberg-typescript-upstream/"
+          archive+="iceberg-typescript.tgz"
+          cp "$archive" "$RUNNER_TEMP/iceberg-typescript.tgz"
+          digest=$(sha256sum "$archive" | cut -d ' ' -f1)
           printf 'sha256=%s\n' "$digest" >> "$GITHUB_OUTPUT"
       - name: Build the candidate tarball
         id: package
