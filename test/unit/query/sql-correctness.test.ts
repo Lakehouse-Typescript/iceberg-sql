@@ -930,7 +930,7 @@ test('plans nested derived join inputs once when resolving their schemas', async
   const table = memorySource(columns, [[1]]);
   let plans = 0;
   const reads: (boolean | undefined)[] = [];
-  const db = new SqlSession()
+  const db = new SqlSession({ limits: { maxWorkingMemoryBytes: null } })
     .register('leaf', {
       ...table,
       get estimatedRows() {
@@ -1067,7 +1067,9 @@ test('shares derived inputs between subquery binding and execution planning', as
   const table = memorySource(columns, [[1]]);
   const scans: (boolean | undefined)[] = [];
   let plans = 0;
-  const db = new SqlSession().register('leaf', {
+  const db = new SqlSession({
+    limits: { maxWorkingMemoryBytes: null },
+  }).register('leaf', {
     ...table,
     get estimatedRows() {
       plans++;
@@ -1204,7 +1206,9 @@ test('delegates selective scans and counts with a sub-million row estimate', asy
     const operations: unknown[] = [];
     let serialScans = 0;
     let serialCounts = 0;
-    const db = new SqlSession().register('items', icebergSource({
+    const db = new SqlSession({
+      limits: { maxWorkingMemoryBytes: null },
+    }).register('items', icebergSource({
       schema: { fields },
       exactColumnPredicates: true,
       async *scanColumns() {

@@ -742,7 +742,9 @@ test('merges exact partial column aggregates across scan partitions', async () =
     { name: 'tag', type: 'string', distinctValues: 2 },
     { name: 'amount', type: 'decimal(16,2)' },
   ];
-  const sql = new SqlSession().register(
+  const sql = new SqlSession({
+    limits: { maxWorkingMemoryBytes: null },
+  }).register(
     't',
     icebergSource(
       {
@@ -811,7 +813,9 @@ test('returns the empty global decimal aggregate when no files are planned', asy
   ];
   let scans = 0;
   let partitions = 0;
-  const sql = new SqlSession().register(
+  const sql = new SqlSession({
+    limits: { maxWorkingMemoryBytes: null },
+  }).register(
     't',
     icebergSource(
       {
@@ -877,7 +881,9 @@ test('merges ordered groups at partition boundaries before applying HAVING', asy
       };
     };
     let fallback = false;
-    const sql = new SqlSession().register(
+    const sql = new SqlSession({
+      limits: { maxWorkingMemoryBytes: null },
+    }).register(
       't',
       icebergSource(
         {
@@ -949,7 +955,9 @@ test('counts filtered right matches per left row before grouping a left join', a
     };
   };
   let runs = 0;
-  const sql = new SqlSession().register(
+  const sql = new SqlSession({
+    limits: { maxWorkingMemoryBytes: null },
+  }).register(
     'orders',
     icebergSource(
       {

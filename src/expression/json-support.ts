@@ -4,9 +4,7 @@ import type { DataType, Statement } from '../parser/ast.ts';
 import { parseSql } from '../parser/parse.ts';
 import type { IcebergField, IcebergFieldType } from '../table-source/source.ts';
 import type { SqlType, SqlValue } from '../values/values.ts';
-import {
-  jsonPathArrayWildcard,
-} from '../values/variant-path.ts';
+import { jsonPathArrayWildcard } from '../values/variant-path.ts';
 import type {
   JsonObjectPathSegment,
   VariantPathSegment,

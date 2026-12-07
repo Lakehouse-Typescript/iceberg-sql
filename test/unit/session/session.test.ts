@@ -604,7 +604,8 @@ test('catalog handling preserves provider errors and cancellation reasons', asyn
   const sql = 'CREATE TABLE IF NOT EXISTS orders (id INT)';
   await assert.rejects(db.query('SELECT * FROM orders'),
     (error) => error === conflict);
-  await assert.rejects(db.execute(sql), (error) => error === conflict);
+  await assert.rejects(db.execute(sql), (error) =>
+    error === conflict && getSqlErrorCode(error) === 'COMMIT_STATE_UNKNOWN');
   await assert.rejects(db.execute(sql, { signal: controller.signal }),
     (error) => error === reason);
 });

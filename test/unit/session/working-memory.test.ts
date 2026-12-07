@@ -142,7 +142,13 @@ test('budgeted top-N falls back from collected worker results', async () => {
     },
   };
   const sql = `${order} LIMIT 1`;
-  const unbounded = new SqlSession().register('numbers', table);
+  const defaultSession = new SqlSession().register('numbers', table);
+  assert.deepEqual((await defaultSession.query(sql)).rows, [[1]]);
+  assert.equal(workers, 0);
+
+  const unbounded = new SqlSession({
+    limits: { maxWorkingMemoryBytes: null },
+  }).register('numbers', table);
   assert.deepEqual((await unbounded.query(sql)).rows, [[1]]);
   assert.equal(workers, 1);
 

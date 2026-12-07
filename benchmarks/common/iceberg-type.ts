@@ -10,11 +10,9 @@ export function icebergType(
   additionalTypes: Readonly<Record<string, string>> = {},
   unsupportedTypeMessage = 'Unsupported fixture type',
 ): string {
-  const primitive = Object.hasOwn(additionalTypes, type)
-    ? additionalTypes[type]
-    : Object.hasOwn(primitiveTypes, type)
-    ? primitiveTypes[type]
-    : undefined;
+  const types = Object.hasOwn(additionalTypes, type)
+    ? additionalTypes : primitiveTypes;
+  const primitive = Object.hasOwn(types, type) ? types[type] : undefined;
   if (primitive !== undefined) {
     return primitive;
   }

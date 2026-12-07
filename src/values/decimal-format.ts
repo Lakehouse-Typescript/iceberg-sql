@@ -1,7 +1,10 @@
 import type { Decimal } from './values-core.ts';
 import { zeroPad } from '../shared/format.ts';
 
-export function formatScaledInteger(coefficient: bigint, scale: number): string {
+export function formatScaledInteger(
+  coefficient: bigint,
+  scale: number,
+): string {
   const negative = coefficient < 0n;
   const absolute = negative ? -coefficient : coefficient;
   const digits = zeroPad(absolute, scale + 1);

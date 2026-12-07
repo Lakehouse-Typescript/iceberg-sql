@@ -587,7 +587,9 @@ test('merges bounded scan partitions using hidden sort keys and stable ties befo
       );
     },
   };
-  const sql = new SqlSession().register('scores', provider);
+  const sql = new SqlSession({
+    limits: { maxWorkingMemoryBytes: null },
+  }).register('scores', provider);
   const statement =
     'SELECT id + 100 AS result FROM scores ORDER BY score DESC ' +
     'NULLS FIRST LIMIT 5 OFFSET 1';

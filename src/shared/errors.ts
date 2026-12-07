@@ -4,6 +4,7 @@ const codes = {
   CARDINALITY_VIOLATION: true,
   CATALOG_NOT_FOUND: true,
   COLUMN_NOT_FOUND: true,
+  COMMIT_STATE_UNKNOWN: true,
   DIVISION_BY_ZERO: true,
   INTERNAL_ERROR: true,
   INVALID_ARGUMENT: true,
@@ -79,7 +80,7 @@ function sourcePosition(sql: string, offset: number): [number, number] {
   return [line, offset - lineStart + 1];
 }
 
-/** Reads the outer error's code, including errors from another bundle. */
+/** Reads the outer SQL code or Iceberg's unknown commit classification. */
 export function getSqlErrorCode(error: unknown): SqlErrorCode | undefined {
   if (typeof error !== 'object' || error === null) {
     return;
@@ -89,6 +90,12 @@ export function getSqlErrorCode(error: unknown): SqlErrorCode | undefined {
       ?.value;
     if (isSqlErrorCode(code)) {
       return code;
+    }
+    const icebergCode: unknown = Object.getOwnPropertyDescriptor(
+      error, 'icebergCode',
+    )?.value;
+    if (icebergCode === 'COMMIT_STATE_UNKNOWN') {
+      return icebergCode;
     }
   } catch {
     // An arbitrary thrown value can be a proxy with a throwing trap.

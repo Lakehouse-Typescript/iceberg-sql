@@ -141,17 +141,9 @@ export function formatSparkDateTime(
   }).join('');
 }
 
-export function parseSparkDate(
-  input: string,
-  pattern: string,
-): SqlDate {
-  if (pattern.length > maximumDateParsingPatternLength) {
-    throw invalidArgument(
-      `Date parsing pattern exceeds ${maximumDateParsingPatternLength} ` +
-        'characters',
-    );
-  }
-  const patternParts = parts(pattern);
+function dateParsingMatcher(
+  patternParts: ReturnType<typeof parts>,
+): RegExp {
   let source = '^';
   const fields = new Set<string>();
   for (const part of patternParts) {
@@ -188,12 +180,25 @@ export function parseSparkDate(
     );
   }
   source += '$';
-  let matcher: RegExp;
   try {
-    matcher = new RegExp(source);
+    return new RegExp(source);
   } catch (cause) {
     throw invalidArgument('Invalid date parsing pattern', { cause });
   }
+}
+
+export function parseSparkDate(
+  input: string,
+  pattern: string,
+): SqlDate {
+  if (pattern.length > maximumDateParsingPatternLength) {
+    throw invalidArgument(
+      `Date parsing pattern exceeds ${maximumDateParsingPatternLength} ` +
+        'characters',
+    );
+  }
+  const patternParts = parts(pattern);
+  const matcher = dateParsingMatcher(patternParts);
   const match = matcher.exec(input);
   if (!match) {
     throw invalidArgument(`Invalid date: ${input}`);

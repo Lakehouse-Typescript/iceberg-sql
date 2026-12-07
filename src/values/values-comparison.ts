@@ -1,5 +1,4 @@
 import { invalidArgument } from '../shared/errors.ts';
-import { requireValue } from '../shared/require-value.ts';
 import type { SqlInterval } from './interval.ts';
 import {
   commonIntervalType,

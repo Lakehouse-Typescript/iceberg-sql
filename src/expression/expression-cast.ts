@@ -176,7 +176,9 @@ function castInterval(
 ): SqlValue {
   if (isInterval(value)) {
     return convertInterval(
-      requireStandardInterval(value, `Cannot cast calendar_interval to ${name}`),
+      requireStandardInterval(
+        value, `Cannot cast calendar_interval to ${name}`,
+      ),
       name,
     );
   }

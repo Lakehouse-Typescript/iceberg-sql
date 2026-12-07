@@ -24,7 +24,7 @@ import {
 } from './subquery-expressions.ts';
 import { groupingExpressions } from '../../parser/ast.ts';
 import type {
-  ComparisonOp, Expr, SelectStatement,
+  Expr, SelectStatement,
 } from '../../parser/ast.ts';
 import type { SqlType, SqlValue } from '../../values/values.ts';
 import { maxInlineMembershipValues } from './subquery-policy.ts';

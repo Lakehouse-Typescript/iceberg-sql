@@ -1,5 +1,5 @@
 export function uniqueMatch<T>(
-  values: Iterable<T>,
+  values: Iterable<T, unknown, unknown>,
   matches: (value: T) => boolean,
   ambiguityError: () => Error,
 ): T | undefined {

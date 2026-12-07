@@ -161,6 +161,21 @@ function nativePatch(
   );
 }
 
+function positionDelete(
+  path: unknown,
+  position: unknown,
+): NativePositionDelete {
+  if (
+    typeof path !== 'string' ||
+    (typeof position !== 'number' && typeof position !== 'bigint')
+  ) {
+    throw new SqlError(
+      'INVALID_RESPONSE', 'Iceberg scan returned an invalid row position',
+    );
+  }
+  return { path, position };
+}
+
 async function deleteMutation(
   table: IcebergMutationTable,
   request: MutationRequest & { type: 'delete' },
@@ -245,23 +260,15 @@ async function deleteMutation(
         );
         const sqlRow = sql(row);
         await request.prepare?.(sqlRow, readOptions.signal);
-        if (!request.where.evaluate(sqlRow)) {continue;}
-        const path = paths[index];
-        const position = offsets[index];
-        if (
-          typeof path !== 'string' ||
-          (typeof position !== 'number' && typeof position !== 'bigint')
-        ) {
-          throw new SqlError(
-            'INVALID_RESPONSE',
-            'Iceberg scan returned an invalid row position',
-          );
+        if (!request.where.evaluate(sqlRow)) {
+          continue;
         }
+        const entry = positionDelete(paths[index], offsets[index]);
         memory?.row(
-          [path, position],
+          [entry.path, entry.position],
           memoryEstimateBytes.container + memoryEstimateBytes.rowReference,
         );
-        positions.push({ path, position });
+        positions.push(entry);
       }
     }
     return positions.length
