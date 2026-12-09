@@ -75,7 +75,8 @@ export interface QueryResult {
 
 export interface QueryStream {
   readonly columns: readonly IcebergColumn[];
-  readonly rows: AsyncIterable<SqlRow, unknown, unknown>;
+  /** A single-pass cursor. Call stream() again to rerun the query. */
+  readonly rows: AsyncGenerator<SqlRow, void, unknown>;
 }
 
 interface OpenedQueryStream {
@@ -139,22 +140,25 @@ export type ExecuteResult =
     };
 
 export type WriteResult =
-  | ({
+  | {
       readonly kind: 'write';
       readonly operation: 'append';
-      readonly rowsAffected: bigint;
+      readonly rowsWritten: bigint;
+      readonly snapshotId?: bigint | undefined;
       readonly metadataLocation?: string | undefined;
-    })
+    }
   | {
       readonly kind: 'write';
       readonly operation: 'overwrite';
       readonly rowsWritten: bigint;
+      readonly snapshotId?: bigint | undefined;
       readonly metadataLocation?: string | undefined;
     }
   | {
       readonly kind: 'write';
       readonly operation: 'delete' | 'update' | 'merge';
       readonly rowsAffected?: bigint | undefined;
+      readonly snapshotId?: bigint | undefined;
       readonly metadataLocation?: string | undefined;
     };
 

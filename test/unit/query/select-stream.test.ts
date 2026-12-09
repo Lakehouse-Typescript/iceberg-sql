@@ -1,8 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type {
-  ColumnBatch,
-} from '../../../src/table-source/source.ts';
+import type { SqlColumnBatch } from '../../../src/index.ts';
 import type {
   ColumnCursor,
   Evaluate,
@@ -17,14 +15,14 @@ import {
   filterColumnBatches,
 } from '../../../src/query/select/select-stream.ts';
 
-const batch = (values: readonly number[]): ColumnBatch => ({
+const batch = (values: readonly number[]): SqlColumnBatch => ({
   rowCount: values.length,
   vectors: [{ get: (index) => values[index] ?? null }],
 });
 
 async function* batches(
-  ...input: readonly ColumnBatch[]
-): AsyncGenerator<ColumnBatch, void, unknown> {
+  ...input: readonly SqlColumnBatch[]
+): AsyncGenerator<SqlColumnBatch, void, unknown> {
   yield* input;
 }
 

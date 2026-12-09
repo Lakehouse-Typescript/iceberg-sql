@@ -11,7 +11,7 @@ import type {
   Relation,
   RowBatch,
 } from '../../../src/query-plan/plan.ts';
-import type { ColumnBatch } from '../../../src/table-source/source.ts';
+import type { SqlColumnBatch } from '../../../src/index.ts';
 import type { SqlRow, SqlValue } from '../../../src/values/values.ts';
 import { resolveLimits } from '../../../src/runtime/limits.ts';
 import { executionSignal } from '../../../src/runtime/working-memory.ts';
@@ -48,7 +48,9 @@ function relation(
   };
 }
 
-function columnBatch(columns: readonly (readonly SqlValue[])[]): ColumnBatch {
+function columnBatch(
+  columns: readonly (readonly SqlValue[])[],
+): SqlColumnBatch {
   return {
     rowCount: columns[0]?.length ?? 0,
     vectors: columns.map((values) => ({

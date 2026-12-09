@@ -19,7 +19,7 @@ import {
 import type { QueryTail, SetStatement } from '../parser/ast.ts';
 import { hashKey, rowKey } from '../values/values.ts';
 import type { HashKey, SqlRow, SqlValue } from '../values/values.ts';
-import type { ColumnBatch } from '../table-source/source.ts';
+import type { SqlColumnBatch } from '../table-source/source.ts';
 import { setColumn, setPromoter } from './set-column.ts';
 import {
   canonicalDistinctRow,
@@ -244,7 +244,7 @@ export function setRelation(
       leftColumnBatches && rightColumnBatches
       ? (signal?: AbortSignal) => {
           async function* concatenate(): AsyncGenerator<
-            ColumnBatch, void, unknown
+            SqlColumnBatch, void, unknown
           > {
             const inputs = [
               {

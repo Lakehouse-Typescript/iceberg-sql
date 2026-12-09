@@ -19,7 +19,7 @@ import type {
   GroupedRowCountInput,
   OrderedColumnInput,
 } from '../aggregate/column-partition.ts';
-import type { ColumnBatch } from '../../table-source/source.ts';
+import type { SqlColumnBatch } from '../../table-source/source.ts';
 import { requireValue } from '../../shared/require-value.ts';
 import { memoryEstimateBytes } from '../../runtime/memory-estimates.ts';
 import { hasSubqueryExpression } from '../subquery/subquery-evaluate.ts';
@@ -377,7 +377,7 @@ async function* executeColumnAggregation(
   source: Relation,
   batches: (
     signal?: AbortSignal,
-  ) => AsyncIterable<ColumnBatch, unknown, unknown>,
+  ) => AsyncIterable<SqlColumnBatch, unknown, unknown>,
   having: Expr | undefined,
   parallel: boolean,
   signal?: AbortSignal,

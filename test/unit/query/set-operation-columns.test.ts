@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { SelectStatement, SetStatement } from '../../../src/parser/ast.ts';
 import type { Relation } from '../../../src/query-plan/plan.ts';
-import type { ColumnBatch } from '../../../src/table-source/source.ts';
+import type { SqlColumnBatch } from '../../../src/index.ts';
 import { setRelation } from '../../../src/session/set-operation.ts';
 
 function values(): SelectStatement {
@@ -43,7 +43,7 @@ function relation(
   };
 }
 
-function batchValues(batch: ColumnBatch): bigint[] {
+function batchValues(batch: SqlColumnBatch): bigint[] {
   const vector = batch.vectors[0];
   assert(vector);
   return Array.from({ length: batch.rowCount }, (_, index) => {

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { ScopeColumn } from '../../../src/expression/expression.ts';
-import type { ColumnBatch } from '../../../src/table-source/source.ts';
+import type { SqlColumnBatch } from '../../../src/index.ts';
 import type { SqlRow, SqlValue } from '../../../src/values/values.ts';
 import {
   groupColumnBatches,
@@ -32,7 +32,7 @@ function group(example: SqlRow): ColumnGroup {
 
 async function* batch(
   columns: readonly (readonly SqlValue[])[],
-): AsyncGenerator<ColumnBatch, void, unknown> {
+): AsyncGenerator<SqlColumnBatch, void, unknown> {
   const rowCount = columns[0]?.length ?? 0;
   yield {
     rowCount,

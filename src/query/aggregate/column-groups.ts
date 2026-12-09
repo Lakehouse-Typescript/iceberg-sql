@@ -4,7 +4,9 @@ import {
   type ExpressionContext,
   type ScopeColumn,
 } from '../../expression/expression.ts';
-import type { ColumnBatch, ColumnVector } from '../../table-source/source.ts';
+import type {
+  ColumnVector, SqlColumnBatch,
+} from '../../table-source/source.ts';
 import type { Expr } from '../../parser/ast.ts';
 import { hashKey, rowKey } from '../../values/values.ts';
 import type {
@@ -301,7 +303,7 @@ export function groupColumnBatches<Group extends object>(
   const leadingKey =
     leadingIndex === undefined ? undefined : keyReader(leadingIndex, columns);
   return async (
-    input: AsyncIterable<ColumnBatch, unknown, unknown>,
+    input: AsyncIterable<SqlColumnBatch, unknown, unknown>,
     signal?: AbortSignal,
     maximumGroups = Infinity,
     memory?: MemoryReservation,
@@ -397,7 +399,7 @@ export function groupExpressionColumnBatches<Group extends object>(
   keyTypes?: readonly SqlType[],
 ) {
   return async (
-    input: AsyncIterable<ColumnBatch, unknown, unknown>,
+    input: AsyncIterable<SqlColumnBatch, unknown, unknown>,
     signal?: AbortSignal,
     memory?: MemoryReservation,
   ): Promise<Group[]> => {

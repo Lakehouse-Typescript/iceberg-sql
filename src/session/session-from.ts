@@ -23,7 +23,7 @@ import {
   scanConditions,
   usesOnly,
 } from '../query/join/join.ts';
-import { singleRow } from '../query-plan/plan.ts';
+import { singleRow } from '../query-plan/single-row.ts';
 import type { Relation } from '../query-plan/plan.ts';
 import type { SelectInput } from '../query/select/select.ts';
 import type { RuntimeTableProvider } from '../table-source/source.ts';

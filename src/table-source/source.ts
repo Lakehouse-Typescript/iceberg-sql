@@ -38,7 +38,7 @@ export interface ColumnVector {
   decimalCoefficient?(index: number): bigint | null;
 }
 
-export interface ColumnBatch {
+export interface SqlColumnBatch {
   readonly rowCount: number;
   readonly vectors: readonly ColumnVector[];
 }
@@ -65,7 +65,7 @@ export interface ScanTelemetry {
 /** Minimum contract for a table that can be registered with a SQL session. */
 export interface TableProvider {
   readonly columns: readonly Column[];
-  scan(request: ScanRequest): AsyncIterable<ColumnBatch, unknown, unknown>;
+  scan(request: ScanRequest): AsyncIterable<SqlColumnBatch, unknown, unknown>;
 }
 
 /** Optional capabilities that help the query planner run scans efficiently. */
@@ -154,11 +154,13 @@ export interface AppendRequest {
 
 export interface AppendResult {
   readonly rowsWritten: bigint;
+  readonly snapshotId?: bigint | undefined;
   readonly metadataLocation?: string | undefined;
 }
 
 export interface MutationResult {
   readonly rowsAffected?: bigint | undefined;
+  readonly snapshotId?: bigint | undefined;
   readonly metadataLocation?: string | undefined;
 }
 

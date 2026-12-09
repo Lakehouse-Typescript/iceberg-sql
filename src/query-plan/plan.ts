@@ -1,8 +1,9 @@
-import { SqlError } from '../shared/errors.ts';
+import { normalizeSqlStorageError } from '../shared/errors.ts';
 import type {
   Column,
-  ColumnBatch,
+  SqlColumnBatch,
   RuntimeTableProvider,
+  ScanTelemetry,
 } from '../table-source/source.ts';
 import type { ScopeColumn } from '../expression/expression.ts';
 import type { SqlRow } from '../values/values.ts';
@@ -19,12 +20,12 @@ import { estimateScanFilterRows } from './filter-estimate.ts';
 import { requireBigint, requireValue } from '../shared/require-value.ts';
 import { isAsyncIterable } from '../shared/async-iterable.ts';
 import { workingMemory } from '../runtime/working-memory.ts';
-import { recordScannedRows } from '../runtime/query-limits.ts';
 import {
   batchValues,
   materializeColumnRow,
   visitBatch,
 } from './batch-iteration.ts';
+import { validateScanBatches } from './scan-batches.ts';
 import {
   cooperativeYield,
   cooperativeYieldInterval,
@@ -57,7 +58,7 @@ export interface Relation {
   columnBatches?(
     signal?: AbortSignal,
     runtimeFilters?: RuntimeFilters,
-  ): AsyncIterable<ColumnBatch, unknown, unknown>;
+  ): AsyncIterable<SqlColumnBatch, unknown, unknown>;
   /** Selects output positions while preserving rows and their order. */
   projectSlots?(slots: readonly number[]): Relation;
   runColumnPartitions?<T>(
@@ -266,7 +267,7 @@ export async function* transformBatches<Input, Output>(
 }
 
 export async function* materializeColumnBatches(
-  input: AsyncIterable<ColumnBatch, unknown, unknown>,
+  input: AsyncIterable<SqlColumnBatch, unknown, unknown>,
   signal?: AbortSignal,
   offset = 0,
   limit = Infinity,
@@ -380,13 +381,27 @@ function countScan(
       provider.countRows,
       'Missing row count reader',
     );
+    const readCount = async (
+      activeTelemetry?: ScanTelemetry,
+    ): Promise<bigint> => {
+      try {
+        return await countRows.call(provider, {
+          where,
+          signal,
+          ...(activeTelemetry && { telemetry: activeTelemetry }),
+        });
+      } catch (error) {
+        if (signal?.aborted) {signal.throwIfAborted();}
+        throw normalizeSqlStorageError(error);
+      }
+    };
     if (!telemetry) {
-      return countRows.call(provider, { where, signal });
+      return readCount();
     }
     const input = measureRows(
       plan,
       (async function* () {
-        yield await countRows.call(provider, { where, signal, telemetry });
+        yield await readCount(telemetry);
       })(),
       signal,
     );
@@ -421,7 +436,7 @@ export function lowerScan({
     async function* columnBatches(
       signal?: AbortSignal,
       runtimeFilters?: RuntimeFilters,
-    ): AsyncGenerator<ColumnBatch, void, unknown> {
+    ): AsyncGenerator<SqlColumnBatch, void, unknown> {
       const telemetry = scanTelemetry(plan, signal);
       const predicate = scanPredicate(
         requested,
@@ -437,21 +452,12 @@ export function lowerScan({
           provider.runColumnPartitions &&
           collectPartitions?.() && { collectPartitions: true }),
       };
-      for await (const { rowCount, vectors } of provider.scan(request)) {
-        signal?.throwIfAborted();
-        if (vectors.length !== requested.length) {
-          const message = `${tableName} returned a batch of the wrong width`;
-          throw new SqlError('INVALID_RESPONSE', message);
-        }
-        if (!Number.isSafeInteger(rowCount) || rowCount < 0) {
-          const message = `${tableName} returned an invalid batch row count`;
-          throw new SqlError('INVALID_RESPONSE', message);
-        }
-        if (scanRowsLimited) {
-          recordScannedRows(signal, rowCount);
-        }
-        yield { rowCount, vectors };
-      }
+      yield* validateScanBatches(provider.scan(request), {
+        tableName,
+        columnCount: requested.length,
+        signal,
+        scanRowsLimited: scanRowsLimited ?? false,
+      });
     }
     const batches = (signal?: AbortSignal, runtimeFilters?: RuntimeFilters) =>
       materializeColumnBatches(columnBatches(signal, runtimeFilters), signal);
@@ -490,11 +496,18 @@ export function lowerScan({
               'Missing column partition runner',
             ).bind(provider);
             return measurePartitionScan(
-              plan, profileSteps, signal, (telemetry) => runPartitions<T>(
-                { columns: requested, where, signal, telemetry },
-                program,
-                input,
-              ),
+              plan, profileSteps, signal, async (telemetry) => {
+                try {
+                  return await runPartitions<T>(
+                    { columns: requested, where, signal, telemetry },
+                    program,
+                    input,
+                  );
+                } catch (error) {
+                  if (signal?.aborted) {signal.throwIfAborted();}
+                  throw normalizeSqlStorageError(error);
+                }
+              },
             );
           },
         }),
@@ -505,15 +518,4 @@ export function lowerScan({
     return { relation };
   }
   return { relation, countRows: countScan(provider, relation.plan, where) };
-}
-
-export function singleRow(): Relation {
-  return profiled({
-    columns: [],
-    estimatedRows: 1,
-    plan: { operator: 'Values' },
-    async *rows() {
-      yield [];
-    },
-  });
 }

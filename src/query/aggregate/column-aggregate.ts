@@ -5,7 +5,7 @@ import { maximumDecimalPrecision } from '../../values/constants.ts';
 import type {
   ExpressionContext, ScopeColumn,
 } from '../../expression/expression.ts';
-import type { ColumnBatch } from '../../table-source/source.ts';
+import type { SqlColumnBatch } from '../../table-source/source.ts';
 import type { Expr, ExprCall } from '../../parser/ast.ts';
 import {
   decimal,
@@ -51,7 +51,7 @@ export type {
 } from './column-aggregate-partitions.ts';
 
 type ColumnGroupAccumulator = (
-  input: AsyncIterable<ColumnBatch, unknown, unknown>,
+  input: AsyncIterable<SqlColumnBatch, unknown, unknown>,
   signal?: AbortSignal,
   maximumGroups?: number,
   memory?: MemoryReservation,
@@ -157,7 +157,7 @@ async function* executeColumnGroups(
   finish: (
     groups: Iterable<ColumnGroup, unknown, unknown>,
   ) => Generator<SqlRow, void, unknown>,
-  input: AsyncIterable<ColumnBatch, unknown, unknown>,
+  input: AsyncIterable<SqlColumnBatch, unknown, unknown>,
   signal?: AbortSignal,
 ): AsyncGenerator<SqlRow, void, unknown> {
   const memory = workingMemory(signal)?.reserve('Aggregate');
@@ -279,7 +279,7 @@ export function prepareColumnAggregation(
     ordered,
     parallel: estimate <= maxParallelAggregationEstimate,
     execute(
-      input: AsyncIterable<ColumnBatch, unknown, unknown>,
+      input: AsyncIterable<SqlColumnBatch, unknown, unknown>,
       signal?: AbortSignal,
     ) {
       return executeColumnGroups(accumulate, finish, input, signal);

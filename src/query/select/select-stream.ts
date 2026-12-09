@@ -4,7 +4,9 @@ import {
   isList, isMap, isStruct, rowKey, truth,
 } from '../../values/values.ts';
 import type { SqlValue,SqlRow } from '../../values/values.ts';
-import type { ColumnBatch, ColumnVector } from '../../table-source/source.ts';
+import type {
+  ColumnVector, SqlColumnBatch,
+} from '../../table-source/source.ts';
 import {
   batchesFor, filterBatch, mapBatch, transformBatches,
 } from '../../query-plan/plan.ts';
@@ -120,10 +122,10 @@ export function bindWhere<Input>(
 }
 
 export async function* filterColumnBatches(
-  input: AsyncIterable<ColumnBatch, unknown, unknown>,
+  input: AsyncIterable<SqlColumnBatch, unknown, unknown>,
   predicate: Evaluate<ColumnCursor>,
   signal?: AbortSignal,
-): AsyncGenerator<ColumnBatch, void, unknown> {
+): AsyncGenerator<SqlColumnBatch, void, unknown> {
   let count = 0;
   for await (const batch of input) {
     const { rowCount, vectors } = batch;

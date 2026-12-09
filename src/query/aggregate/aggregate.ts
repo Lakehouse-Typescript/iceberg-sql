@@ -17,7 +17,7 @@ import type {
   RowBatch,
 } from '../../query-plan/plan.ts';
 import type {
-  ColumnBatch, ColumnVector,
+  SqlColumnBatch, ColumnVector,
 } from '../../table-source/source.ts';
 import {
   groupColumnBatches, groupingColumnSlots,
@@ -248,7 +248,7 @@ function vectorExecution(
     vectors.every(({ slot }) => slot === 'rows')
   ) {
     return async function* (
-      input: AsyncIterable<ColumnBatch, unknown, unknown>,
+      input: AsyncIterable<SqlColumnBatch, unknown, unknown>,
       signal?: AbortSignal,
     ) {
       const memory = workingMemory(signal)?.reserve('Aggregate');
@@ -292,7 +292,7 @@ function vectorExecution(
   };
   const collect = indices
     ? (
-      input: AsyncIterable<ColumnBatch, unknown, unknown>,
+      input: AsyncIterable<SqlColumnBatch, unknown, unknown>,
       signal: AbortSignal | undefined,
       memory: MemoryReservation | undefined,
     ) =>
@@ -300,7 +300,7 @@ function vectorExecution(
         input, signal, Infinity, memory,
       )
     : (
-      input: AsyncIterable<ColumnBatch, unknown, unknown>,
+      input: AsyncIterable<SqlColumnBatch, unknown, unknown>,
       signal: AbortSignal | undefined,
       memory: MemoryReservation | undefined,
     ) =>
@@ -313,7 +313,7 @@ function vectorExecution(
         keyTypes,
       )(input, signal, memory);
   return async function* (
-    input: AsyncIterable<ColumnBatch, unknown, unknown>,
+    input: AsyncIterable<SqlColumnBatch, unknown, unknown>,
     signal?: AbortSignal,
   ) {
     const memory = workingMemory(signal)?.reserve('Aggregate');

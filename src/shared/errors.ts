@@ -6,11 +6,13 @@ const codes = {
   COLUMN_NOT_FOUND: true,
   COMMIT_STATE_UNKNOWN: true,
   DIVISION_BY_ZERO: true,
+  FILE_NOT_FOUND: true,
   INTERNAL_ERROR: true,
   INVALID_ARGUMENT: true,
   INVALID_ARRAY_INDEX: true,
   INVALID_OPERATION: true,
   INVALID_RESPONSE: true,
+  IO_FAILURE: true,
   LIMIT_EXCEEDED: true,
   MISSING_PARAMETER: true,
   NUMERIC_OUT_OF_RANGE: true,
@@ -43,8 +45,7 @@ export function invalidArgument(
   return new SqlError('INVALID_ARGUMENT', message, options);
 }
 
-export class SqlSyntaxError extends SyntaxError {
-  readonly sqlCode = 'SYNTAX_ERROR';
+export class SqlSyntaxError extends SqlError<'SYNTAX_ERROR'> {
   readonly offset: number;
   readonly line: number;
   readonly column: number;
@@ -54,7 +55,7 @@ export class SqlSyntaxError extends SyntaxError {
 
   constructor(sql: string, offset: number, message: string, end = offset) {
     const [line, column] = sourcePosition(sql, offset);
-    super(`${message} at line ${line}, column ${column}`);
+    super('SYNTAX_ERROR', `${message} at line ${line}, column ${column}`);
     this.name = 'SqlSyntaxError';
     this.offset = offset;
     this.line = line;
@@ -80,7 +81,7 @@ function sourcePosition(sql: string, offset: number): [number, number] {
   return [line, offset - lineStart + 1];
 }
 
-/** Reads the outer SQL code or Iceberg's unknown commit classification. */
+/** Reads a SQL code or a compatible Iceberg/Delta storage classification. */
 export function getSqlErrorCode(error: unknown): SqlErrorCode | undefined {
   if (typeof error !== 'object' || error === null) {
     return;
@@ -94,12 +95,65 @@ export function getSqlErrorCode(error: unknown): SqlErrorCode | undefined {
     const icebergCode: unknown = Object.getOwnPropertyDescriptor(
       error, 'icebergCode',
     )?.value;
-    if (icebergCode === 'COMMIT_STATE_UNKNOWN') {
+    if (isSqlErrorCode(icebergCode)) {
       return icebergCode;
+    }
+    const deltaCode: unknown = Object.getOwnPropertyDescriptor(
+      error, 'deltaCode',
+    )?.value;
+    if (isSqlErrorCode(deltaCode)) {
+      return deltaCode;
     }
   } catch {
     // An arbitrary thrown value can be a proxy with a throwing trap.
   }
+}
+
+function ownStringProperty(error: unknown, key: string): string | undefined {
+  if (typeof error !== 'object' || error === null) {return;}
+  try {
+    const value: unknown = Object.getOwnPropertyDescriptor(error, key)?.value;
+    return typeof value === 'string' ? value : undefined;
+  } catch {
+    return;
+  }
+}
+
+function isAbortError(error: unknown): boolean {
+  return (error instanceof Error && error.name === 'AbortError') ||
+    ownStringProperty(error, 'code') === 'ABORT_ERR';
+}
+
+/** Converts failures from a table provider scan to stable SQL storage codes. */
+export function normalizeSqlStorageError(error: unknown): unknown {
+  if (ownStringProperty(error, 'sqlCode')) {
+    return error;
+  }
+  if (isAbortError(error)) {
+    return error;
+  }
+
+  const sourceCode = ownStringProperty(error, 'icebergCode') ??
+    ownStringProperty(error, 'deltaCode');
+  if (
+    sourceCode && sourceCode !== 'FILE_NOT_FOUND' && sourceCode !== 'IO_FAILURE'
+  ) {
+    return error;
+  }
+
+  const code = ownStringProperty(error, 'code');
+  const sqlCode =
+    sourceCode === 'FILE_NOT_FOUND' || code === 'ENOENT' || code === 'ENOTDIR'
+      ? 'FILE_NOT_FOUND'
+      : 'IO_FAILURE';
+  const normalized = new SqlError(
+    sqlCode,
+    sqlCode === 'FILE_NOT_FOUND'
+      ? 'Table provider storage file was not found'
+      : 'Table provider storage operation failed',
+    { cause: error },
+  );
+  return code === undefined ? normalized : Object.assign(normalized, { code });
 }
 
 export function isInvalidValueError(error: unknown): boolean {

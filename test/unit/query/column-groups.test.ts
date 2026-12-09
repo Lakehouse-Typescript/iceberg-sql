@@ -13,7 +13,7 @@ import {
   groupExpressionColumnBatches,
   groupingColumnSlots,
 } from '../../../src/query/aggregate/column-groups.ts';
-import type { ColumnBatch } from '../../../src/table-source/source.ts';
+import type { SqlColumnBatch } from '../../../src/index.ts';
 import type { SqlRow, SqlValue } from '../../../src/values/values.ts';
 import { resolveLimits } from '../../../src/runtime/limits.ts';
 import {
@@ -48,7 +48,7 @@ function context(columns: readonly ScopeColumn[]): ExpressionContext {
   return { columns, parameters: [] };
 }
 
-function batch(columns: readonly (readonly SqlValue[])[]): ColumnBatch {
+function batch(columns: readonly (readonly SqlValue[])[]): SqlColumnBatch {
   return {
     rowCount: columns[0]?.length ?? 0,
     vectors: columns.map((values) => ({
@@ -58,8 +58,8 @@ function batch(columns: readonly (readonly SqlValue[])[]): ColumnBatch {
 }
 
 async function* batches(
-  ...items: ColumnBatch[]
-): AsyncGenerator<ColumnBatch, void, unknown> {
+  ...items: SqlColumnBatch[]
+): AsyncGenerator<SqlColumnBatch, void, unknown> {
   yield* items;
 }
 

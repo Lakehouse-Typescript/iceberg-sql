@@ -1,5 +1,5 @@
 import type {
-  ColumnBatch,
+  SqlColumnBatch,
   ColumnVector,
 } from '../../table-source/source.ts';
 import {
@@ -296,7 +296,7 @@ export function matchesRows(
 
 export function matchColumns(
   slot: number,
-  batch: ColumnBatch,
+  batch: SqlColumnBatch,
   index: BuildIndex,
   match: JoinMatch,
   signal?: AbortSignal,
@@ -309,7 +309,7 @@ export function matchColumns(
 
 function* syncMatchColumns(
   slot: number,
-  { rowCount, vectors }: ColumnBatch,
+  { rowCount, vectors }: SqlColumnBatch,
   index: BuildIndex,
   match: JoinMatch,
   columnMatch?: ColumnJoinMatch,
@@ -356,7 +356,7 @@ function* syncMatchColumns(
 
 async function* asyncMatchColumns(
   slot: number,
-  { rowCount, vectors }: ColumnBatch,
+  { rowCount, vectors }: SqlColumnBatch,
   index: BuildIndex,
   match: JoinMatch,
   signal: AbortSignal,

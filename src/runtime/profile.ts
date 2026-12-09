@@ -1,7 +1,7 @@
 import type { PlanStep, Relation, RowBatch } from '../query-plan/plan.ts';
 import type {
   Column,
-  ColumnBatch,
+  SqlColumnBatch,
   ScanTelemetry,
 } from '../table-source/source.ts';
 import type { SqlRow } from '../values/values.ts';
@@ -208,9 +208,9 @@ export async function measurePartitionScan<T>(
 
 export function measureColumnBatches(
   plan: PlanStep | undefined,
-  batches: AsyncIterable<ColumnBatch, unknown, unknown>,
+  batches: AsyncIterable<SqlColumnBatch, unknown, unknown>,
   signal?: AbortSignal,
-): AsyncIterable<ColumnBatch, unknown, unknown> {
+): AsyncIterable<SqlColumnBatch, unknown, unknown> {
   return plan
     ? measureRows(plan, batches, signal, ({ rowCount }) => BigInt(rowCount))
     : batches;

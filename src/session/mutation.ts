@@ -78,7 +78,6 @@ export type MutationRequest = (
       matched?: (target: SqlRow, source: SqlRow) => RowAction | undefined;
       bySource?: (target: SqlRow) => RowAction | undefined;
       byTarget?: (source: SqlRow) => RowPatch | undefined;
-      whenMatchedIsUnconditionalDelete?: boolean;
     }
 ) & {
   signal?: AbortSignal | undefined;
@@ -220,9 +219,6 @@ function merge(
     parameters,
     maxStringLength,
   });
-  const matchedClauses = statement.actions.filter(
-    ({ match }) => match === 'matched',
-  );
   const targetFilter = statement.actions.some(
     ({ match }) => match === 'by-source',
   )
@@ -299,10 +295,6 @@ function merge(
     }),
     ...(unmatchedTarget.length && {
       byTarget: (source: SqlRow) => chooseAction(unmatchedTarget, source),
-    }),
-    ...(matchedClauses.length === 1 && !matchedClauses[0]?.when &&
-      matchedClauses[0]?.action.type === 'delete' && {
-      whenMatchedIsUnconditionalDelete: true,
     }),
   };
 }

@@ -510,12 +510,16 @@ test('reports stable codes from parsing, planning and streaming', async () => {
   const db = session();
   await assert.rejects(db.query('SELECT\nFROM orders'), (error) => {
     assert(error instanceof SqlSyntaxError);
-    assert(error instanceof SyntaxError);
+    assert(error instanceof SqlError);
     assert.equal(getSqlErrorCode(error), 'SYNTAX_ERROR');
     assert.equal(error.line, 2);
     assert.equal(error.column, 1);
     return true;
   });
+  await assert.rejects(db.query('SELECT $1', {
+    // @ts-expect-error Exercise invalid parameters from JavaScript callers.
+    parameters: [new Date(0)],
+  }), { sqlCode: 'INVALID_ARGUMENT' });
   const cases: readonly [string, SqlErrorCode][] = [
     ['SELECT * FROM missing', 'TABLE_NOT_FOUND'],
     ['SELECT missing FROM orders', 'COLUMN_NOT_FOUND'],
@@ -532,6 +536,10 @@ test('reports stable codes from parsing, planning and streaming', async () => {
   });
   assert.equal(getSqlErrorCode({ sqlCode: 'TABLE_NOT_FOUND' }),
     'TABLE_NOT_FOUND');
+  assert.equal(getSqlErrorCode({ icebergCode: 'CATALOG_NOT_FOUND' }),
+    'CATALOG_NOT_FOUND');
+  assert.equal(getSqlErrorCode({ deltaCode: 'INVALID_ARGUMENT' }),
+    'INVALID_ARGUMENT');
   assert.equal(getSqlErrorCode({ cause: { sqlCode: 'TABLE_NOT_FOUND' } }),
     undefined);
   assert.equal(getSqlErrorCode({ sqlCode: 'ENOTFOUND' }), undefined);
@@ -769,7 +777,7 @@ test('cancels a queued write and still reports an in-flight commit', async () =>
   const completed = await first;
   assert(completed.kind === 'write');
   assert.equal(completed.operation, 'append');
-  assert.equal(completed.rowsAffected, 1n);
+  assert.equal(completed.rowsWritten, 1n);
   await db.execute('INSERT INTO orders VALUES (3)');
   assert.deepEqual(written, [1n, 3n]);
 });

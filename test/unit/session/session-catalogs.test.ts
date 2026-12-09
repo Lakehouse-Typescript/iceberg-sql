@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { memorySource, SqlSession } from '../../../src/index.ts';
 import type {
-  CatalogTable,
-  CatalogView,
+  SqlCatalogTable,
+  SqlCatalogView,
   SqlCatalog,
   SqlViewDefinition,
 } from '../../../src/iceberg/catalog/catalog.ts';
@@ -44,7 +44,7 @@ function catalog(overrides: Partial<SqlCatalog> = {}): SqlCatalog {
 function catalogView(
   sql: string,
   defaultCatalog: string | null = 'lake',
-): CatalogView {
+): SqlCatalogView {
   return {
     metadata: {
       'view-uuid': 'view-uuid',
@@ -71,9 +71,9 @@ function catalogView(
 }
 
 function viewWithMetadata(
-  view: CatalogView,
-  overrides: Partial<CatalogView['metadata']>,
-): CatalogView {
+  view: SqlCatalogView,
+  overrides: Partial<SqlCatalogView['metadata']>,
+): SqlCatalogView {
   return { ...view, metadata: { ...view.metadata, ...overrides } };
 }
 
@@ -215,7 +215,7 @@ test('creates and replaces tables from query rows', async () => {
 
 test('creates, skips, and queries catalog SQL views', async () => {
   const missing = Object.assign(new Error('Table not found'), { status: 404 });
-  let stored: CatalogView | undefined;
+  let stored: SqlCatalogView | undefined;
   let definition: SqlViewDefinition | undefined;
   const db = new SqlSession().attachCatalog('lake', catalog({
     async loadTable() {
@@ -254,7 +254,7 @@ test('creates, skips, and queries catalog SQL views', async () => {
 });
 
 test('loads callable catalog append tables through the writable source', async () => {
-  const base: CatalogTable = {
+  const base: SqlCatalogTable = {
     schema: { fields: [{ name: 'id', type: 'int' }] },
     async *scanColumns({ columns }) {
       yield {
@@ -263,12 +263,12 @@ test('loads callable catalog append tables through the writable source', async (
       };
     },
   };
-  const notCallable: CatalogTable = { ...base };
+  const notCallable: SqlCatalogTable = { ...base };
   assert.equal(
     Reflect.defineProperty(notCallable, 'append', { value: undefined }),
     true,
   );
-  const callable: CatalogTable & { append(): Promise<CatalogTable> } = {
+  const callable: SqlCatalogTable & { append(): Promise<SqlCatalogTable> } = {
     ...base,
     async append() {
       return callable;
@@ -355,7 +355,7 @@ test('uses the outer signal when a catalog view scan has no request signal', asy
 
 test('skips CREATE VIEW when its name already belongs to a table', async () => {
   let createCalls = 0;
-  const table: CatalogTable = {
+  const table: SqlCatalogTable = {
     schema: { fields: [{ name: 'id', type: 'int' }] },
     async *scanColumns() {},
   };
@@ -440,7 +440,7 @@ test('rejects invalid or unattached catalog view metadata', async () => {
   const version = base.metadata.versions[0];
   assert(schema);
   assert(version);
-  const cases: readonly [CatalogView, string][] = [
+  const cases: readonly [SqlCatalogView, string][] = [
     [viewWithMetadata(base, { 'current-version-id': 2 }), 'INVALID_RESPONSE'],
     [viewWithMetadata(base, { schemas: [] }), 'INVALID_RESPONSE'],
     [viewWithMetadata(base, {
@@ -516,7 +516,7 @@ test('uses the source catalog when a view omits its default catalog', async () =
 test('uses a view default catalog and reuses repeated table loads', async () => {
   const missing = Object.assign(new Error('Table not found'), { status: 404 });
   let loads = 0;
-  const table: CatalogTable = {
+  const table: SqlCatalogTable = {
     schema: { fields: [{ name: 'id', type: 'int' }] },
     async *scanColumns({ columns }) {
       yield {
@@ -566,7 +566,7 @@ test('keeps stored view columns aligned when its table adds a column', async () 
       }],
     },
   );
-  const table: CatalogTable = {
+  const table: SqlCatalogTable = {
     schema: {
       fields: [
         { id: 1, name: 'id', type: 'int' },
@@ -691,7 +691,7 @@ test('streams large catalog views in full and partial batches', async () => {
 
 test('resolves repeated catalog table references with a single load', async () => {
   let loads = 0;
-  const table: CatalogTable = {
+  const table: SqlCatalogTable = {
     schema: { fields: [{ name: 'id', type: 'int' }] },
     async *scanColumns({ columns }) {
       yield {
@@ -739,7 +739,7 @@ test('resolves metadata table suffixes against registered and physical tables', 
   );
 
   const written: IcebergRow[] = [];
-  const physical: CatalogTable & IcebergMutationTable = {
+  const physical: SqlCatalogTable & IcebergMutationTable = {
     schema: {
       fields: [{ id: 1, name: 'snapshot_id', type: 'int', required: true }],
     },
@@ -975,7 +975,7 @@ test('drops catalog tables and handles requested missing tables', async () => {
 test('falls back from missing catalog metadata tables to their parent table', async () => {
   const missing = Object.assign(new Error('Table not found'), { status: 404 });
   const loads: string[] = [];
-  const table: CatalogTable = {
+  const table: SqlCatalogTable = {
     schema: { fields: [{ name: 'id', type: 'int' }] },
     async *scanColumns() {},
     async *scanMetadata(name) {
@@ -1001,7 +1001,7 @@ test('falls back from missing catalog metadata tables to their parent table', as
 
 test('preserves the catalog metadata error when its parent has no metadata table', async () => {
   const missing = Object.assign(new Error('Table not found'), { status: 404 });
-  const table: CatalogTable = {
+  const table: SqlCatalogTable = {
     schema: { fields: [{ name: 'id', type: 'int' }] },
     async *scanColumns() {},
   };

@@ -33,7 +33,7 @@ import type {
   RowBatch,
 } from '../../../src/query-plan/plan.ts';
 import type {
-  ColumnBatch, ColumnVector,
+  SqlColumnBatch, ColumnVector,
 } from '../../../src/table-source/source.ts';
 import { executionSignal } from '../../../src/runtime/working-memory.ts';
 import { resolveLimits } from '../../../src/runtime/limits.ts';
@@ -215,7 +215,7 @@ test('preserves scan metadata on projected columns', () => {
 function columnBatch(
   columns: readonly (readonly SqlValue[])[],
   coefficients: ReadonlyMap<number, readonly (bigint | null)[]> = new Map(),
-): ColumnBatch {
+): SqlColumnBatch {
   const vectors: ColumnVector[] = columns.map((values, column) => {
     const exact = coefficients.get(column);
     return {

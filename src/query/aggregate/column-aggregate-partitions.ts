@@ -2,7 +2,9 @@ import { SqlError } from '../../shared/errors.ts';
 import { signed64Bits } from '../../values/constants.ts';
 import type { ScopeColumn, Evaluate } from '../../expression/expression.ts';
 import { columnVector } from '../../table-source/source.ts';
-import type { ColumnBatch, ColumnVector } from '../../table-source/source.ts';
+import type {
+  ColumnVector, SqlColumnBatch,
+} from '../../table-source/source.ts';
 import { truth } from '../../values/values.ts';
 import type { SqlRow, SqlValue } from '../../values/values.ts';
 import { groupColumnBatches } from './column-groups.ts';
@@ -85,7 +87,7 @@ export function prepareGroupedCounts(
 ) {
   return {
     async partial(
-      input: AsyncIterable<ColumnBatch, unknown, unknown>,
+      input: AsyncIterable<SqlColumnBatch, unknown, unknown>,
     ): Promise<GroupedRowCounts | undefined> {
       const groups = await accumulate(
         input,
@@ -190,7 +192,7 @@ export function prepareOrderedGroups(
 ) {
   return {
     async reduce(
-      input: AsyncIterable<ColumnBatch, unknown, unknown>,
+      input: AsyncIterable<SqlColumnBatch, unknown, unknown>,
       having: Evaluate,
     ): Promise<OrderedColumnGroups | undefined> {
       let first: ColumnGroup | undefined;

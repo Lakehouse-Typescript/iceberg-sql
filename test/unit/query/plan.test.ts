@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type {
   Column,
-  ColumnBatch,
+  SqlColumnBatch,
   ColumnVector,
   ScanRequest,
   TableProvider,
@@ -139,8 +139,8 @@ test('materializes column batches across offsets and result limits', async () =>
     },
   });
   async function* columnBatches(
-    ...values: ColumnBatch[]
-  ): AsyncGenerator<ColumnBatch, void, unknown> {
+    ...values: SqlColumnBatch[]
+  ): AsyncGenerator<SqlColumnBatch, void, unknown> {
     yield* values;
   }
   const input = columnBatches(

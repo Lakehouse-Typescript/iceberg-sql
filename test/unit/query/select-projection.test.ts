@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { parseSql } from '../../../src/parser/parse.ts';
 import { selectRelation } from '../../../src/query/select/select.ts';
 import type { Relation } from '../../../src/query-plan/plan.ts';
-import type { ColumnBatch } from '../../../src/table-source/source.ts';
+import type { SqlColumnBatch } from '../../../src/index.ts';
 import type { ScopeColumn } from '../../../src/expression/expression.ts';
 import type { SqlRow, SqlValue } from '../../../src/values/values.ts';
 
@@ -69,7 +69,7 @@ test('projects computed column batches with cached rows and null values', async 
   const input = source({
     async *columnBatches() {
       const values: readonly SqlValue[] = [1, null];
-      const batch: ColumnBatch = {
+      const batch: SqlColumnBatch = {
         rowCount: values.length,
         vectors: [{ get: (index) => values[index] ?? null }],
       };

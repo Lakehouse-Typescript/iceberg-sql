@@ -393,18 +393,11 @@ export async function insertRows(
     ...(statement.branch !== undefined && { branch: statement.branch }),
     signal: signal,
   });
-  if (statement.overwrite) {
-    return {
-      kind: 'write',
-      operation: 'overwrite',
-      rowsWritten: result.rowsWritten,
-      metadataLocation: result.metadataLocation,
-    };
-  }
   return {
     kind: 'write',
-    operation: 'append',
-    rowsAffected: result.rowsWritten,
+    operation: statement.overwrite ? 'overwrite' : 'append',
+    rowsWritten: result.rowsWritten,
+    ...(result.snapshotId !== undefined && { snapshotId: result.snapshotId }),
     metadataLocation: result.metadataLocation,
   };
 }

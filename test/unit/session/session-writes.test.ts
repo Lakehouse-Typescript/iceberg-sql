@@ -21,6 +21,7 @@ import type { SqlRow } from '../../../src/values/values.ts';
 function writableTable(
   write: (request: AppendRequest) => Promise<{
     readonly rowsWritten: bigint;
+    readonly snapshotId?: bigint;
     readonly metadataLocation?: string;
   }>,
   replace = false,
@@ -50,6 +51,7 @@ test('inserts visible columns and returns append metadata', async () => {
       });
       return {
         rowsWritten: BigInt(rows.length),
+        snapshotId: 2n,
         metadataLocation: 's3://warehouse/items/metadata/v3.json',
       };
     }),
@@ -58,7 +60,8 @@ test('inserts visible columns and returns append metadata', async () => {
   assert.deepEqual(await db.execute("INSERT INTO items SELECT 1, 'first'"), {
     kind: 'write',
     operation: 'append',
-    rowsAffected: 1n,
+    rowsWritten: 1n,
+    snapshotId: 2n,
     metadataLocation: 's3://warehouse/items/metadata/v3.json',
   });
   assert.deepEqual(writes, [{
@@ -254,7 +257,11 @@ test('executes row mutations and prepares MERGE sources for the table', async ()
       if (request.type === 'merge') {
         mergeRows.push(await Array.fromAsync(request.rows));
       }
-      return { rowsAffected: 1n, metadataLocation: 'warehouse/v1.json' };
+      return {
+        rowsAffected: 1n,
+        snapshotId: 17n,
+        metadataLocation: 'warehouse/v1.json',
+      };
     },
   };
   const db = new SqlSession().register('items', table);
@@ -265,6 +272,7 @@ test('executes row mutations and prepares MERGE sources for the table', async ()
     kind: 'write',
     operation: 'update',
     rowsAffected: 1n,
+    snapshotId: 17n,
     metadataLocation: 'warehouse/v1.json',
   });
   assert.deepEqual(await db.execute(
@@ -275,6 +283,7 @@ test('executes row mutations and prepares MERGE sources for the table', async ()
     kind: 'write',
     operation: 'merge',
     rowsAffected: 1n,
+    snapshotId: 17n,
     metadataLocation: 'warehouse/v1.json',
   });
   assert.deepEqual(await db.execute(
@@ -283,6 +292,7 @@ test('executes row mutations and prepares MERGE sources for the table', async ()
     kind: 'write',
     operation: 'delete',
     rowsAffected: 1n,
+    snapshotId: 17n,
     metadataLocation: 'warehouse/v1.json',
   });
   assert.deepEqual(await db.execute(
@@ -291,6 +301,7 @@ test('executes row mutations and prepares MERGE sources for the table', async ()
     kind: 'write',
     operation: 'delete',
     rowsAffected: 1n,
+    snapshotId: 17n,
     metadataLocation: 'warehouse/v1.json',
   });
   assert.deepEqual(requests.map(({ type }) => type), [

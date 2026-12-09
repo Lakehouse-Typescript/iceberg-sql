@@ -174,7 +174,7 @@ test('plans conditional MERGE clauses and preserves target source key order', ()
   );
   assert.equal(reversedKeys.type, 'merge');
   if (reversedKeys.type === 'merge') {
-    assert.equal(reversedKeys.whenMatchedIsUnconditionalDelete, undefined);
+    assert.equal('whenMatchedIsUnconditionalDelete' in reversedKeys, false);
     assert.equal(reversedKeys.keys.length, 1);
     assert.equal(reversedKeys.keys[0]?.evaluate([2, 'new']), 2);
     assert.equal(reversedKeys.onMatch?.([2, 'old'], [2, 'new']), true);
@@ -231,7 +231,10 @@ test('plans conditional MERGE clauses and preserves target source key order', ()
   );
   assert.equal(conditionalInsert.type, 'merge');
   if (conditionalInsert.type === 'merge') {
-    assert.equal(conditionalInsert.whenMatchedIsUnconditionalDelete, undefined);
+    assert.equal(
+      Object.hasOwn(conditionalInsert, 'whenMatchedIsUnconditionalDelete'),
+      false,
+    );
     assert.deepEqual(conditionalInsert.byTarget?.([2, 'new']), {
       id: 2, label: 'new',
     });
@@ -414,7 +417,7 @@ test('preserves mutation branches and default UPDATE options', () => {
   assert.equal(branchMerge.type, 'merge');
   assert.equal(branchMerge.branch, 'draft');
   if (branchMerge.type === 'merge') {
-    assert.equal(branchMerge.whenMatchedIsUnconditionalDelete, true);
+    assert.equal('whenMatchedIsUnconditionalDelete' in branchMerge, false);
   }
 });
 

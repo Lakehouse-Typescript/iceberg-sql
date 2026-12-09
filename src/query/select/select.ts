@@ -1,7 +1,7 @@
 import type { Expr, SelectFromStatement } from '../../parser/ast.ts';
 import type { SubqueryExpression } from '../../expression/expression.ts';
 import type { ReadCount, Relation } from '../../query-plan/plan.ts';
-import type { ColumnBatch } from '../../table-source/source.ts';
+import type { SqlColumnBatch } from '../../table-source/source.ts';
 import type { SqlRow } from '../../values/values.ts';
 import { measureColumnBatches, profiled } from '../../runtime/profile.ts';
 import { estimateSqlFilterRows } from '../../query-plan/filter-estimate.ts';
@@ -20,8 +20,8 @@ function projectedColumnBatches(
   const readBatches = read.bind(source);
   return (
     signal?: AbortSignal,
-  ): AsyncIterable<ColumnBatch, unknown, unknown> => {
-    async function* project(): AsyncGenerator<ColumnBatch, void, unknown> {
+  ): AsyncIterable<SqlColumnBatch, unknown, unknown> => {
+    async function* project(): AsyncGenerator<SqlColumnBatch, void, unknown> {
       for await (const { rowCount, vectors } of readBatches(signal)) {
         const cache: (SqlRow | undefined)[] = new Array(rowCount);
         const at = (index: number) => {

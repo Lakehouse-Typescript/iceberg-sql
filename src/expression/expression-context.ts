@@ -1,4 +1,4 @@
-import { SqlError } from '../shared/errors.ts';
+import { invalidArgument, SqlError } from '../shared/errors.ts';
 import { requireValue } from '../shared/require-value.ts';
 import type { DecimalType } from '../values/decimal-type.ts';
 import type { Evaluate, ScopeColumn } from './expression-columns.ts';
@@ -41,7 +41,13 @@ export function parameter(name: string, parameters: SqlRow): SqlValue {
   ) {
     throw new SqlError('MISSING_PARAMETER', `Missing SQL parameter ${name}`);
   }
-  return requireValue(
+  const value = requireValue(
     parameters[index], 'Missing SQL parameter ' + name, 'MISSING_PARAMETER',
   );
+  if (value instanceof Date) {
+    throw invalidArgument(
+      `Use date() or timestamp() for SQL parameter ${name}`,
+    );
+  }
+  return value;
 }

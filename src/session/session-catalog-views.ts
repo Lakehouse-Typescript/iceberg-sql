@@ -8,8 +8,8 @@ import {
   tableDefinition,
 } from '../iceberg/catalog/catalog.ts';
 import type {
-  CatalogTable,
-  CatalogView,
+  SqlCatalogTable,
+  SqlCatalogView,
   SqlCatalog,
   SqlCatalogViewMetadata,
   SqlTableIdentifier,
@@ -119,8 +119,8 @@ function viewColumnSlots(
 }
 
 function writableCatalogTable(
-  table: CatalogTable,
-): table is CatalogTable & IcebergMutationTable {
+  table: SqlCatalogTable,
+): table is SqlCatalogTable & IcebergMutationTable {
   return 'append' in table && typeof table.append === 'function';
 }
 
@@ -342,14 +342,14 @@ export async function loadCatalogProvider(
     return await cached;
   }
   const pending = (async () => {
-    let table: CatalogTable;
+    let table: SqlCatalogTable;
     try {
       table = await catalog.loadTable(id, { signal });
     } catch (error) {
       if (!catalogError(error, 'missing', signal) || !catalog.loadView) {
         throw error;
       }
-      let view: CatalogView;
+      let view: SqlCatalogView;
       try {
         view = await catalog.loadView(id, { signal });
       } catch (viewError) {
@@ -429,7 +429,7 @@ export async function createCatalogView(
     catalogs.values().next().value,
     'Missing attached catalog binding',
   );
-  let view: CatalogView;
+  let view: SqlCatalogView;
   try {
     view = await catalog.createView(
       id,
