@@ -455,7 +455,7 @@ export function lowerScan({
       yield* validateScanBatches(provider.scan(request), {
         tableName,
         columnCount: requested.length,
-        signal,
+        ...(signal && { signal }),
         scanRowsLimited: scanRowsLimited ?? false,
       });
     }
