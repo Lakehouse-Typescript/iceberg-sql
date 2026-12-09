@@ -44,8 +44,11 @@ async function buildConsumer(consumer, source = fixture, conditions = []) {
       path.startsWith('node_modules/@noble/hashes/')
     ));
   } else {
+    const runtime = conditions.includes('workerd') ? 'worker' : 'web';
     assert.ok(
-      inputs.includes('node_modules/iceberg-typescript/dist/web/rest.js'),
+      inputs.includes(
+        `node_modules/iceberg-typescript/dist/${runtime}/rest.js`,
+      ),
     );
   }
   return result.outputFiles[0].text;

@@ -1,5 +1,27 @@
 # Changelog
 
+## Unreleased
+
+### Breaking changes
+
+- Use `SqlCatalogTable`, `SqlCatalogView`, and `SqlSchemaEdit` for SQL catalog
+  adapters in place of `CatalogTable`, `CatalogView`, and `SchemaEdit`.
+- Use `rowsWritten` for append and overwrite results and `SqlColumnBatch`
+  for batches from SQL table providers.
+- Use `SqlSyntaxError` or `getSqlErrorCode()` to identify syntax failures;
+  `SqlSyntaxError` belongs to the `SqlError` hierarchy.
+
+### Other changes
+
+- Support `iceberg-typescript` 0.6.x and 0.7.x as the optional Iceberg peer and
+  compile-check the catalog methods used by the adapters.
+- Use `date()` or `timestamp()` to bind temporal SQL parameters.
+- Classify table provider storage failures with `FILE_NOT_FOUND` or
+  `IO_FAILURE` and retain the original error as `cause`.
+- Return exact `rowsAffected` counts and new snapshot IDs when an Iceberg
+  table provider supplies them.
+- Map missing catalog resources to their stable SQL error codes.
+
 ## 0.5.0 — 2026-12-07
 
 - Add the `register_table` procedure and return structured registration

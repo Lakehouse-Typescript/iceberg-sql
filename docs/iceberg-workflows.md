@@ -18,11 +18,11 @@ On this page
 ## Run the workflows
 
 Use Node.js 22.15 or later. From a local copy of this repository, install
-`iceberg-typescript@0.4.0` in a separate folder before running the examples.
+`iceberg-typescript@0.7.0` in a separate folder before running the examples.
 
 ```sh
 npm ci
-npm install --prefix .benchmark/iceberg-deps iceberg-typescript@0.4.0
+npm install --prefix .benchmark/iceberg-deps iceberg-typescript@0.7.0
 iceberg_table_module=$(
   cd .benchmark/iceberg-deps &&
     node -p "require.resolve('iceberg-typescript/table')"
@@ -82,7 +82,7 @@ const result = await session.execute(
 );
 
 if (result.kind === "write" && result.operation === "append") {
-  console.log(result.rowsAffected, result.metadataLocation);
+  console.log(result.rowsWritten, result.metadataLocation);
 }
 ```
 

@@ -187,7 +187,8 @@ round.
 The budget covers memory held by tracked query operators. Source reads,
 caches, temporary expression values, and other state use separate memory.
 Each concurrent statement gets its own budget. Use `stream()` to read output
-without keeping all rows in the session.
+without keeping all rows in the session. Call `stream()` again for a fresh
+row cursor.
 
 ## Handle errors
 
@@ -195,7 +196,7 @@ Use `getSqlErrorCode(error)` to handle SQL errors by category. For example,
 `TABLE_NOT_FOUND`, `MISSING_PARAMETER`, and `DIVISION_BY_ZERO` identify errors
 in lookup, parameter binding, and query evaluation.
 
-`SqlSyntaxError` is a JavaScript `SyntaxError` with SQL code `SYNTAX_ERROR`.
+`SqlSyntaxError` extends `SqlError` and uses the code `SYNTAX_ERROR`.
 It gives the start
 (`offset`, `line`, `column`) and end
 (`endOffset`, `endLine`, `endColumn`) of the error. The end position points to
@@ -293,7 +294,7 @@ FROM events;
 
 Register an open table with
 `session.register('orders', icebergSource(table))`. This lets SQL use the
-table's schema and storage adapter. Pass the `CatalogTable` returned by
+table's schema and storage adapter. Pass a table returned by
 `catalog.loadTable()` directly to `icebergSource()`. Pass `{ fields }` to
 select Iceberg fields or give a custom scan provider the schema it needs.
 Use `explain()` to see which filters can help Iceberg skip files.
@@ -323,8 +324,8 @@ Catalog adapters use `iterateNamespaces()` and `iterateTables()` when the
 catalog provides them, streaming pages into SQL listings. A custom catalog can
 continue to provide `listNamespaces()` and `listTables()` alone.
 
-Use `SqlCatalogTable` and `SqlCatalogView` for SQL adapter return types. The
-`CatalogTable` and `CatalogView` names remain available as aliases.
+Use `SqlCatalogTable` and `SqlCatalogView` for SQL adapter return types.
+Use `SqlSchemaEdit` for the schema-edit callback in SQL table adapters.
 
 The REST adapter uses the `(parent, options)` namespace listing signature and
 forwards the abort signal to catalog operations.
@@ -450,15 +451,16 @@ If a queued write uses an older table schema, the session reports
 First check that the target columns still match the intended write.
 
 Check the `kind` field in `ExecuteResult` to see the result type. A `write`
-result also has an `operation` field: `append` reports `rowsAffected`,
-`overwrite` reports `rowsWritten`, and `delete`, `update`, and `merge` report
-`rowsAffected` when the provider gives an exact count. A `ddl` result
+result also has an `operation` field. Both `append` and `overwrite` report
+`rowsWritten`. Delete, update, and merge results report `rowsAffected` when
+the provider gives an exact count. A `ddl` result
 includes the command and says whether it was applied or skipped. An applied
 `CREATE TABLE AS SELECT` result also includes `rowsWritten`. A `maintenance`
 result means the procedure call completed. The result includes
-`metadataLocation` when the provider supplies it. A `remove_orphan_files`
-result also includes `orphanFileCleanup` with the cleanup metadata location
-and the candidate, deleted, and skipped file paths.
+`metadataLocation` when the provider supplies it, and `snapshotId` when the
+provider identifies the newly committed Iceberg snapshot. A
+`remove_orphan_files` result also includes `orphanFileCleanup`, which gives the
+cleanup metadata location and candidate, deleted, and skipped file paths.
 
 Timestamp values keep microsecond and nanosecond precision. In SQL, use
 timestamp literals, casts, and `EXTRACT`. In TypeScript, use `timestamp()` and

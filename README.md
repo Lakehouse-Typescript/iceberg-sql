@@ -96,6 +96,7 @@ To query a REST catalog from a browser, use the browser storage adapter from
   output is saved in `api-docs/`.
 - Check supported runtimes and catalogs, or adapt a query from Spark or DuckDB.
   See [Compatibility](./docs/compatibility.md).
+- [Upgrade to 0.6.0](./docs/upgrade-0.6.0.md)
 - Try examples for reports, older table versions, and writes. See
   [Iceberg workflows](./docs/iceberg-workflows.md).
 - Check the installed package and read the same tables with Java. See
