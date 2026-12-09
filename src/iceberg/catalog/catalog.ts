@@ -27,16 +27,10 @@ export interface SqlCatalogTable extends IcebergScanTable {
   readonly metadataLocation?: string | undefined;
 }
 
-/** @deprecated Use SqlCatalogTable. */
-export type CatalogTable = SqlCatalogTable;
-
 export interface SqlCatalogView {
   readonly metadata: SqlCatalogViewMetadata;
   readonly metadataLocation: string;
 }
-
-/** @deprecated Use SqlCatalogView. */
-export type CatalogView = SqlCatalogView;
 
 export interface SqlCatalogViewMetadata {
   readonly 'view-uuid': string;

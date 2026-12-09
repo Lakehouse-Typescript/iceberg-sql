@@ -20,7 +20,7 @@ import type {
 import type {
   IcebergRow,
 } from '../../src/iceberg/write/writable-table-source.ts';
-import type { SchemaEdit } from '../../src/iceberg/write/table-command.ts';
+import type { SqlSchemaEdit } from '../../src/iceberg/write/table-command.ts';
 import { isRecord } from '../helpers/fixture-values.ts';
 
 type Row = Record<string, boolean | number | bigint | string | null>;
@@ -63,7 +63,7 @@ export interface LakeTable extends IcebergAppendTable {
     snapshotId: SnapshotId,
     type?: 'branch' | 'tag',
   ): Promise<LakeTable>;
-  updateSchema(edit: SchemaEdit): Promise<LakeTable>;
+  updateSchema(edit: SqlSchemaEdit): Promise<LakeTable>;
   scan(options?: {
     columns?: string[];
     where?: { op: 'eq'; column: string; value: Row[string] };

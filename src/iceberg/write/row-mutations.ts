@@ -17,6 +17,7 @@ import type { IcebergPredicate } from '../../table-source/scan-predicate.ts';
 import { equal, valueType } from '../../values/values.ts';
 import type { SqlRow, SqlType, SqlValue } from '../../values/values.ts';
 import { requireValue } from '../../shared/require-value.ts';
+import { countMutationRows } from './row-mutation-count.ts';
 import { convertIcebergField, icebergColumn } from '../scan/read-values.ts';
 import { memoryEstimateBytes } from '../../runtime/memory-estimates.ts';
 import { workingMemory } from '../../runtime/working-memory.ts';
@@ -43,7 +44,6 @@ export interface NativeMergeOptions extends SqlWriteOptions {
     source: Readonly<NativeRow>,
   ) => boolean;
   targetFilter?: IcebergPredicate;
-  whenMatchedIsUnconditionalDelete?: boolean;
   whenMatched:
     | ((
         target: NativeRow,
@@ -183,6 +183,7 @@ async function deleteMutation(
   fields: readonly IcebergField[],
   writeOptions: SqlWriteOptions,
   readOptions: Pick<IcebergScanOptions, 'signal' | 'ref'>,
+  onRowsAffected?: (count: bigint) => void,
 ): Promise<IcebergMutationTable> {
   if (table.deleteWhere) {
     const whereAfterBind = request.whereAfterBind?.();
@@ -271,9 +272,11 @@ async function deleteMutation(
         positions.push(entry);
       }
     }
-    return positions.length
+    const result = positions.length
       ? await deletePositions.call(table, positions, writeOptions)
       : table;
+    onRowsAffected?.(BigInt(positions.length));
+    return result;
   } finally {
     memory?.release();
   }
@@ -324,7 +327,6 @@ async function mergeMutation(
   }
   const {
     keys, rows, matched, bySource, byTarget,
-    whenMatchedIsUnconditionalDelete,
   } = request;
   const keyBindings = keys.map(({ column, evaluate, sourceType }) => ({
     column,
@@ -395,9 +397,6 @@ async function mergeMutation(
     ...(request.targetFilter && {
       targetFilter: requireIcebergPredicate(request.targetFilter),
     }),
-    ...(whenMatchedIsUnconditionalDelete && {
-      whenMatchedIsUnconditionalDelete: true,
-    }),
     ...writeOptions,
     whenMatched: matched
       ? (target, source) => nativeAction(matched(sql(target), input(source)))
@@ -421,6 +420,7 @@ export async function applyMutation(
   native: (name: string, value: SqlValue) => IcebergValue,
   field: (name: string) => IcebergField,
   fields: readonly IcebergField[] = table.schema?.fields ?? [],
+  onRowsAffected?: (count: bigint) => void,
 ): Promise<IcebergMutationTable> {
   const { branch, signal } = request;
   const writeOptions: SqlWriteOptions = {
@@ -434,12 +434,30 @@ export async function applyMutation(
   signal?.throwIfAborted();
   if (request.type === 'delete') {
     await request.bind?.(signal);
+    const count = onRowsAffected && await countMutationRows(
+      table, request, sql, fields, readOptions,
+    );
+    if (count !== undefined) {
+      onRowsAffected?.(count);
+    }
     return deleteMutation(
-      table, request, sql, fields, writeOptions, readOptions,
+      table,
+      request,
+      sql,
+      fields,
+      writeOptions,
+      readOptions,
+      count === undefined ? onRowsAffected : undefined,
     );
   }
   if (request.type === 'update') {
     await request.bind?.(signal);
+    const count = onRowsAffected && await countMutationRows(
+      table, request, sql, fields, readOptions,
+    );
+    if (count !== undefined) {
+      onRowsAffected?.(count);
+    }
     return updateMutation(table, request, sql, native, writeOptions);
   }
   return mergeMutation(

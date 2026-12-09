@@ -24,7 +24,7 @@ import {
 import { memoryEstimateBytes } from '../../runtime/memory-estimates.ts';
 import { scanEstimate } from './scan-policy.ts';
 import type {
-  ColumnBatch,
+  SqlColumnBatch,
   CountRequest,
   EngineColumn,
   IcebergColumnBatch,
@@ -266,7 +266,7 @@ async function* scanTable(
   table: IcebergScanTable,
   { columns, where, signal, telemetry, collectPartitions }: ScanRequest,
   projection: IcebergProjection,
-): AsyncGenerator<ColumnBatch, void, unknown> {
+): AsyncGenerator<SqlColumnBatch, void, unknown> {
   const request = {
     columns,
     where,

@@ -29,7 +29,7 @@ import {
 import { currentSchema } from '../table-metadata.ts';
 import type { IcebergConstraintMetadata } from '../table-metadata.ts';
 import type {
-  SchemaEdit,
+  SqlSchemaEdit,
   SchemaEditor,
   IcebergTableAdmin,
   TableAction,
@@ -129,7 +129,10 @@ function defaultValue(
   );
 }
 
-function schemaEdit(action: SchemaAction, formatVersion: number): SchemaEdit {
+function schemaEdit(
+  action: SchemaAction,
+  formatVersion: number,
+): SqlSchemaEdit {
   return (edit) => {
     switch (action.type) {
       case 'add-column': {

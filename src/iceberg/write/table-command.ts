@@ -49,7 +49,7 @@ export type SchemaEditor = {
   requireColumn?(name: string): unknown;
 };
 
-export type SchemaEdit = (editor: SchemaEditor) => void;
+export type SqlSchemaEdit = (editor: SchemaEditor) => void;
 export interface ExpireOptions extends SqlOperationOptions {
   olderThan?: bigint | undefined;
   retainLast?: number | undefined;
@@ -84,7 +84,7 @@ export interface IcebergTableAdmin<T> {
   validateConstraints?(
     options?: SqlOperationOptions & { names?: readonly string[] },
   ): Promise<T>;
-  updateSchema?(edit: SchemaEdit, options?: SqlOperationOptions): Promise<T>;
+  updateSchema?(edit: SqlSchemaEdit, options?: SqlOperationOptions): Promise<T>;
   updateProperties?(
     updates: Record<string, string>,
     removals?: readonly string[],

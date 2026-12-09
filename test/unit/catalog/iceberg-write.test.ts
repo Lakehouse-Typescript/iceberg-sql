@@ -315,10 +315,13 @@ test('encodes MERGE source keys and delegates all matched action forms', async (
       nullsMatch: false,
     }],
     onMatch: () => true,
-    whenMatchedIsUnconditionalDelete: true,
     rows: (async function* () {})(),
   }, sql, native, field);
-  assert.equal(deleteOptions?.whenMatchedIsUnconditionalDelete, true);
+  assert.equal(
+    deleteOptions !== undefined &&
+      'whenMatchedIsUnconditionalDelete' in deleteOptions,
+    false,
+  );
 
   const numericPromotion = table();
   let promotedRows: NativeRow[] = [];
@@ -617,6 +620,7 @@ test('checks row mutation callbacks, invalid positions, and in-flight cancellati
   let bindCalls = 0;
   let prepareCalls = 0;
   let deleted: unknown;
+  let rowsAffected: bigint | undefined;
   target.scanColumns = async function* () {
     yield {
       rowCount: 1,
@@ -642,9 +646,12 @@ test('checks row mutation callbacks, invalid positions, and in-flight cancellati
     prepare: async () => {
       prepareCalls++;
     },
-  }, sql, native, field);
+  }, sql, native, field, fields, (count) => {
+    rowsAffected = count;
+  });
   assert.equal(bindCalls, 1);
   assert.equal(prepareCalls, 1);
+  assert.equal(rowsAffected, 1n);
   assert.deepEqual(deleted, [{ path: 'data.parquet', position: 1n }]);
 
   const invalidOffset = table();

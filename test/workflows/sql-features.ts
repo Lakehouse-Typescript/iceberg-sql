@@ -44,11 +44,22 @@ function querySnapshot(result: {
   return id;
 }
 
+function sqliteCatalogModule(): string {
+  if (tableModule) {
+    return pathToFileURL(join(dirname(resolve(tableModule)), 'sql.js')).href;
+  }
+  try {
+    return import.meta.resolve('iceberg-typescript/catalog-sql');
+  } catch (error) {
+    if (!isRecord(error) || error.code !== 'ERR_PACKAGE_PATH_NOT_EXPORTED') {
+      throw error;
+    }
+    return import.meta.resolve('iceberg-typescript/sql');
+  }
+}
+
 export async function openSqlite(database: string, warehouse: string) {
-  const module = tableModule
-    ? pathToFileURL(join(dirname(resolve(tableModule)), 'sql.js')).href
-    : 'iceberg-typescript/sql';
-  const exports: unknown = await import(module);
+  const exports: unknown = await import(sqliteCatalogModule());
   assert(isRecord(exports) && isSqliteApi(exports.SQLiteCatalog));
   const { SQLiteCatalog } = exports;
   return SQLiteCatalog.open(database, { warehouse, strictNamespaces: true });
@@ -112,13 +123,14 @@ export const sqlFeatures: Workflow[] = [
         );
         assert(updated.kind === 'write');
         assert.equal(updated.operation, 'update');
+        assert.equal(updated.rowsAffected, 2n);
         assert(updated.metadataLocation);
         const deleted = await db.execute(
           'DELETE FROM orders WHERE id <=> 3 AND amount IS DISTINCT FROM 8.50',
         );
         assert(deleted.kind === 'write');
         assert.equal(deleted.operation, 'delete');
-        assert.equal(deleted.rowsAffected, undefined);
+        assert.equal(deleted.rowsAffected, 1n);
         const merged = await db.execute(
           'MERGE INTO lake.app.orders t\n' +
             "          USING (VALUES (1, 'east', 22.00), (4, 'west', " +

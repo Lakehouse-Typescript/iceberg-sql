@@ -35,7 +35,7 @@ import type {
   RemoveOrphanFilesOptions,
   RemoveOrphanFilesResult,
   RewriteOptions,
-  SchemaEdit,
+  SqlSchemaEdit,
 } from '../write/table-command.ts';
 import type { SqlConstraintEdit } from './catalog-v4.ts';
 
@@ -136,7 +136,7 @@ export interface IcebergRestCatalog
   ): Promise<PublishedTable>;
   updateSchema?(
     id: SqlTableIdentifier,
-    edit: SchemaEdit,
+    edit: SqlSchemaEdit,
     options?: SqlOperationOptions,
   ): Promise<PublishedTable>;
   updateProperties?(

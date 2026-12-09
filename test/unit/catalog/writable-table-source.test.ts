@@ -264,14 +264,28 @@ test('forwards Iceberg reads, counts, ranges, metadata and table actions', async
   const mutationWhere: ScanPredicate = {
     op: 'eq', column: ['id'], value: 42n,
   };
-  await mutate({
+  const updateResult = await mutate({
     type: 'update',
     where: mutationWhere,
     update: () => ({ label: 'after' }),
   });
+  assert.equal(updateResult.rowsAffected, 9n);
   assert.deepEqual(mutations, [{ label: 'after' }]);
   assert.equal(mutable.estimatedRows, 20);
-  await mutate({ type: 'delete', where: mutationWhere });
+  const runtimeResult = await mutate({
+    type: 'update',
+    where: {
+      op: 'runtime',
+      evaluate(row) {
+        const values: unknown[] = Array.isArray(row) ? row : [];
+        return values[0] === 42n;
+      },
+    },
+    update: () => ({ label: 'runtime' }),
+  });
+  assert.equal(runtimeResult.rowsAffected, 1n);
+  const deleteResult = await mutate({ type: 'delete', where: mutationWhere });
+  assert.equal(deleteResult.rowsAffected, 9n);
   assert.equal(mutable.estimatedRows, 7);
 });
 
@@ -359,12 +373,18 @@ test('keeps row estimates on the main ref when writing to a branch', async () =>
 
   const mutate = provider.mutate;
   assert(mutate);
-  await mutate({
+  const result = await mutate({
     type: 'delete',
     where: { op: 'eq', column: ['id'], value: 42n },
     branch: 'feature',
   });
-  assert.deepEqual(calls[1], [
+  assert.equal(result.rowsAffected, 9n);
+  assert.deepEqual(calls[1], ['count', {
+    signal: undefined,
+    ref: 'feature',
+    where: { op: 'eq', column: ['id'], value: 42n },
+  }]);
+  assert.deepEqual(calls[2], [
     'delete', { op: 'eq', column: ['id'], value: 42n },
     { signal: undefined, branch: 'feature' },
   ]);
@@ -592,4 +612,92 @@ test('validates write rows and rejects a queued write after schema changes', asy
   await assert.rejects(append({
     ...request, signal: controller.signal,
   }), (error) => error === stopped);
+});
+
+test('returns exact mutation counts and committed Iceberg snapshot IDs', async () => {
+  let snapshotId = 1n;
+  let metadataLocation = 'metadata-v1';
+  const metadata: IcebergSnapshotMetadata = {
+    'current-schema-id': 0,
+    'current-snapshot-id': 1n,
+    snapshots: [{ 'snapshot-id': 1n }],
+  };
+  const table: IcebergMutationTable = {
+    schema: { 'schema-id': 0, fields },
+    get metadata() {
+      return { ...metadata, 'current-snapshot-id': snapshotId };
+    },
+    get metadataLocation() {
+      return metadataLocation;
+    },
+    exactColumnPredicates: true,
+    async *scanColumns({ columns: requested }) {
+      yield {
+        rowCount: 2,
+        columns: Object.fromEntries(requested.map((name) => [
+          name,
+          name === 'id' ? [42n, 7n] : ['answer', 'other'],
+        ])),
+      };
+    },
+    async countRows() {
+      return 1n;
+    },
+    async updateWhere() {
+      snapshotId = 2n;
+      metadataLocation = 'metadata-v2';
+      return table;
+    },
+    async deleteWhere() {
+      snapshotId = 3n;
+      metadataLocation = 'metadata-v3';
+      return table;
+    },
+    async append(rows) {
+      await Array.fromAsync(rows);
+      snapshotId = 4n;
+      metadataLocation = 'metadata-v4';
+      return table;
+    },
+  };
+  const provider = writableIcebergSource(table);
+  const mutate = provider.mutate;
+  assert(mutate);
+
+  assert.deepEqual(await mutate({
+    type: 'update',
+    where: { op: 'eq', column: ['id'], value: 42n },
+    update: () => ({ label: 'updated' }),
+  }), {
+    rowsAffected: 1n,
+    snapshotId: 2n,
+    metadataLocation: 'metadata-v2',
+  });
+  assert.deepEqual(await mutate({
+    type: 'delete',
+    where: {
+      op: 'runtime',
+      evaluate(row) {
+        const values: unknown[] = Array.isArray(row) ? row : [];
+        return values[0] === 7n;
+      },
+    },
+  }), {
+    rowsAffected: 1n,
+    snapshotId: 3n,
+    metadataLocation: 'metadata-v3',
+  });
+  const append = provider.append;
+  assert(append);
+  assert.deepEqual(await append({
+    columns: [
+      { name: 'id', type: 'bigint' },
+      { name: 'label', type: 'string' },
+    ],
+    rows: inputRows([[9n, 'new']]),
+  }), {
+    rowsWritten: 1n,
+    snapshotId: 4n,
+    metadataLocation: 'metadata-v4',
+  });
 });

@@ -5,7 +5,7 @@ import {
   icebergLocalCatalog,
 } from '../../../src/iceberg/catalog/catalog.ts';
 import type {
-  CatalogView,
+  SqlCatalogView,
   IcebergLocalCatalog,
   SqlTableIdentifier,
   SqlViewDefinition,
@@ -176,7 +176,7 @@ test('adapts local table drops with purge and cancellation', async () => {
 });
 
 test('adapts local view operations and preserves cancellation', async () => {
-  const view: CatalogView = {
+  const view: SqlCatalogView = {
     metadata: {
       'view-uuid': 'view-uuid',
       'format-version': 1,

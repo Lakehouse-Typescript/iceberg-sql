@@ -16,12 +16,76 @@ import {
   SqlSession,
   writableIcebergSource,
 } from 'iceberg-sql';
-import type { SqlInterval } from 'iceberg-sql';
+import type {
+  IcebergLocalCatalog,
+  IcebergRestCatalog,
+  SqlInterval,
+} from 'iceberg-sql';
 import { RestCatalog } from 'iceberg-typescript/rest';
-import { PostgreSQLCatalog, SQLiteCatalog } from 'iceberg-typescript/sql';
+import type { RestTable } from 'iceberg-typescript/rest';
+import {
+  PostgreSQLCatalog,
+  SQLiteCatalog,
+} from 'iceberg-typescript/catalog-sql';
 import { LocalTable } from 'iceberg-typescript/table';
 import type { IcebergTable } from 'iceberg-typescript/table';
 import { Pool } from 'pg';
+
+type Implements<Contract, Actual extends Contract> = Actual;
+
+type LocalCatalogCapabilities = Required<Pick<
+  IcebergLocalCatalog,
+  | 'createNamespace'
+  | 'createOrReplaceTransaction'
+  | 'createTransaction'
+  | 'dropTable'
+  | 'registerTable'
+>>;
+export type FirstPartyLocalCatalogs = Implements<
+  LocalCatalogCapabilities,
+  PostgreSQLCatalog | SQLiteCatalog
+>;
+
+type RestCatalogCapabilities = Required<Pick<
+  IcebergRestCatalog,
+  | 'compact'
+  | 'createNamespace'
+  | 'createOrReplaceTransaction'
+  | 'createRef'
+  | 'createTable'
+  | 'createTransaction'
+  | 'dropTable'
+  | 'expireSnapshots'
+  | 'fastForwardBranch'
+  | 'registerTable'
+  | 'removeOrphanFiles'
+  | 'removeRef'
+  | 'rewriteManifests'
+  | 'rollback'
+  | 'rollbackToTime'
+  | 'scanAppends'
+  | 'scanChanges'
+  | 'updatePartitionSpec'
+  | 'updateProperties'
+  | 'updateSchema'
+  | 'upgrade'
+>>;
+export type FirstPartyRestCatalog = Implements<
+  RestCatalogCapabilities,
+  RestCatalog
+>;
+
+type RestCatalogTable = Awaited<ReturnType<IcebergRestCatalog['loadTable']>>;
+type RestTableCapabilities = Required<Pick<
+  RestCatalogTable,
+  | 'append'
+  | 'deletePositions'
+  | 'deleteWhere'
+  | 'mergeInto'
+  | 'replacePartitions'
+  | 'updateWhere'
+>>;
+export type FirstPartyRestTable = Implements<RestTableCapabilities, RestTable>;
 
 type FormatVersion = 1 | 2 | 3;
 type PublishedTable = Pick<
@@ -182,7 +246,7 @@ for (const version of versions) {
       const reopened = await LocalTable.open(path);
       assert(published.kind === 'write');
       assert.equal(published.operation, 'append');
-      assert.equal(published.rowsAffected, 1n);
+      assert.equal(published.rowsWritten, 1n);
       assert.equal(published.metadataLocation, reopened.metadataLocation);
       assert.equal(reopened.metadata['format-version'], version);
       const head = reopened.metadata.snapshots?.find(

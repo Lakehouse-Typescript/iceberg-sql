@@ -11,8 +11,8 @@ import type {
   SqlTableIdentifier,
 } from '../../../src/index.ts';
 import type {
-  CatalogView,
-  CatalogTable,
+  SqlCatalogView,
+  SqlCatalogTable,
   SqlTableDefinition,
   SqlViewDefinition,
 } from '../../../src/iceberg/catalog/catalog.ts';
@@ -23,7 +23,8 @@ import type {
 import type {
   IcebergPartitionField,
 } from '../../../src/iceberg/table-metadata.ts';
-import type { SchemaEdit } from '../../../src/iceberg/write/table-command.ts';
+import type { SqlSchemaEdit } from
+  '../../../src/iceberg/write/table-command.ts';
 import type {
   IcebergRow,
 } from '../../../src/iceberg/write/writable-table-source.ts';
@@ -33,7 +34,7 @@ function table(
   snapshot: bigint,
   scans: (number | bigint | undefined)[],
   counts: (number | bigint | undefined)[],
-): CatalogTable {
+): SqlCatalogTable {
   const schema = {
     'schema-id': 0,
     fields: [{ id: 1, name, type: 'long' }],
@@ -68,7 +69,7 @@ async function* emptyRows(): AsyncGenerator<IcebergRow, void, unknown> {}
 
 const id: SqlTableIdentifier = { namespace: ['default'], name: 'items' };
 
-type WritableCatalogTable = CatalogTable & {
+type WritableCatalogTable = SqlCatalogTable & {
   readonly supportsUnmatchedNullMergeKeys?: boolean | undefined;
   append(
     rows: AsyncIterable<IcebergRow, unknown, unknown>,
@@ -80,17 +81,17 @@ type WritableCatalogTable = CatalogTable & {
   ): Promise<WritableCatalogTable>;
 };
 
-function hasAppend(table: CatalogTable): table is WritableCatalogTable {
+function hasAppend(table: SqlCatalogTable): table is WritableCatalogTable {
   return 'append' in table && typeof table.append === 'function';
 }
 
-type CatalogTableWithCapabilities = CatalogTable & {
+type CatalogTableWithCapabilities = SqlCatalogTable & {
   readonly supportsBranchWrites: boolean;
   readonly supportsUnmatchedNullMergeKeys: boolean;
 };
 
 function hasCapabilities(
-  table: CatalogTable,
+  table: SqlCatalogTable,
 ): table is CatalogTableWithCapabilities {
   return 'supportsBranchWrites' in table &&
     typeof table.supportsBranchWrites === 'boolean' &&
@@ -361,7 +362,7 @@ test('prefers writable table handles and uses each committed handle', async () =
 });
 
 test('adapts optional REST view and drop operations with cancellation', async () => {
-  const view: CatalogView = {
+  const view: SqlCatalogView = {
     metadataLocation: 'view.metadata.json',
     metadata: {
       'view-uuid': 'view-id',
@@ -462,7 +463,7 @@ test('uses the published schema while pinning a post-schema-write snapshot', asy
   };
   const scanOptions: IcebergScanOptions[] = [];
   const selections: IcebergScanOptions[] = [];
-  const latest: CatalogTable = {
+  const latest: SqlCatalogTable = {
     schema: currentSchema,
     metadata: publishedMetadata,
     async *scanColumns(settings) {
@@ -488,7 +489,7 @@ test('uses the published schema while pinning a post-schema-write snapshot', asy
       return [] satisfies readonly T[];
     },
   };
-  const original: CatalogTable = {
+  const original: SqlCatalogTable = {
     schema: oldSchema,
     metadata: {
       ...publishedMetadata,
@@ -524,10 +525,10 @@ test('uses the published schema while pinning a post-schema-write snapshot', asy
   };
   const loaded = await icebergRestCatalog(catalog).loadTable(id);
   function hasSchemaUpdate(
-    table: CatalogTable,
-  ): table is CatalogTable & {
-    updateSchema(edit: SchemaEdit, options?: SqlOperationOptions):
-      Promise<CatalogTable>;
+    table: SqlCatalogTable,
+  ): table is SqlCatalogTable & {
+    updateSchema(edit: SqlSchemaEdit, options?: SqlOperationOptions):
+      Promise<SqlCatalogTable>;
   } {
     return 'updateSchema' in table && typeof table.updateSchema === 'function';
   }
@@ -565,7 +566,7 @@ test('uses the published schema while pinning a post-schema-write snapshot', asy
 
 test('preserves exact predicates and local partition scans through REST wrapping', async () => {
   const scanOptions: IcebergScanOptions[] = [];
-  const original: CatalogTable = {
+  const original: SqlCatalogTable = {
     ...table('items', 9n, [], []),
     exactColumnPredicates: true,
     async runLocalColumnPartitions<T>(
@@ -601,7 +602,7 @@ test('keeps published empty-table reads empty after a later write', async () => 
   const scanSnapshots: (number | bigint | undefined)[] = [];
   const countSnapshots: (number | bigint | undefined)[] = [];
   const partitionCalls: IcebergScanOptions[] = [];
-  const before: CatalogTable = {
+  const before: SqlCatalogTable = {
     ...table('before', 9n, scanSnapshots, countSnapshots),
     async runLocalColumnPartitions<T>(settings: IcebergScanOptions) {
       partitionCalls.push(settings);

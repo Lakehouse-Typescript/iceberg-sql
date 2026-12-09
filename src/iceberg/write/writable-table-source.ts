@@ -32,9 +32,10 @@ export type { IcebergRow, IcebergValue } from './write-values.ts';
 import type { IcebergTableAdmin } from './table-command.ts';
 import { createManageHandler } from './writable-table-actions.ts';
 import {
-  partitionFields,
+  exactLong,
   snapshotRowEstimate,
 } from '../table-metadata.ts';
+import { validatePartitionOverwrite } from './writable-table-overwrite.ts';
 
 export interface IcebergAppendTable
   extends IcebergScanTable, IcebergTableAdmin<IcebergAppendTable> {
@@ -182,6 +183,17 @@ function writeSchemaKey(
   );
 }
 
+function committedSnapshotId(
+  table: IcebergAppendTable,
+  branch: string | undefined,
+): bigint | undefined {
+  const metadata = table.metadata;
+  const snapshotId = branch === undefined || branch === 'main'
+    ? metadata?.['current-snapshot-id']
+    : metadata?.refs?.[branch]?.['snapshot-id'];
+  return exactLong(snapshotId);
+}
+
 async function appendRows(
   current: IcebergAppendTable,
   projection: readonly IcebergField[] | undefined,
@@ -248,75 +260,6 @@ async function appendRows(
   return { table, count: input.count };
 }
 
-function validatePartitionOverwrite(
-  metadata: IcebergAppendTable['metadata'],
-  fieldsByName: ReadonlyMap<string, IcebergField>,
-  {
-    overwriteByRowFilter,
-    staticPartitionColumns,
-    partitionSpecColumns,
-  }: Pick<
-    AppendRequest,
-    'overwriteByRowFilter' | 'staticPartitionColumns' | 'partitionSpecColumns'
-  >,
-) {
-  const wholeTableOverwrite = overwriteByRowFilter === true;
-  const partitionFieldsInMetadata = metadata ? partitionFields(metadata) : [];
-  const hasPartitionFields = partitionFieldsInMetadata.some(
-    (field) => field.transform !== 'void',
-  );
-  if (
-    !wholeTableOverwrite &&
-    metadata &&
-    (metadata['partition-specs'] || metadata['partition-spec']) &&
-    !hasPartitionFields
-  ) {
-    throw new SqlError(
-      'INVALID_OPERATION',
-      'PARTITIONS requires a partitioned Iceberg table',
-    );
-  }
-  if (
-    !partitionSpecColumns?.length &&
-    (overwriteByRowFilter === undefined || wholeTableOverwrite)
-  ) {
-    return;
-  }
-  if (
-    !metadata ||
-    (overwriteByRowFilter && !staticPartitionColumns?.length) ||
-    !hasPartitionFields
-  ) {
-    throw new SqlError(
-      'INVALID_OPERATION',
-      'PARTITION overwrite requires a partitioned Iceberg table',
-    );
-  }
-  const partitionSourceIds = new Set(
-    partitionFieldsInMetadata
-      .filter((field) => field.transform !== 'void')
-      .flatMap((field) =>
-        field['source-id'] !== undefined
-          ? [field['source-id']]
-          : field['source-ids'],
-      ),
-  );
-  const columnsToValidate = new Set([
-    ...(partitionSpecColumns ?? []),
-    ...(staticPartitionColumns ?? []),
-  ]);
-  const invalidColumn = [...columnsToValidate].find((name) => {
-    const field = fieldsByName.get(name);
-    return field?.id === undefined || !partitionSourceIds.has(field.id);
-  });
-  if (invalidColumn) {
-    throw new SqlError(
-      'INVALID_ARGUMENT',
-      'PARTITION column is not a partition source: ' + invalidColumn,
-    );
-  }
-}
-
 export type WritableIcebergSourceOptions = Pick<
   IcebergSourceOptions,
   'fields' | 'estimatedRows'
@@ -335,10 +278,91 @@ function appendEstimate(
     : estimatedRows + Number(written);
 }
 
+interface WritableSourceState {
+  current: IcebergMutationTable;
+  projection: readonly IcebergField[] | undefined;
+  estimatedRows: number | undefined;
+}
+
+type EnqueueWrite = <T>(
+  signal: AbortSignal | undefined,
+  run: () => Promise<T>,
+) => Promise<T>;
+
+function createMutationWriter(
+  state: WritableSourceState,
+  enqueueWrite: EnqueueWrite,
+) {
+  return (request: MutationRequest) =>
+    enqueueWrite(request.signal, async () => {
+      const priorSnapshotId = committedSnapshotId(
+        state.current,
+        request.branch,
+      );
+      let rowsAffected: bigint | undefined;
+      state.current = await mutateTable(
+        state.current,
+        state.projection,
+        request,
+        (count) => { rowsAffected = count; },
+      );
+      const snapshotId = committedSnapshotId(state.current, request.branch);
+      if (
+        request.type !== 'update' &&
+        (request.branch === undefined || request.branch === 'main')
+      ) {
+        state.estimatedRows = undefined;
+      }
+      return {
+        ...(rowsAffected !== undefined && { rowsAffected }),
+        ...(snapshotId !== undefined && snapshotId !== priorSnapshotId && {
+          snapshotId,
+        }),
+        metadataLocation: state.current.metadataLocation,
+      };
+    });
+}
+
+function createAppendWriter(
+  state: WritableSourceState,
+  enqueueWrite: EnqueueWrite,
+) {
+  return (request: AppendRequest, overwrite: boolean) =>
+    enqueueWrite(request.signal, async () => {
+      const priorSnapshotId = committedSnapshotId(
+        state.current,
+        request.branch,
+      );
+      const result = await appendRows(
+        state.current,
+        state.projection,
+        request,
+        overwrite,
+      );
+      state.current = result.table;
+      if (request.branch === undefined || request.branch === 'main') {
+        state.estimatedRows = appendEstimate(
+          state.estimatedRows,
+          overwrite,
+          result.count,
+        );
+      }
+      const snapshotId = committedSnapshotId(state.current, request.branch);
+      return {
+        rowsWritten: result.count,
+        ...(snapshotId !== undefined && snapshotId !== priorSnapshotId && {
+          snapshotId,
+        }),
+        metadataLocation: state.current.metadataLocation,
+      };
+    });
+}
+
 function mutateTable(
   table: IcebergMutationTable,
   projection: readonly IcebergField[] | undefined,
   request: MutationRequest,
+  onRowsAffected?: (count: bigint) => void,
 ): Promise<IcebergMutationTable> {
   const selected = icebergSourceFields(table, projection);
   const byName = new Map(selected.map((field) => [field.name, field]));
@@ -350,7 +374,9 @@ function mutateTable(
     selected.map(({ name, type }) =>
       convertIcebergField(name, type, row[name]),
     );
-  return applyMutation(table, request, sql, native, field, selected);
+  return applyMutation(
+    table, request, sql, native, field, selected, onRowsAffected,
+  );
 }
 
 export function writableIcebergSource(
@@ -373,57 +399,33 @@ export function writableIcebergSource(
   const isProjection = (
     value: WritableIcebergSourceOptions | readonly IcebergField[],
   ): value is readonly IcebergField[] => Array.isArray(value);
-  let current: IcebergMutationTable = table;
   const settings: WritableIcebergSourceOptions = isProjection(optionsOrFields)
     ? { ...legacyOptions, fields: optionsOrFields }
     : optionsOrFields;
-  let projection = settings.fields;
-  icebergSourceFields(table, projection);
-  let estimatedRows = settings.estimatedRows;
-  const source = () =>
-    icebergSource(current, { fields: projection, estimatedRows });
+  const state: WritableSourceState = {
+    current: table,
+    projection: settings.fields,
+    estimatedRows: settings.estimatedRows,
+  };
+  icebergSourceFields(state.current, state.projection);
+  const source = () => icebergSource(state.current, {
+    fields: state.projection,
+    estimatedRows: state.estimatedRows,
+  });
   const { enqueue, enqueueWrite } = writeQueue(() =>
-    writeSchemaKey(current, projection),
+    writeSchemaKey(state.current, state.projection),
   );
-  const mutate = (request: MutationRequest) =>
-    enqueueWrite(request.signal, async () => {
-      current = await mutateTable(current, projection, request);
-      if (
-        request.type !== 'update' &&
-        (request.branch === undefined || request.branch === 'main')
-      ) {
-        estimatedRows = undefined;
-      }
-      return { metadataLocation: current.metadataLocation };
-    });
-  const write = (request: AppendRequest, overwrite: boolean) =>
-    enqueueWrite(request.signal, async () => {
-      const result = await appendRows(
-        current,
-        projection,
-        request,
-        overwrite,
-      );
-      current = result.table;
-      if (request.branch === undefined || request.branch === 'main') {
-        estimatedRows = appendEstimate(
-          estimatedRows, overwrite, result.count,
-        );
-      }
-      return {
-        rowsWritten: result.count,
-        metadataLocation: current.metadataLocation,
-      };
-    });
+  const mutate = createMutationWriter(state, enqueueWrite);
+  const write = createAppendWriter(state, enqueueWrite);
   const manage = createManageHandler(
     enqueue,
-    () => ({ table: current, projection }),
+    () => ({ table: state.current, projection: state.projection }),
     (table, fields) => {
-      current = table;
-      projection = fields;
+      state.current = table;
+      state.projection = fields;
     },
     () => {
-      estimatedRows = undefined;
+      state.estimatedRows = undefined;
     },
   );
   return {
@@ -468,7 +470,7 @@ export function writableIcebergSource(
       return source().metadataTable?.(name);
     },
     get estimatedRows() {
-      return estimatedRows ?? snapshotRowEstimate(current.metadata);
+      return state.estimatedRows ?? snapshotRowEstimate(state.current.metadata);
     },
     scan(request) {
       return source().scan(request);
