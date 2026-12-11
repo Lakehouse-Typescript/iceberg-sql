@@ -58,6 +58,7 @@
     "prepack": "npm run build",
     "docs:api": "node scripts/build-api-docs.mjs",
     "test": "node --experimental-strip-types --test \"test/unit/*/*.test.ts\"",
+    "test:coverage": "node scripts/test-coverage.mjs",
     "test:package": "node scripts/test-package.mjs",
     "test:runtime": "node scripts/test-package.mjs --web",
     "workflows": "node --experimental-strip-types test/workflows/suite.test.ts",
