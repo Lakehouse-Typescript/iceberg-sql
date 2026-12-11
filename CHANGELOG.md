@@ -5,22 +5,25 @@
 ### Breaking changes
 
 - Use `SqlCatalogTable`, `SqlCatalogView`, and `SqlSchemaEdit` for SQL catalog
-  adapters in place of `CatalogTable`, `CatalogView`, and `SchemaEdit`.
-- Use `rowsWritten` for append and overwrite results and `SqlColumnBatch`
-  for batches from SQL table providers.
-- Use `SqlSyntaxError` or `getSqlErrorCode()` to identify syntax failures;
-  `SqlSyntaxError` belongs to the `SqlError` hierarchy.
+  adapters; these replace `CatalogTable`, `CatalogView`, and `SchemaEdit`.
+- Read append and overwrite counts from `rowsWritten`, and use
+  `SqlColumnBatch` for SQL table provider scan batches.
+- Handle syntax failures with `SqlSyntaxError` or `getSqlErrorCode()`;
+  `SqlSyntaxError` now extends `SqlError`.
 
-### Other changes
+### Compatibility
 
-- Support `iceberg-typescript` 0.6.x and 0.7.x as the optional Iceberg peer and
-  compile-check the catalog methods used by the adapters.
-- Use `date()` or `timestamp()` to bind temporal SQL parameters.
-- Classify table provider storage failures with `FILE_NOT_FOUND` or
-  `IO_FAILURE` and retain the original error as `cause`.
-- Return exact `rowsAffected` counts and new snapshot IDs when an Iceberg
-  table provider supplies them.
+- Support `iceberg-typescript` 0.6.x and 0.7.x as optional peer dependencies.
+
+### Improvements
+
+- Bind temporal SQL parameters with `date()` or `timestamp()`.
+- Report exact `rowsAffected` counts and committed Iceberg snapshot IDs when
+  available.
+- Give table provider storage failures stable `FILE_NOT_FOUND` or `IO_FAILURE`
+  codes, retaining the source error as `cause`.
 - Map missing catalog resources to their stable SQL error codes.
+- Use the statement's selected catalog when resolving SQL view defaults.
 
 ## 0.5.0 — 2026-12-07
 

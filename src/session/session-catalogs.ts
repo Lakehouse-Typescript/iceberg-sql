@@ -321,12 +321,13 @@ export async function createCatalogObject(
     if (statement.type === 'create-namespace') {
       return await createCatalogNamespace(catalogs, parts, signal);
     }
-    const { catalog, id } = tableIdentifier(catalogs, parts);
+    const { catalog, binding, id } = tableIdentifier(catalogs, parts);
     if (statement.type === 'create-view') {
       return await createCatalogView(
         tables,
         catalogs,
         catalog,
+        binding,
         id,
         statement,
         options,

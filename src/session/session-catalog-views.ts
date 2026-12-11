@@ -387,6 +387,7 @@ export async function createCatalogView(
   tables: TableRegistry,
   catalogs: CatalogBindings,
   catalog: SqlCatalog,
+  binding: CatalogBinding,
   id: SqlTableIdentifier,
   statement: CreateViewStatement,
   options: ExecuteOptions,
@@ -425,18 +426,14 @@ export async function createCatalogView(
     ifNotExists: false,
     columns: [],
   }, query.columns).schema;
-  const defaultBinding = requireValue(
-    catalogs.values().next().value,
-    'Missing attached catalog binding',
-  );
   let view: SqlCatalogView;
   try {
     view = await catalog.createView(
       id,
       {
         schema,
-        defaultNamespace: defaultBinding.namespace,
-        defaultCatalog: defaultBinding.name,
+        defaultNamespace: binding.namespace,
+        defaultCatalog: binding.name,
         representations: [{
           type: 'sql',
           dialect: 'iceberg-sql',

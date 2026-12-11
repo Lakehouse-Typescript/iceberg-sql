@@ -217,22 +217,24 @@ test('creates, skips, and queries catalog SQL views', async () => {
   const missing = Object.assign(new Error('Table not found'), { status: 404 });
   let stored: SqlCatalogView | undefined;
   let definition: SqlViewDefinition | undefined;
-  const db = new SqlSession().attachCatalog('lake', catalog({
-    async loadTable() {
-      throw missing;
-    },
-    async loadView() {
-      if (!stored) {
+  const db = new SqlSession()
+    .attachCatalog('archive', catalog(), ['archive_reporting'])
+    .attachCatalog('lake', catalog({
+      async loadTable() {
         throw missing;
-      }
-      return stored;
-    },
-    async createView(_id, value) {
-      definition = value;
-      stored = catalogView(value.representations[0]?.sql ?? '');
-      return stored;
-    },
-  }), ['reporting']);
+      },
+      async loadView() {
+        if (!stored) {
+          throw missing;
+        }
+        return stored;
+      },
+      async createView(_id, value) {
+        definition = value;
+        stored = catalogView(value.representations[0]?.sql ?? '');
+        return stored;
+      },
+    }), ['reporting']);
 
   assert.deepEqual(await db.execute(
     'CREATE VIEW lake.reporting.daily AS SELECT 7 AS id',
