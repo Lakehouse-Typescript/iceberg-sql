@@ -385,9 +385,14 @@ test('rejects REST writes that return invalid table metadata', async () => {
       return { schema: { fields: [] }, async *scanColumns() {} };
     },
     async append() {
-      return invalidResults.shift() as never;
+      return { metadataLocation: 'valid.metadata.json' };
     },
   };
+  assert.equal(Reflect.set(
+    catalog,
+    'append',
+    async () => invalidResults.shift(),
+  ), true);
   const loaded = await icebergRestCatalog(catalog).loadTable(id);
   assert(hasAppend(loaded));
 

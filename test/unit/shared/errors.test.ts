@@ -8,6 +8,13 @@ import {
   SqlError,
 } from '../../../src/shared/errors.ts';
 
+function codeOf(error: Error): string | undefined {
+  if (!('code' in error) || typeof error.code !== 'string') {
+    return;
+  }
+  return error.code;
+}
+
 test('normalizes storage errors and preserves recognized classifications', () => {
   const sqlError = new SqlError('TABLE_NOT_FOUND', 'Already normalized');
   assert.equal(normalizeSqlStorageError(sqlError), sqlError);
@@ -39,7 +46,7 @@ test('normalizes storage errors and preserves recognized classifications', () =>
     const normalized = normalizeSqlStorageError(error);
     assert(normalized instanceof SqlError);
     assert.equal(normalized.sqlCode, 'FILE_NOT_FOUND');
-    assert.equal((normalized as SqlError & { code?: string }).code, code);
+    assert.equal(codeOf(normalized), code);
   }
 
   const ioError = Object.assign(new Error('Storage failure'), {
@@ -49,10 +56,7 @@ test('normalizes storage errors and preserves recognized classifications', () =>
   const normalizedStorageFailure = normalizeSqlStorageError(ioError);
   assert(normalizedStorageFailure instanceof SqlError);
   assert.equal(normalizedStorageFailure.sqlCode, 'IO_FAILURE');
-  const ioErrorWithCode = normalizedStorageFailure as SqlError & {
-    code?: string;
-  };
-  assert.equal(ioErrorWithCode.code, 'EIO');
+  assert.equal(codeOf(normalizedStorageFailure), 'EIO');
 
   const unknownError = new Error('Storage failure');
   const normalizedUnknownError = normalizeSqlStorageError(unknownError);

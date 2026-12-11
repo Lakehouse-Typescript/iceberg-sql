@@ -138,6 +138,9 @@ test('adapts streaming namespace and table listings', async () => {
     async loadTable() {
       return { schema: { fields: [] }, async *scanColumns() {} };
     },
+    async createTable() {
+      return {};
+    },
     async *iterateNamespaces(
       parent,
       options,

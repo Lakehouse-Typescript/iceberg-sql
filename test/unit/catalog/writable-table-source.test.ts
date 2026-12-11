@@ -360,7 +360,7 @@ test('excludes nonmatching rows from runtime DELETE counts', async () => {
     type: 'delete',
     where: {
       op: 'runtime',
-      evaluate: (row) => row[0] === 42n,
+      evaluate: (row) => Array.isArray(row) && row[0] === 42n,
     },
   });
 
