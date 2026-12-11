@@ -318,6 +318,87 @@ test('pins REST reads to the metadata returned by a write', async () => {
   ]);
 });
 
+test('adapts REST table creation through transaction methods', async () => {
+  const calls: unknown[][] = [];
+  const catalog: IcebergRestCatalog = {
+    listNamespaces: () => [],
+    listTables: () => [],
+    async loadTable() {
+      return { schema: { fields: [] }, async *scanColumns() {} };
+    },
+    async createTransaction(tableId, definition, work, options) {
+      calls.push(['create', tableId, definition, options]);
+      await work({
+        async append(rows, appendOptions) {
+          calls.push([
+            'create-append', await Array.fromAsync(rows), appendOptions,
+          ]);
+        },
+      });
+      return { metadataLocation: 'created.metadata.json' };
+    },
+    async createOrReplaceTransaction(tableId, definition, work, options) {
+      calls.push(['replace', tableId, definition, options]);
+      await work({
+        async append(rows, appendOptions) {
+          calls.push([
+            'replace-append', await Array.fromAsync(rows), appendOptions,
+          ]);
+        },
+      });
+      return { metadataLocation: 'replaced.metadata.json' };
+    },
+  };
+  const rest = icebergRestCatalog(catalog);
+  const createTableAs = rest.createTableAs;
+  const createOrReplaceTableAs = rest.createOrReplaceTableAs;
+  assert(createTableAs && createOrReplaceTableAs);
+  const definition: SqlTableDefinition = {
+    schema: { type: 'struct', 'schema-id': 0, fields: [] },
+    properties: { owner: 'analytics' },
+  };
+  const signal = new AbortController().signal;
+
+  const created = await createTableAs(
+    id, definition, emptyRows(), { signal },
+  );
+  assert.deepEqual(created, {
+    metadataLocation: 'created.metadata.json',
+  });
+  assert.deepEqual(await createOrReplaceTableAs(
+    id, definition, emptyRows(), { signal },
+  ), { metadataLocation: 'replaced.metadata.json' });
+  assert.deepEqual(calls, [
+    ['create', id, definition, { signal }],
+    ['create-append', [], { signal }],
+    ['replace', id, definition, { signal }],
+    ['replace-append', [], { signal }],
+  ]);
+});
+
+test('rejects REST writes that return invalid table metadata', async () => {
+  const invalidResults: unknown[] = [null, 'not table metadata'];
+  const catalog: IcebergRestCatalog = {
+    listNamespaces: () => [],
+    listTables: () => [],
+    async loadTable() {
+      return { schema: { fields: [] }, async *scanColumns() {} };
+    },
+    async append() {
+      return invalidResults.shift() as never;
+    },
+  };
+  const loaded = await icebergRestCatalog(catalog).loadTable(id);
+  assert(hasAppend(loaded));
+
+  for (const _invalidResult of invalidResults.slice()) {
+    await assert.rejects(loaded.append(emptyRows()), {
+      sqlCode: 'INVALID_RESPONSE',
+      message: 'REST write did not return table metadata',
+    });
+  }
+});
+
 test('prefers writable table handles and uses each committed handle', async () => {
   const scans: (number | bigint | undefined)[] = [];
   const counts: (number | bigint | undefined)[] = [];

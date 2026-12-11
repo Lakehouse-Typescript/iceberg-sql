@@ -130,6 +130,47 @@ test('adapts local namespace, table, and transaction operations', async () => {
   assert.deepEqual(catalog.listTables(['lake']), []);
 });
 
+test('adapts streaming namespace and table listings', async () => {
+  const calls: unknown[][] = [];
+  const local: IcebergLocalCatalog = {
+    listNamespaces: () => [['fallback']],
+    listTables: () => [],
+    async loadTable() {
+      return { schema: { fields: [] }, async *scanColumns() {} };
+    },
+    async *iterateNamespaces(
+      parent,
+      options,
+    ) {
+      calls.push(['namespaces', parent, options]);
+      yield ['lake', 'events'];
+    },
+    async *iterateTables(namespace, options) {
+      calls.push(['tables', namespace, options]);
+      yield identifier;
+    },
+  };
+  const catalog = icebergLocalCatalog(local);
+  const signal = new AbortController().signal;
+  const namespaces = await catalog.listNamespaces(['lake'], { signal });
+  const tables = await catalog.listTables(['lake'], { signal });
+
+  assert.deepEqual(await Array.fromAsync(namespaces), [['lake', 'events']]);
+  assert.deepEqual(await Array.fromAsync(tables), [identifier]);
+  assert.deepEqual(await Array.fromAsync(catalog.iterateNamespaces?.(['lake'], {
+    signal,
+  }) ?? []), [['lake', 'events']]);
+  assert.deepEqual(await Array.fromAsync(catalog.iterateTables?.(['lake'], {
+    signal,
+  }) ?? []), [identifier]);
+  assert.deepEqual(calls, [
+    ['namespaces', ['lake'], { signal }],
+    ['tables', ['lake'], { signal }],
+    ['namespaces', ['lake'], { signal }],
+    ['tables', ['lake'], { signal }],
+  ]);
+});
+
 test('adapts local table drops with purge and cancellation', async () => {
   const calls: unknown[][] = [];
   const local: IcebergLocalCatalog = {

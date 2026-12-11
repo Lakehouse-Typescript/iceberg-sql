@@ -45,6 +45,83 @@ test('register_table delegates to the catalog and returns snapshot totals', asyn
   });
 });
 
+test('register_table reports when the catalog does not support registration', async () => {
+  const db = new SqlSession().attachCatalog('lake', {
+    listNamespaces: () => [],
+    listTables: () => [],
+    async loadTable() {
+      assert.fail('Registration does not load the destination');
+    },
+  }, ['recovery']);
+
+  await assert.rejects(db.execute(
+    "CALL lake.system.register_table(table => 'orders', " +
+      "metadata_file => 's3://warehouse/orders/metadata/v1.json')",
+  ), {
+    sqlCode: 'UNSUPPORTED_FEATURE',
+    message: 'This Iceberg catalog does not register tables',
+  });
+});
+
+test('register_table returns null totals for absent and invalid snapshot metadata', async () => {
+  const results = [
+    { metadataLocation: 'metadata/empty.json' },
+    {
+      metadataLocation: 'metadata/no-snapshot.json',
+      metadata: { 'current-snapshot-id': -1n },
+    },
+    {
+      metadataLocation: 'metadata/invalid-counts.json',
+      metadata: {
+        'current-snapshot-id': 7n,
+        snapshots: [{
+          'snapshot-id': 7n,
+          summary: {
+            'total-records': 'unknown',
+            'total-data-files': '9223372036854775808',
+          },
+        }],
+      },
+    },
+  ];
+  const catalog: SqlCatalog = {
+    listNamespaces: () => [],
+    listTables: () => [],
+    async loadTable() {
+      assert.fail('Registration does not load the destination');
+    },
+    async registerTable() {
+      return results.shift() ?? {};
+    },
+  };
+  const db = new SqlSession().attachCatalog('lake', catalog, ['recovery']);
+  const sql =
+    "CALL lake.system.register_table(table => 'orders', metadata_file => " +
+    "'s3://warehouse/orders/metadata/v1.json')";
+
+  for (const metadataLocation of [
+    'metadata/empty.json',
+    'metadata/no-snapshot.json',
+  ]) {
+    assert.deepEqual(await db.execute(sql), {
+      kind: 'registration',
+      metadataLocation,
+      current_snapshot_id: null,
+      total_records_count: null,
+      total_data_files_count: null,
+    });
+  }
+  assert.deepEqual(await db.execute(sql, {
+    signal: new AbortController().signal,
+  }), {
+    kind: 'registration',
+    metadataLocation: 'metadata/invalid-counts.json',
+    current_snapshot_id: 7n,
+    total_records_count: null,
+    total_data_files_count: null,
+  });
+});
+
 function managedTable(
   manage: NonNullable<TableProviderWriteCapabilities['manage']>,
 ): TableProvider & TableProviderWriteCapabilities {

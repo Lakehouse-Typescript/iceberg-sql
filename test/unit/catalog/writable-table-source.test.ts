@@ -289,6 +289,84 @@ test('forwards Iceberg reads, counts, ranges, metadata and table actions', async
   assert.equal(mutable.estimatedRows, 7);
 });
 
+test('counts filtered scans when native mutation counts are unavailable', async () => {
+  const { table, calls } = fixture();
+  Reflect.deleteProperty(table, 'countRows');
+  const scanRequests: IcebergScanOptions[] = [];
+  table.scanColumns = async function* (options) {
+    scanRequests.push(options);
+    yield {
+      rowCount: 2,
+      columns: { id: [42n, 42n], label: ['answer', 'answer'] },
+    };
+  };
+
+  const mutate = writableIcebergSource(table).mutate;
+  assert(mutate);
+  const where: ScanPredicate = {
+    op: 'eq', column: ['id'], value: 42n,
+  };
+  const result = await mutate({ type: 'delete', where });
+
+  assert.equal(result.rowsAffected, 2n);
+  assert.deepEqual(scanRequests[0], {
+    signal: undefined,
+    columns: ['id', 'label'],
+    where,
+  });
+  assert.deepEqual(calls.find(([kind]) => kind === 'delete'), [
+    'delete', where, { signal: undefined },
+  ]);
+});
+
+test('counts DELETE rows with a predicate resolved after binding', async () => {
+  const { table, calls } = fixture();
+  const mutate = writableIcebergSource(table).mutate;
+  assert(mutate);
+  const runtimeWhere: ScanPredicate = {
+    op: 'runtime', evaluate: () => true,
+  };
+  const boundWhere: ScanPredicate = {
+    op: 'eq', column: ['id'], value: 42n,
+  };
+  const result = await mutate({
+    type: 'delete',
+    where: runtimeWhere,
+    prepare: async () => {},
+    whereAfterBind: () => boundWhere,
+  });
+
+  assert.equal(result.rowsAffected, 9n);
+  assert.deepEqual(calls.find(([kind]) => kind === 'count'), [
+    'count', { signal: undefined, where: boundWhere },
+  ]);
+  assert.deepEqual(calls.find(([kind]) => kind === 'delete'), [
+    'delete', boundWhere, { signal: undefined },
+  ]);
+});
+
+test('excludes nonmatching rows from runtime DELETE counts', async () => {
+  const { table } = fixture();
+  table.scanColumns = async function* () {
+    yield {
+      rowCount: 2,
+      columns: { id: [42n, 7n], label: ['answer', 'other'] },
+    };
+  };
+  const mutate = writableIcebergSource(table).mutate;
+  assert(mutate);
+
+  const result = await mutate({
+    type: 'delete',
+    where: {
+      op: 'runtime',
+      evaluate: (row) => row[0] === 42n,
+    },
+  });
+
+  assert.equal(result.rowsAffected, 1n);
+});
+
 test('appends and replaces rows while tracking estimates and metadata', async () => {
   const { table, writes } = fixture({
     partitionSpec: [{ 'source-id': 1, name: 'id', transform: 'identity' }],
