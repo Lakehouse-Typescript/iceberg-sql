@@ -1,6 +1,6 @@
 {
   "name": "iceberg-sql",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "Embedded SQL for Apache Iceberg tables and in-memory data.",
   "repository": {
     "type": "git",
@@ -77,7 +77,7 @@
     "commerce:compare": "node benchmarks/commerce-workloads/compare.mjs"
   },
   "peerDependencies": {
-    "iceberg-typescript": "^0.6.0 || ^0.7.0"
+    "iceberg-typescript": "^0.6.0 || ^0.7.0 || ^0.8.0"
   },
   "peerDependenciesMeta": {
     "iceberg-typescript": {

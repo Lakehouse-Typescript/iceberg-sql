@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.0 — 2026-12-12
 
 ### Breaking changes
 
@@ -13,7 +13,8 @@
 
 ### Compatibility
 
-- Support `iceberg-typescript` 0.6.x and 0.7.x as optional peer dependencies.
+- Support `iceberg-typescript` 0.6.x, 0.7.x, and 0.8.x as optional peer
+  dependencies.
 
 ### Improvements
 
@@ -24,6 +25,10 @@
   codes, retaining the source error as `cause`.
 - Map missing catalog resources to their stable SQL error codes.
 - Use the statement's selected catalog when resolving SQL view defaults.
+- Preserve timestamp precision and distinguish zoned timestamp types in Spark
+  date functions.
+- Return Spark-compatible JSON path results and Unicode title case.
+- Preserve JSON decimal scale and name BIGINT or Iceberg long range errors.
 
 ## 0.5.0 — 2026-12-07
 

@@ -315,6 +315,31 @@ SELECT * FROM orders VERSION AS OF 'period_close';
 SELECT * FROM orders TIMESTAMP AS OF '2026-01-31T23:59:59Z';
 ```
 
+## Refresh a registered table
+
+A provider registered with `session.register()` uses the table handle supplied
+when it was created. To query a newer catalog snapshot, refresh that handle
+and register its provider in a new session:
+
+```ts
+import { icebergSource, SqlSession } from 'iceberg-sql';
+
+const orders = await catalog.loadTable({
+  namespace: ['reporting'],
+  name: 'orders',
+});
+const currentOrders = await orders.refresh();
+const currentSession = new SqlSession().register(
+  'orders',
+  icebergSource(currentOrders),
+);
+const result = await currentSession.query('SELECT COUNT(*) FROM orders');
+```
+
+This keeps the session's schema and scan metadata aligned with the refreshed
+table. For table names resolved through an attached catalog, use the catalog
+adapter examples below.
+
 Attach a catalog to find tables by name and create tables. Use
 `icebergLocalCatalog()` with SQLite or PostgreSQL, and `icebergRestCatalog()`
 with a REST catalog. `query()`, `stream()`, and `explain()` find catalog tables
@@ -570,6 +595,11 @@ metadata schema.
 | `timestamp`, `timestamp_ns` | `timestamp` |
 | `timestamptz`, `timestamptz_ns` | `timestamptz` |
 | `struct`, `list`, `map` | Same type, using the declared nested schema |
+
+Iceberg `long` uses SQL `BIGINT` and JavaScript `bigint`, preserving signed
+64-bit values across scans and writes. Pass full-range values as `bigint`;
+out-of-range SQL casts identify `BIGINT`, and Iceberg writes identify `long`,
+with the `NUMERIC_OUT_OF_RANGE` error code.
 
 ### Query nested columns and inspect execution
 
