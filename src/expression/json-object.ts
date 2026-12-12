@@ -43,7 +43,10 @@ function getJsonPathMatches(
     for (const item of current) {
       if (segment === jsonPathArrayWildcard) {
         if (Array.isArray(item)) {
-          next.push(...item);
+          const elements: unknown[] = item.map(
+            (element: unknown) => element,
+          );
+          next.push(...elements);
         }
       } else if (typeof segment === 'number' || typeof segment === 'string') {
         const child = jsonChild(item, segment);
