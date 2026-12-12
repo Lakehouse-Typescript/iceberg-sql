@@ -20,7 +20,10 @@ export function jsonDecimalParts(
   return { unscaled: value.unscaled, scale: value.scale };
 }
 
-function jsonDecimal(raw: string): VariantDecimal | undefined {
+function jsonDecimal(
+  raw: string,
+  preserveFloatFormatting = false,
+): VariantDecimal | undefined {
   const match = /^(-?)(\d+)(?:\.(\d*))?(?:[eE]([+-]?\d+))?$/.exec(raw);
   if (!match) {return;}
   const sign = match[1] === '-' ? -1n : 1n;
@@ -37,14 +40,28 @@ function jsonDecimal(raw: string): VariantDecimal | undefined {
     unscaled *= 10n ** BigInt(-scale);
     scale = 0;
   }
-  while (scale > 0 && unscaled % 10n === 0n) {
-    unscaled /= 10n;
-    scale--;
+  if (preserveFloatFormatting) {
+    if (scale === 0) {
+      unscaled *= 10n;
+      scale = 1;
+    }
+    while (scale > 1 && unscaled % 10n === 0n) {
+      unscaled /= 10n;
+      scale--;
+    }
+  } else {
+    while (scale > 0 && unscaled % 10n === 0n) {
+      unscaled /= 10n;
+      scale--;
+    }
   }
   return { [jsonDecimalBrand]: true, unscaled, scale };
 }
 
-export function parseJsonDocument(text: string): unknown {
+export function parseJsonDocument(
+  text: string,
+  preserveFloatFormatting = false,
+): unknown {
   type ParseContext = { readonly source?: string };
   type Reviver = (
     this: unknown,
@@ -64,7 +81,7 @@ export function parseJsonDocument(text: string): unknown {
         ? Number(exact)
         : exact;
     }
-    return jsonDecimal(source) ?? value;
+    return jsonDecimal(source, preserveFloatFormatting) ?? value;
   };
   const parsed: unknown = Reflect.apply(JSON.parse, JSON, [text, reviver]);
   return parsed;

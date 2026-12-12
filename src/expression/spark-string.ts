@@ -12,6 +12,7 @@ import type { SqlType, SqlValue } from '../values/values.ts';
 import { sparkTextTypes, sparkTextValue } from './spark-text.ts';
 import { sparkIntegerTypes } from './spark-scalar-types.ts';
 import { sliceCodePoints } from './string-code-points.ts';
+import { titlecaseLetter } from './spark-titlecase.ts';
 
 const textOrList = new Set<SqlType>([...sparkTextTypes, 'list']);
 const textMatches = {
@@ -344,7 +345,7 @@ function stringCharacterCall(
         const result = input.replace(
           /(^|\s)(\p{L})/gu,
           (_match, space: string, letter: string) =>
-            space + letter.toUpperCase(),
+            space + titlecaseLetter(letter),
         );
         checkStringLength(result.length, maximum, name);
         return result;
