@@ -144,8 +144,27 @@ export function timestampText(
   if (withTimeZone && !explicitZone.test(input)) {
     input += 'Z';
   }
-  const zonedInput = explicitZone.test(input);
-  return timestamp(input, zonedInput);
+  return timestamp(input, explicitZone.test(input));
+}
+
+export function truncateTimestamp(
+  value: SqlTimestamp,
+  precision: number,
+): SqlTimestamp {
+  if (
+    !Number.isInteger(precision) ||
+    precision < 0 ||
+    precision > maximumTimestampPrecision
+  ) {
+    throw invalidArgument(
+      `Timestamp precision must be between 0 and ${maximumTimestampPrecision}`,
+    );
+  }
+  const step = 10n ** BigInt(maximumTimestampPrecision - precision);
+  const epochNanoseconds = floorDivide(value.epochNanoseconds, step) * step;
+  return epochNanoseconds === value.epochNanoseconds
+    ? value
+    : { ...value, epochNanoseconds };
 }
 
 function prefixedZoneOffset(zone: string): string | undefined {

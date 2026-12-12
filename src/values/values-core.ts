@@ -366,12 +366,16 @@ function reduceScale(
     : whole;
 }
 
-export function signedInteger(value: bigint, bits: number): bigint {
+export function signedInteger(
+  value: bigint,
+  bits: number,
+  typeName = 'Integer',
+): bigint {
   const limit = 1n << BigInt(bits - 1);
   if (value < -limit || value >= limit) {
     throw new SqlError(
       'NUMERIC_OUT_OF_RANGE',
-      `Integer exceeds signed ${bits}-bit range`,
+      `${typeName} exceeds signed ${bits}-bit range`,
     );
   }
   return value;
@@ -392,6 +396,7 @@ export function exactInteger(value: SqlValue): bigint {
 export function castInteger(
   value: Exclude<SqlValue, null>,
   bits: number,
+  typeName = bits === signed64Bits ? 'BIGINT' : 'INTEGER',
 ): bigint {
   let integer: bigint;
   if (isDecimal(value)) {
@@ -405,7 +410,7 @@ export function castInteger(
   } else {
     throw invalidArgument(`Invalid integer: ${sqlString(value)}`);
   }
-  return signedInteger(integer, bits);
+  return signedInteger(integer, bits, typeName);
 }
 
 export function asDecimal(value: SqlValue): Decimal {

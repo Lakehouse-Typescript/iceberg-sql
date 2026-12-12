@@ -60,8 +60,8 @@ function writeInteger(
     throw invalidArgument('Expected an Iceberg ' + type + ' numeric value');
   }
   return type === 'int'
-    ? Number(castInteger(value, signed32Bits))
-    : castInteger(value, signed64Bits);
+    ? Number(castInteger(value, signed32Bits, 'Iceberg int'))
+    : castInteger(value, signed64Bits, 'Iceberg long');
 }
 
 function checkMapKey(

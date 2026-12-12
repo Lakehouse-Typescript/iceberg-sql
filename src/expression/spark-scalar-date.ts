@@ -13,6 +13,7 @@ import {
   timestampDay,
   timestampParts,
   timestampText,
+  truncateTimestamp,
 } from '../values/timestamp.ts';
 import type { SqlTimestamp } from '../values/timestamp.ts';
 import { makeCalendarInterval } from '../values/interval.ts';
@@ -20,6 +21,7 @@ import {
   maximumDecimalPrecision,
   signed32Bits,
   signed64Bits,
+  microsecondPrecision,
   microsecondsPerHour,
   microsecondsPerMinute,
 } from '../values/constants.ts';
@@ -55,6 +57,10 @@ import {
   sparkNumericTypes,
 } from './spark-scalar-types.ts';
 import type { SqlType, SqlValue } from '../values/values.ts';
+
+function isZonedTimestamp(type: SqlType): boolean {
+  return type === 'timestamptz';
+}
 
 type DatePartName =
   | 'year'
@@ -117,7 +123,7 @@ function datePartCall(
         }
         if (typeof input === 'string') {
           return timestampParts(
-            timestampText(input, args[0] === 'timestamptz'),
+            timestampText(input, isZonedTimestamp(args[0] ?? 'unknown')),
           ).hour;
         }
         return 0;
@@ -147,7 +153,10 @@ function dateFormatCall(args: readonly SqlType[]): ScalarCall {
     if (isTimestamp(input)) {
       timestampInput = input;
     } else if (inputText && /[T ]\d{1,2}:\d{1,2}/.test(inputText)) {
-      timestampInput = timestampText(inputText, args[0] === 'timestamptz');
+      timestampInput = truncateTimestamp(
+        timestampText(inputText, isZonedTimestamp(args[0] ?? 'unknown')),
+        microsecondPrecision,
+      );
     }
     return formatSparkDateTime(
       timestampInput ?? dateValue(input),
@@ -277,7 +286,8 @@ function monthsBetweenCall(args: readonly SqlType[]): ScalarCall {
             ? value
             : timestampText(
               value,
-              args[0] === 'timestamptz' || args[1] === 'timestamptz',
+              isZonedTimestamp(args[0] ?? 'unknown') ||
+                isZonedTimestamp(args[1] ?? 'unknown'),
             ),
         );
         return parts.hour * 3_600 +
