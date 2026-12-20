@@ -8,6 +8,9 @@
 Run embedded SQL in TypeScript and JavaScript apps against in-memory data and
 Apache Iceberg tables. Query the current table version or a saved version.
 
+[Quick start](#quickstart) · [Guides](#documentation) ·
+[Development](#development) · [License](#license)
+
 ## Quickstart
 
 Use Node.js 22.15 or later. This example uses an in-memory table, so you can
@@ -84,6 +87,8 @@ Run `node query-orders.mjs /warehouse/orders` with your table directory.
 
 See the [API guide](./docs/api.md) to find tables by name through a catalog,
 query older snapshots, or write to a table.
+
+For TypeScript stack locations in Node, run with `node --enable-source-maps`.
 
 To query a REST catalog from a browser, use the browser storage adapter from
 `iceberg-typescript` with `SqlSession`. See its [browser SQL guide][doc].

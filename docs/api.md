@@ -26,6 +26,20 @@ catalog.
 Each row is an array. Its values follow the order of the output columns.
 `COUNT(*)` returns a JavaScript `bigint` value.
 
+Use `toIcebergValues()` when a consumer needs Iceberg's native values. It
+preserves column order and converts decimals to strings and dates to day
+numbers.
+
+```ts
+import { toIcebergValues } from 'iceberg-sql';
+
+const { columns, rows } = await session.query('SELECT * FROM orders');
+const nativeRows = rows.map((row) => toIcebergValues(row, columns));
+```
+
+Nested values use the output's Iceberg type information. Columns with SQL-only
+types need an explicit conversion in the query.
+
 `explain()` accepts `ReadOptions`, which contains `parameters` and `signal`.
 `query()`, `stream()`, and `explainAnalyze()` accept
 `QueryExecutionOptions`, which adds a per-call `maxResultRows` ceiling.
@@ -125,6 +139,7 @@ const session = new SqlSession({
     maxRecursionLevel: 50,
     maxRecursionRows: 100_000,
     maxResultRows: 10_000,
+    maxJoinComparisons: 1_000_000,
     maxWorkingMemoryBytes: 64 * 1024 * 1024,
     maxStringLength: 1_000_000,
   },
@@ -156,6 +171,10 @@ It counts repeated scans and every row in each batch, even if a query later
 filters those rows out. With this limit set, providers send rows in batches so
 the session can count them before the query uses them. This also applies to
 queries such as `COUNT(*)`.
+
+`maxJoinComparisons` bounds candidate row or group pairs and expanded elements
+examined across joins and `UNNEST` operations in a statement. It raises
+`SqlLimitError` when the budget is exceeded.
 
 `maxWorkingMemoryBytes` sets an estimated memory budget for each statement.
 `SqlSession` defaults to full access, which uses a 256 MiB budget per
@@ -254,6 +273,7 @@ values that fit the data and queries your application serves.
 | `maxSqlLength` | 16,384 UTF-16 code units |
 | `maxSqlTokens` | 1,024 tokens |
 | `maxScannedRows` | 1,000,000 provider-delivered rows |
+| `maxJoinComparisons` | 1,000,000 candidate pairs or expanded elements |
 | `maxResultRows` | 10,000 output rows |
 | `maxWorkingMemoryBytes` | 64 MiB of estimated working memory |
 | `maxStringLength` | 1,000,000 UTF-16 code units per SQL string result |
@@ -308,6 +328,16 @@ with a prefix such as `release-` so SQL reads them as names.
 
 Query `orders.snapshots` to see the table's history. Query `orders.files` to
 inspect its files.
+For a REST table, register the loaded handle with `icebergSource()` to query
+its metadata at the same loaded snapshot.
+
+```ts
+const table = await catalog.loadTable({
+  namespace: ['reporting'], name: 'orders',
+});
+const db = new SqlSession().register('orders', icebergSource(table));
+const files = await db.query('SELECT file_path FROM orders.files');
+```
 
 ```sql
 SELECT snapshot_id, committed_at, operation FROM orders.snapshots;

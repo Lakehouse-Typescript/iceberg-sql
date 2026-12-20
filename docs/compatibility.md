@@ -59,6 +59,9 @@ conflict and preserves the table history. See
   quotes for text. These rules work with Spark and DuckDB 2.0. In Iceberg SQL,
   double quotes mark text, so change double-quoted names to backticks.
   [Spark quoting][spark-identifiers] · [DuckDB quoting][duck-identifiers]
+
+  `SELECT "cents"` returns the text `cents`. To select the column, write
+  ``SELECT `cents` FROM orders``.
 - **Aliases and integer division.** To use a `SELECT` alias in a later
   expression, put the query in a subquery or common table expression (CTE).
   Use `DIV` for integer division.
@@ -171,6 +174,28 @@ and Iceberg table behavior.
 
 ### Functions and expressions
 
+- **Spatial values**
+  `ST_GeomFromWKB` and `ST_GeogFromWKB` construct geometry and geography
+  values from WKB. Their default SRIDs are `0` and `4326`, respectively.
+  `ST_AsBinary` writes WKB in `NDR` (default) or `XDR` byte order.
+  `ST_SRID` reads the SRID and `ST_SetSRID` assigns a registered SRID without
+  changing coordinates. Hex literals and `HEX` / `UNHEX` are also supported.
+
+  ```sql
+  SELECT ST_SRID(ST_GeogFromWKB(X'0101000000000000000000F03F0000000000000040'));
+  SELECT HEX(ST_AsBinary(
+    ST_GeomFromWKB(X'0101000000000000000000F03F0000000000000040'), 'XDR'
+  ));
+  ```
+
+  Iceberg v3 columns support `GEOMETRY(3857)` and `GEOGRAPHY(4326)` type
+  declarations. Iceberg CRS names can use `OGC:CRS84`, `EPSG:<id>`,
+  `ESRI:<id>`, or `srid:0`. The registry follows Spark's PROJ 9.8.1
+  [SRID data](https://github.com/apache/spark/commit/b6006125f968).
+  WKB supports the seven standard geometry types,
+  including Z and M dimensions and mixed byte orders in collections.
+
+
 - **Scalar functions**
   Supported types use Spark behavior for `LOWER`, `UPPER`, `LENGTH`, `TRIM`,
   `CONCAT`, `ABS`, `ROUND`, `FLOOR`, `CEIL`, `POWER`, `IF`, `NVL`, `REPLACE`,
@@ -194,7 +219,8 @@ and Iceberg table behavior.
   `TIMESTAMP_NTZ` or `TIMESTAMP_LTZ`. The plain `TIMESTAMP` type stores
   wall-clock values. Casting an ISO date string to a timestamp sets the time
   to midnight. Timestamp literals with `Z` or an explicit UTC offset are
-  timezone-aware. For `TIMESTAMP_LTZ`, midnight means midnight UTC.
+  timezone-aware. Offsets can use `+02`, `+0230`, or `+02:30` syntax.
+  For `TIMESTAMP_LTZ`, midnight means midnight UTC.
 - **Pattern matching**
   Use `LIKE` or `ILIKE` with `%` and `_` wildcards. A backslash marks a
   wildcard or another backslash as a literal character. Choose another
@@ -212,7 +238,8 @@ and Iceberg table behavior.
 - **Date comparisons**
   When a comparison uses a `DATE`, SQL converts string values to dates. This
   applies to joins, `IN`, and `BETWEEN`. A constant date can help Iceberg skip
-  files that cannot match.
+  files that cannot match. Comparing `CAST(timestamp_column AS DATE)` with a
+  constant date can also skip files using UTC day boundaries.
 - **Intervals**
   SQL supports ANSI and Spark interval literals with multiple units, calendar
   and duration math, `EXTRACT`, and time-based `RANGE` windows. TypeScript
@@ -230,6 +257,23 @@ and Iceberg table behavior.
   standard deviation, skewness, kurtosis, covariance, correlation, and linear
   regression. These functions work in groups and windows. Use a window with
   `ORDER BY` to select the first or last value by a key.
+- **Ordered text aggregation**
+  `LISTAGG` and `STRING_AGG` join non-NULL values with an optional constant
+  delimiter. Use `WITHIN GROUP (ORDER BY …)` for a defined order and
+  `FILTER (WHERE …)` to select rows. A NULL delimiter acts as an empty
+  delimiter. Empty or all-NULL groups return NULL. With `DISTINCT`, the
+  ordering expression must match the aggregated expression.
+
+  ```sql
+  SELECT customer_id,
+         LISTAGG(item_name, ', ')
+           WITHIN GROUP (ORDER BY purchased_at, item_name)
+           FILTER (WHERE purchased_at IS NOT NULL) AS items
+  FROM purchases
+  GROUP BY customer_id;
+  ```
+
+  Binary values can use a binary delimiter and retain their original bytes.
 - **Grouping sets**
   `GROUPING SETS`, `ROLLUP`, and `CUBE` return details and subtotals in one
   scan. `GROUPING` shows which keys are missing from a subtotal. `GROUPING_ID`
@@ -253,6 +297,12 @@ and Iceberg table behavior.
 
 ### Iceberg reads and writes
 
+- **REST metadata tables**
+  Attach a REST catalog with `icebergRestCatalog(catalog)` to query metadata
+  tables such as `orders.snapshots` and `orders.files` across supported core
+  versions. Directly registered table handles can query metadata tables when
+  their `scanMetadata()` method is available. Catalog-backed history scans
+  check the loaded metadata location. Reload and retry if the table changes.
 - **Iceberg join scans**
   A filter in `ON` or `WHERE` can help a table scan skip files when doing so
   keeps the same matched and unmatched rows. Equality filters can use a hash
