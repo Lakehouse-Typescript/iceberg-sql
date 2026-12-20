@@ -55,7 +55,9 @@ import {
   defaultMaxStringLength,
 } from '../runtime/limits.ts';
 import { greatestLeastCall } from './scalar-extremum.ts';
-import { collectionLength } from './scalar-collection.ts';
+import { collectionElementAt, collectionLength } from './scalar-collection.ts';
+import { spatialScalar } from './spatial-scalar.ts';
+import { hexScalar } from './hex-scalar.ts';
 
 function trim(
   value: string,
@@ -304,7 +306,14 @@ function specializedCall(
   maximum: number,
   floatArguments?: readonly boolean[],
 ): ScalarCall | undefined {
+  const spatial = spatialScalar(name, args) ?? hexScalar(name, args, maximum);
+  if (spatial) {
+    return spatial;
+  }
   switch (name) {
+    case 'element_at':
+    case 'try_element_at':
+      return collectionElementAt(name, args);
     case 'array_length':
     case 'cardinality':
       return collectionLength(name, args);

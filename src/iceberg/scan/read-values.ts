@@ -23,15 +23,14 @@ import type {
 import { orderedStruct } from '../../values/struct-order.ts';
 import { timestamp } from '../../values/timestamp.ts';
 import { isTimestampType } from '../../values/temporal-types.ts';
+import {
+  icebergSpatialKind, icebergSpatialSrid, spatialValue,
+} from '../../values/spatial.ts';
 
 const decimalVectorCacheCapacity = 128;
 const decimalVectorCacheHitLimit = 128;
-const binaryIcebergTypes = new Set(['geometry', 'geography']);
-
 function isBinaryIcebergType(type: string): boolean {
-  return binaryIcebergTypes.has(type) ||
-    type.startsWith('geometry(') || type.startsWith('geography(') ||
-    /^fixed\[\s*[1-9]\d*\s*\]$/.test(type);
+  return /^fixed\[\s*[1-9]\d*\s*\]$/.test(type);
 }
 
 type IcebergFileValue = Record<
@@ -62,6 +61,17 @@ export function icebergNestedType(
 
 function icebergColumnType(declared: IcebergFieldType): SqlType {
   const type = typeof declared === 'string' ? declared : declared.type;
+  const spatial = icebergSpatialKind(type);
+  if (spatial) {
+    icebergSpatialSrid(type);
+    return spatial;
+  }
+  return nonSpatialColumnType(declared, type);
+}
+
+function nonSpatialColumnType(
+  declared: IcebergFieldType, type: string,
+): SqlType {
   if (type.startsWith('decimal(')) {
     return 'decimal';
   }
@@ -210,6 +220,7 @@ export function convertIcebergField(
     icebergColumnType(type),
     value,
     native.endsWith('_ns'),
+    native,
   );
 }
 
@@ -322,9 +333,23 @@ export function convertIcebergValue(
   type: SqlType,
   value: unknown,
   nanoseconds: boolean,
+  nativeType?: string,
 ): SqlValue {
   if (value === null || type === 'unknown') {
     return null;
+  }
+  if (
+    (type === 'geometry' || type === 'geography') &&
+    value instanceof Uint8Array
+  ) {
+    try {
+      return spatialValue(type, value, icebergSpatialSrid(nativeType ?? type));
+    } catch (cause) {
+      throw new SqlError(
+        'INVALID_RESPONSE', `Invalid Iceberg ${type} in column ${name}`,
+        { cause },
+      );
+    }
   }
   return type === 'file'
     ? convertIcebergFile(name, value)

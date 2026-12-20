@@ -8,7 +8,9 @@ import type { SqlRow } from '../values/values.ts';
 import { requireValue } from '../shared/require-value.ts';
 import { isAsyncIterable } from '../shared/async-iterable.ts';
 import { inheritWorkingMemory } from './working-memory.ts';
-import { checkResultRows, inheritScanBudget } from './query-limits.ts';
+import {
+  checkResultRows, inheritJoinBudget, inheritScanBudget,
+} from './query-limits.ts';
 import { disableCooperativeYields } from './cooperative.ts';
 import {
   disposeLinkedAbortSignal,
@@ -325,6 +327,7 @@ export async function analyzePlan(
   }
   const memory = inheritWorkingMemory(scoped, signal);
   inheritScanBudget(scoped, signal);
+  inheritJoinBudget(scoped, signal);
   profiles.set(scoped, profile);
   try {
     scoped.throwIfAborted();

@@ -322,6 +322,7 @@ export interface ExprCall {
   args: Expr[];
   timestampFallback?: string | undefined;
   distinct?: 'distinct' | undefined;
+  withinGroup?: OrderBy[] | undefined;
   filter?: Expr | undefined;
   over?: WindowSpecification;
   ignoreNulls?: boolean | undefined;

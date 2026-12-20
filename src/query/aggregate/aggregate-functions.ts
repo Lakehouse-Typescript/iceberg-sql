@@ -37,6 +37,8 @@ const functions = aliases({
   array_agg: 'collect_list',
   collect_list: 'collect_list',
   collect_set: 'collect_set',
+  listagg: 'listagg',
+  string_agg: 'listagg',
   variance: 'var_samp',
   var_samp: 'var_samp',
   var_pop: 'var_pop',
@@ -81,6 +83,15 @@ export function collectionAggregate(name: AggregateName): boolean {
   return name === 'collect_list' || name === 'collect_set';
 }
 
+function averageResult(input: SqlType): SqlType {
+  if (input === 'decimal') {
+    return 'decimal';
+  }
+  return isIntervalType(input)
+    ? arithmeticType('/', input, 'bigint')
+    : 'double';
+}
+
 export function aggregateResult(name: AggregateName, input: SqlType): SqlType {
   switch (name) {
     case 'count':
@@ -104,18 +115,15 @@ export function aggregateResult(name: AggregateName, input: SqlType): SqlType {
     case 'collect_list':
     case 'collect_set':
       return 'list';
+    case 'listagg':
+      return input === 'binary' ? 'binary' : 'string';
     case 'sum':
       if (input === 'unknown') {
         return 'double';
       }
       return input === 'integer' ? 'bigint' : input;
     case 'avg':
-      if (input === 'decimal') {
-        return 'decimal';
-      }
-      return isIntervalType(input)
-        ? arithmeticType('/', input, 'bigint')
-        : 'double';
+      return averageResult(input);
     default:
       return 'double';
   }

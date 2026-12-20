@@ -12,10 +12,12 @@ import {
   file,
   icebergLocalCatalog,
   icebergRestCatalog,
+  icebergSource,
   interval,
   SqlSession,
   writableIcebergSource,
 } from 'iceberg-sql';
+import { stringifyIcebergJson } from 'iceberg-typescript';
 import type {
   IcebergLocalCatalog,
   IcebergRestCatalog,
@@ -98,6 +100,74 @@ const versions: readonly FormatVersion[] = [1, 2, 3];
 const exactId = 9_007_199_254_740_993n;
 const postgresUrl = process.env.ICEBERG_POSTGRES_TEST_URL;
 const restUrl = process.env.ICEBERG_REST_TEST_URL;
+
+test('registered REST tables expose metadata for their loaded snapshot', async (context) => {
+  const directory = await workspace(context);
+  let local = await LocalTable.create(join(directory, 'orders'), {
+    type: 'struct',
+    'schema-id': 0,
+    fields: [{ id: 1, name: 'id', type: 'long', required: true }],
+  });
+  local = await local.append([{ id: 1n }]);
+  const catalog = await RestCatalog.connect('http://catalog.invalid', {
+    allowLocalFileIO: true,
+    async fetch(url) {
+      const path = new URL(String(url)).pathname;
+      if (path === '/v1/config') {
+        return new Response('{}');
+      }
+      if (path !== '/v1/namespaces/test/tables/orders') {
+        return Response.json({
+          error: {
+            message: 'Table not found',
+            type: 'NoSuchTableException',
+            code: 404,
+          },
+        }, { status: 404 });
+      }
+      return new Response(stringifyIcebergJson({
+        metadata: local.metadata,
+        'metadata-location': local.metadataLocation,
+      }));
+    },
+  });
+  const loaded = await catalog.loadTable({
+    namespace: ['test'], name: 'orders',
+  });
+  const sql = new SqlSession().register('orders', icebergSource(loaded));
+  const attached = new SqlSession().attachCatalog(
+    'lake', icebergRestCatalog(catalog), ['test'],
+  );
+  assert.deepEqual((await attached.query(
+    'SELECT COUNT(*) FROM orders.snapshots',
+  )).rows, [[1n]]);
+  local = await local.append([{ id: 2n }]);
+  if ('scanMetadata' in loaded && typeof loaded.scanMetadata === 'function') {
+    assert.deepEqual((await sql.query(
+      'SELECT COUNT(*) FROM orders.snapshots',
+    )).rows, [[1n]]);
+    assert.deepEqual((await sql.query(
+      'SELECT COUNT(*) FROM orders.files',
+    )).rows, [[1n]]);
+    const refreshed = new SqlSession().register(
+      'orders', icebergSource(await loaded.refresh()),
+    );
+    assert.deepEqual((await refreshed.query(
+      'SELECT COUNT(*) FROM orders.snapshots',
+    )).rows, [[2n]]);
+  } else {
+    await assert.rejects(
+      sql.query('SELECT COUNT(*) FROM orders.snapshots'),
+      { sqlCode: 'UNSUPPORTED_FEATURE' },
+    );
+  }
+  assert.deepEqual((await attached.query(
+    'SELECT COUNT(*) FROM orders.snapshots',
+  )).rows, [[2n]]);
+  assert.deepEqual((await attached.query(
+    'SELECT COUNT(*) FROM orders.files',
+  )).rows, [[2n]]);
+});
 
 if (process.env.ICEBERG_INTEROP_REQUIRE_CATALOGS === '1') {
   assert(

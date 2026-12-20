@@ -315,6 +315,29 @@ test('validates value conversions and Gregorian date boundaries', () => {
   }
 });
 
+test('accepts compact and hour-only timestamp offsets', () => {
+  for (const [compact, expanded] of [
+    ['+00', '+00:00'],
+    ['-07', '-07:00'],
+    ['+0700', '+07:00'],
+    ['-0530', '-05:30'],
+    ['+000921', '+00:09:21'],
+  ] as const) {
+    const base = '2024-05-06T07:08:09.123456789';
+    assert.deepEqual(timestamp(base + compact), timestamp(base + expanded));
+    assert.deepEqual(
+      timestampText(base + compact, true),
+      timestampText(base + expanded, true),
+    );
+    assert.deepEqual(timestampText(base + compact), timestamp(base));
+  }
+  for (const offset of ['+1860', '-1801', '+19', '+0760', '+12345']) {
+    assert.throws(() => timestamp('2024-05-06T07:08:09' + offset), {
+      sqlCode: 'INVALID_ARGUMENT',
+    });
+  }
+});
+
 test('formats Spark floating-point values', () => {
   const doubleCases: readonly (readonly [number, string])[] = [
     [Number.NaN, 'NaN'],

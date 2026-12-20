@@ -29,6 +29,10 @@ import type { SqlValue,SqlType } from '../../values/values.ts';
 import { asDecimal } from '../../values/values-core.ts';
 import { sparkFloatString } from '../../values/values-string.ts';
 import { identifierKey } from '../../parser/identifiers.ts';
+import {
+  icebergSpatialKind, icebergSpatialSrid,
+} from '../../values/spatial.ts';
+import { validateWkb } from '../../values/wkb.ts';
 
 export type IcebergValue =
   | null
@@ -154,6 +158,20 @@ function writeExtended(
   value: Exclude<SqlValue, null>,
   type: string,
 ): IcebergValue | undefined {
+  const spatial = icebergSpatialKind(type);
+  if (spatial) {
+    if (typeof value !== 'object' || value.kind !== spatial) {
+      throw invalidArgument(`Expected an Iceberg ${spatial} value`);
+    }
+    const expected = icebergSpatialSrid(type);
+    if (value.srid !== expected) {
+      throw invalidArgument(
+        `Spatial SRID ${value.srid} does not match column SRID ${expected}`,
+      );
+    }
+    validateWkb(value.bytes, spatial === 'geography');
+    return value.bytes;
+  }
   if (type === 'uuid' && typeof value === 'string') {
     return value.toLowerCase();
   }

@@ -778,12 +778,73 @@ test('pins snapshot-scoped REST metadata reads to the published snapshot', async
   await Array.fromAsync(published.scanMetadata?.('snapshots', {}) ?? []);
   await Array.fromAsync(published.scanMetadata?.('all_files', {}) ?? []);
   assert.deepEqual(scans, [
-    { name: 'files', snapshotId: undefined },
+    { name: 'files', snapshotId: 9n },
     { name: 'files', snapshotId: 10n },
     { name: 'files', snapshotId: 7n },
     { name: 'snapshots', snapshotId: undefined },
     { name: 'all_files', snapshotId: undefined },
   ]);
+});
+
+test('uses the loaded REST table metadata reader when available', async () => {
+  const scans: string[] = [];
+  const before = table('before', 9n, [], []);
+  before.scanMetadata = async function* (name) {
+    scans.push(`table:${name}`);
+    yield { snapshot_id: 9n };
+  };
+  const catalog: IcebergRestCatalog = {
+    listNamespaces: () => [],
+    listTables: () => [],
+    async loadTable() {
+      return before;
+    },
+    async *scanMetadata(_id, name) {
+      scans.push(`catalog:${name}`);
+      yield { snapshot_id: 10n };
+    },
+  };
+  const loaded = await icebergRestCatalog(catalog).loadTable(id);
+  assert.deepEqual(
+    await Array.fromAsync(loaded.scanMetadata?.('snapshots') ?? []),
+    [{ snapshot_id: 9n }],
+  );
+  assert.deepEqual(scans, ['table:snapshots']);
+});
+
+test('checks REST catalog metadata scans against the loaded table', async () => {
+  const scans: (number | bigint | undefined)[] = [];
+  const before = { ...table('before', 9n, [], []), metadataLocation: 'v1' };
+  let current = before;
+  let changeDuringScan = false;
+  const catalog: IcebergRestCatalog = {
+    listNamespaces: () => [],
+    listTables: () => [],
+    async loadTable() {
+      return current;
+    },
+    async *scanMetadata(_id, _name, settings) {
+      scans.push(settings?.snapshotId);
+      yield {};
+      if (changeDuringScan) {
+        current = { ...before, metadataLocation: 'v2' };
+      }
+    },
+  };
+  const loaded = await icebergRestCatalog(catalog).loadTable(id);
+  changeDuringScan = true;
+  await assert.rejects(
+    Array.fromAsync(loaded.scanMetadata?.('snapshots') ?? []),
+    { sqlCode: 'INVALID_OPERATION', message: /Reload the table/ },
+  );
+  assert.deepEqual(scans, [undefined]);
+  await assert.rejects(
+    Array.fromAsync(loaded.scanMetadata?.('all_files') ?? []),
+    { sqlCode: 'INVALID_OPERATION' },
+  );
+  assert.deepEqual(scans, [undefined]);
+  await Array.fromAsync(loaded.scanMetadata?.('files') ?? []);
+  assert.deepEqual(scans, [undefined, 9n]);
 });
 
 test('keeps published empty metadata scans empty without loading later files', async () => {

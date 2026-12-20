@@ -3,6 +3,7 @@ import {
   decimalExpressionType,
   expressionFieldType,
   expressionType,
+  isConstant,
 } from '../expression/expression.ts';
 import { valueChoices } from '../expression/expression-float.ts';
 import type { ExpressionContext } from '../expression/expression.ts';
@@ -16,6 +17,7 @@ import {
   microsecondPrecision, nanosecondsPerMicrosecond,
 } from '../values/constants.ts';
 import type { SqlType, SqlValue } from '../values/values.ts';
+import { icebergSpatialType } from '../values/spatial.ts';
 import { decimalType, decimalTypeName } from '../values/decimal-type.ts';
 import {
   aggregateName,
@@ -55,6 +57,9 @@ function storageType(
     return resolved && decimalTypeName(resolved);
   }
   const native = expressionFieldType(expr, context);
+  if ((type === 'geometry' || type === 'geography') && !native) {
+    return spatialStorageType(expr, context, type);
+  }
   if (expr.type === 'call' && expr.args[0]) {
     const name = aggregateName(expr.function.name);
     if (name && (inputValueAggregate(name) || collectionAggregate(name))) {
@@ -91,6 +96,34 @@ function storageType(
     return timestampArithmeticStorageType(expr, context, type);
   }
   return choiceStorageType(expr, context, type);
+}
+
+function spatialStorageType(
+  expr: Expr,
+  context: ExpressionContext,
+  type: 'geometry' | 'geography',
+): string | undefined {
+  if (expr.type !== 'call') {
+    return;
+  }
+  const name = expr.function.name;
+  if (name === 'st_geogfromwkb') {
+    return icebergSpatialType('geography', 4326);
+  }
+  if (name !== 'st_geomfromwkb' && name !== 'st_setsrid') {
+    return;
+  }
+  const srid = expr.args[1];
+  if (!srid) {
+    return name === 'st_geomfromwkb' ? icebergSpatialType(type, 0) : undefined;
+  }
+  if (!isConstant(srid, context)) {
+    return;
+  }
+  const value = compileExpression(srid, context)([]);
+  if (typeof value === 'number' || typeof value === 'bigint') {
+    return icebergSpatialType(type, Number(value));
+  }
 }
 
 function choiceStorageType(

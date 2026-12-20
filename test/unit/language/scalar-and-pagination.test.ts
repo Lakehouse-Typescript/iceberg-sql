@@ -177,7 +177,7 @@ test('maxStringLength applies in aggregate and pruned subquery predicates', asyn
 test('casts lists, structs and maps to readable SQL strings', async () => {
   const rows: readonly SqlRow[] = [[
     { kind: 'list', elements: [1, null, 'x'] },
-    { kind: 'struct', fields: { name: 'Ada', score: 2 } },
+    { kind: 'struct', fields: { name: 'User01', score: 2 } },
     { kind: 'map', entries: [['a', 1], ['b', null]] },
   ]];
   const sql = new SqlSession().register(
@@ -199,7 +199,7 @@ test('casts lists, structs and maps to readable SQL strings', async () => {
           'CAST(attributes AS STRING) FROM complex_values',
       )
     ).rows,
-    [['[1, null, x]', '{Ada, 2}', '{a -> 1, b -> null}']],
+    [['[1, null, x]', '{User01, 2}', '{a -> 1, b -> null}']],
   );
 });
 

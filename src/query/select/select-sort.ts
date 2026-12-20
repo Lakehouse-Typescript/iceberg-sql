@@ -3,7 +3,9 @@ import type { OrderedRow } from '../../runtime/ordering.ts';
 import type { RowBatch } from '../../query-plan/plan.ts';
 import { mapBatch, transformBatches } from '../../query-plan/plan.ts';
 import type { SqlRow } from '../../values/values.ts';
-import { measureBatches, measureRows } from '../../runtime/profile.ts';
+import {
+  measureBatches, measureColumnBatches, measureRows,
+} from '../../runtime/profile.ts';
 import { cooperativeYieldsDisabled } from '../../runtime/cooperative.ts';
 import { hasScanBudget } from '../../runtime/query-limits.ts';
 import { workingMemory } from '../../runtime/working-memory.ts';
@@ -12,6 +14,7 @@ import {
 } from './select-stream.ts';
 import type { SqlRows } from './select-stream.ts';
 import type { PreparedSelect, SelectStages } from './select-planner.ts';
+import { prepareColumnTopN } from './top-n-column.ts';
 
 const topNPartition = import.meta.url?.startsWith('file:')
   ? new URL(
@@ -83,7 +86,7 @@ async function* orderedResult(
   projected: AsyncIterable<{ row: SqlRow; input: SqlRow }, unknown, unknown>,
   project: (row: SqlRow) => SqlRow,
   selection: PreparedSelect,
-  { partitionSort, filterStep, projectStep }: SelectStages,
+  { partitionSort, columnSort, filterStep, projectStep }: SelectStages,
   signal?: AbortSignal,
   batches?: ReadBatches,
 ): AsyncGenerator<SqlRow, void, unknown> {
@@ -112,6 +115,17 @@ async function* orderedResult(
         signal,
         batches,
       );
+      return;
+    }
+  }
+  if (columnSort && source.columnBatches) {
+    const rank = prepareColumnTopN(selection);
+    if (rank) {
+      const scanned = measureColumnBatches(
+        filterStep || undefined, source.columnBatches(signal), signal,
+      );
+      const projected = measureColumnBatches(projectStep, scanned, signal);
+      yield* await rank(projected, signal);
       return;
     }
   }

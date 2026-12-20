@@ -307,7 +307,7 @@ async function* scanTable(
         const nanoseconds = field.endsWith('_ns');
         return {
           get: (row) =>
-            convertIcebergValue(name, type, values[row], nanoseconds),
+            convertIcebergValue(name, type, values[row], nanoseconds, field),
         };
       }),
     };
@@ -319,6 +319,9 @@ function metadataSource(
   name: IcebergMetadataTable,
   selection?: IcebergSnapshotSelection,
 ): IcebergTableProvider | undefined {
+  if (name !== 'properties' && !table.scanMetadata) {
+    return;
+  }
   const metadata = metadataScanTable(table, name, selection);
   if (!metadata) {
     return;

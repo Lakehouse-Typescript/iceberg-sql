@@ -254,6 +254,13 @@ export function metadataScanTable(
   }
   const scan = table.scanMetadata?.bind(table);
   if (!scan) {
+    if (table.metadata) {
+      throw new SqlError(
+        'UNSUPPORTED_FEATURE',
+        'This table does not expose metadata scans. ' +
+          'Attach its catalog to query metadata tables.',
+      );
+    }
     return;
   }
   if (selection && isWholeHistoryMetadataTable(name)) {

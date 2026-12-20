@@ -201,11 +201,11 @@ export async function createLake() {
         ['marketing', 'boolean'],
       ])
     ).append([
-      { id: 1n, display_name: 'Alice', tier: 'pro', marketing: true },
-      { id: 2n, display_name: 'Bob', tier: 'standard', marketing: false },
-      { id: 3n, display_name: 'Chloé', tier: 'pro', marketing: true },
-      { id: 4n, display_name: 'Davi', tier: 'standard', marketing: true },
-      { id: 5n, display_name: 'Esta', tier: 'pro', marketing: false },
+      { id: 1n, display_name: 'A-1', tier: 'pro', marketing: true },
+      { id: 2n, display_name: 'B-2', tier: 'standard', marketing: false },
+      { id: 3n, display_name: 'C-é', tier: 'pro', marketing: true },
+      { id: 4n, display_name: 'D-4', tier: 'standard', marketing: true },
+      { id: 5n, display_name: 'E-5', tier: 'pro', marketing: false },
     ]);
     const products = await (
       await create('products', [

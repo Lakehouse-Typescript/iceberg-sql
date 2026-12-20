@@ -319,6 +319,30 @@ test('counts filtered scans when native mutation counts are unavailable', async 
   ]);
 });
 
+test('reuses constant scalar updates after the first matching row', async () => {
+  const { table } = fixture();
+  let evaluations = 0;
+  table.updateWhere = async (_where, update) => {
+    const first = update({ id: 1n, label: 'first' });
+    first.label = 'changed';
+    assert.deepEqual(update({ id: 2n, label: 'second' }), { label: 'next' });
+    return table;
+  };
+  const mutate = writableIcebergSource(table).mutate;
+  assert(mutate);
+  await mutate({
+    type: 'update',
+    where: { op: 'eq', column: ['id'], value: 1n },
+    constant: true,
+    update(row) {
+      assert.deepEqual(row, []);
+      evaluations++;
+      return { label: 'next' };
+    },
+  });
+  assert.equal(evaluations, 1);
+});
+
 test('counts DELETE rows with a predicate resolved after binding', async () => {
   const { table, calls } = fixture();
   const mutate = writableIcebergSource(table).mutate;

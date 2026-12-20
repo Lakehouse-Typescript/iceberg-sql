@@ -416,7 +416,7 @@ const bitOperation = {
 };
 
 export function aggregateKernel(
-  name: AggregateName,
+  name: Exclude<AggregateName, 'listagg'>,
   input: SqlType,
   ignoreNulls: boolean,
   decimalInput?: DecimalType,

@@ -104,7 +104,7 @@ export const analytics: Workflow[] = [
         'SELECT c.display_name FROM customers c WHERE NOT EXISTS ' +
           '(SELECT 1 FROM orders o WHERE o.buyer_id = c.id) ORDER BY ' +
           'c.id',
-        [['Esta']],
+        [['E-5']],
       );
     },
   },
@@ -204,8 +204,8 @@ export const analytics: Workflow[] = [
       await rows(
         lake.session(),
         'SELECT display_name FROM customers WHERE display_name ' +
-          "ILIKE 'CHLOÉ%' AND marketing IS TRUE",
-        [['Chloé']],
+          "ILIKE 'C-É%' AND marketing IS TRUE",
+        [['C-é']],
       );
     },
   },

@@ -51,16 +51,18 @@ test('projects Iceberg scalar columns, including unknown and spatial types', () 
     'date');
   assert.equal(icebergColumn({ name: 'uuid', type: 'uuid' }).type, 'string');
   assert.equal(
-    icebergColumn({ name: 'shape', type: 'geometry(Point,4326)' }).type,
-    'binary',
+    icebergColumn({ name: 'shape', type: 'geometry(EPSG:4326)' }).type,
+    'geometry',
   );
   assert.equal(
-    icebergColumn({ name: 'area', type: 'geography(Polygon)' }).type,
-    'binary',
+    icebergColumn({
+      name: 'area', type: 'geography(OGC:CRS84, spherical)',
+    }).type,
+    'geography',
   );
   assert.equal(
     icebergColumn({ name: 'shape', type: 'geometry' }).type,
-    'binary',
+    'geometry',
   );
   assert.equal(
     icebergColumn({ name: 'fixed', type: 'fixed[4]' }).type,
@@ -442,6 +444,15 @@ test('scans metadata tables with selection, JSON values, and partition schemas',
   assert.equal(metadataScanTable({
     async *scanColumns(): AsyncGenerator<IcebergColumnBatch, void, unknown> {},
   }, 'files'), undefined);
+  assert.throws(
+    () => metadataScanTable({
+      metadata: {},
+      async *scanColumns(): AsyncGenerator<
+        IcebergColumnBatch, void, unknown
+      > {},
+    }, 'files'),
+    { sqlCode: 'UNSUPPORTED_FEATURE' },
+  );
   assert.throws(
     () => metadataScanTable(table, 'snapshots', { snapshotId: 7n }),
     { sqlCode: 'INVALID_OPERATION' },

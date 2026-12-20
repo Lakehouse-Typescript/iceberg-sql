@@ -95,7 +95,7 @@ const integralCastInputs = new Set<SqlType>([
   'string', 'boolean', 'timestamp', 'timestamptz',
 ]);
 const castPredicates: Partial<Record<SqlType, CastPredicate>> = {
-  string: (input) => input !== 'variant',
+  string: (input) => !['variant', 'geometry', 'geography'].includes(input),
   boolean: (input) =>
     input === 'boolean' || input === 'string' || numericTypes.includes(input),
   date: (input) => dateCastInputs.has(input),

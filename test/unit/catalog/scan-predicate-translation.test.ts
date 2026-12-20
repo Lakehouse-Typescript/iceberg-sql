@@ -28,6 +28,69 @@ const columns: readonly ScopeColumn[] = [
   { name: 'label', type: 'string' },
 ];
 
+test('pushes timestamp date casts as exact UTC day ranges', () => {
+  const timestamps: readonly ScopeColumn[] = [
+    { name: 'ts', type: 'timestamp', icebergType: 'timestamp' },
+    { name: 'z', type: 'timestamptz', icebergType: 'timestamptz_ns' },
+  ];
+  const column: [string] = ['ts'];
+  const start = -86_400_000_000n;
+  const range = { op: 'and', predicates: [
+    { op: 'gte', column, value: start },
+    { op: 'lt', column, value: 0n },
+  ] };
+  assert.deepEqual(
+    translatePredicate(
+      expression("CAST(ts AS DATE) = DATE '1969-12-31'"), timestamps, [],
+    ),
+    { predicate: range, exact: true },
+  );
+  assert.deepEqual(
+    translatePredicate(
+      expression("DATE '1969-12-31' < CAST(ts AS DATE)"), timestamps, [],
+    ),
+    { predicate: { op: 'gte', column, value: 0n }, exact: true },
+  );
+  assert.deepEqual(
+    translatePredicate(
+      expression("CAST(z AS DATE) <= DATE '1970-01-01'"), timestamps, [],
+    ),
+    {
+      predicate: { op: 'lt', column: ['z'], value: 86_400_000_000_000n },
+      exact: true,
+    },
+  );
+  assert.deepEqual(
+    translatePredicate(
+      expression("CAST(ts AS DATE) IS DISTINCT FROM DATE '1969-12-31'"),
+      timestamps, [],
+    ),
+    { predicate: { op: 'or', predicates: [
+      { op: 'is-null', column },
+      { op: 'or', predicates: [
+        { op: 'lt', column, value: start },
+        { op: 'gte', column, value: 0n },
+      ] },
+    ] }, exact: true },
+  );
+  assert.deepEqual(
+    translatePredicate(
+      expression("CAST(ts AS DATE) = DATE '1969-12-31'"),
+      timestamps, [], 'check',
+    ),
+    { predicate: { op: 'or', predicates: [
+      range, { op: 'is-null', column },
+    ] }, exact: true },
+  );
+  assert.equal(
+    translatePredicate(
+      expression("CAST(ts AS DATE) = DATE '1969-12-31'"),
+      [{ name: 'ts', type: 'timestamp' }], [],
+    ),
+    undefined,
+  );
+});
+
 test('translates comparisons, tests, negation, and reversed operands exactly', () => {
   assert.deepEqual(translatePredicate(expression('id = 4'), columns, []), {
     predicate: { op: 'eq', column: ['id'], value: 4n },

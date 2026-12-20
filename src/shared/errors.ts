@@ -38,6 +38,16 @@ export class SqlError<Code extends SqlErrorCode = SqlErrorCode> extends Error {
   }
 }
 
+export class SqlWriteModeError extends SqlError<'INVALID_OPERATION'> {
+  constructor() {
+    super(
+      'INVALID_OPERATION',
+      'Expected one read-only SQL statement. Use execute() for SQL writes.',
+    );
+    this.name = 'SqlWriteModeError';
+  }
+}
+
 export function invalidArgument(
   message: string,
   options?: ErrorOptions,

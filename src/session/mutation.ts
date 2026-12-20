@@ -67,6 +67,8 @@ export type MutationRequest = (
     }
   | {
       type: 'update'; where: ScanPredicate; update: UpdateRow;
+      /** The update can be evaluated without a source row. */
+      constant?: boolean;
       bind?: (signal?: AbortSignal) => Promise<void>;
       columnFiles?: boolean;
     }
@@ -427,6 +429,11 @@ export function mutationRequest(
   return {
     type: 'update',
     update: assignments(statement.assignments, target, context),
+    ...(statement.assignments.every(({ value }) =>
+      value.type === 'null' || value.type === 'boolean' ||
+      value.type === 'integer' || value.type === 'numeric' ||
+      value.type === 'double' || value.type === 'string'
+    ) && { constant: true }),
     where,
     ...(bind && { bind }),
     signal,

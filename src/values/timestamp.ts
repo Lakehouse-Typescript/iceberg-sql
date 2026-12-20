@@ -58,6 +58,16 @@ const timestampPattern = new RegExp(
   'i',
 );
 
+function normalizeTimestampOffset(value: string): string {
+  const offset = /([+-])(\d{2})(\d{2})?(\d{2})?$/.exec(value);
+  if (!offset || !/[T ]\d{1,2}:\d{1,2}/.test(value.slice(0, offset.index))) {
+    return value;
+  }
+  const [, sign, hours, minutes = '00', seconds] = offset;
+  return value.slice(0, offset.index) +
+    sign + hours + ':' + minutes + (seconds ? ':' + seconds : '');
+}
+
 export function timestamp(
   value: string | bigint,
   withTimeZone?: boolean,
@@ -65,7 +75,7 @@ export function timestamp(
   if (typeof value === 'bigint') {
     return timestampValue(value, withTimeZone ?? false);
   }
-  const match = timestampPattern.exec(value);
+  const match = timestampPattern.exec(normalizeTimestampOffset(value));
   if (!match) {
     throw invalidArgument(`Invalid timestamp: ${value}`);
   }
@@ -137,6 +147,7 @@ export function timestampText(
   if (/^(?:\d{4}|[+-]\d{6})-\d{1,2}-\d{1,2}$/.test(input)) {
     input += 'T00:00:00';
   }
+  input = normalizeTimestampOffset(input);
   const explicitZone = /(?:Z|[+-]\d{2}:\d{2}(?::\d{2})?)$/i;
   if (!withTimeZone && explicitZone.test(input)) {
     input = input.replace(explicitZone, '');

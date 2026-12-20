@@ -2,6 +2,7 @@
 export const minimumIcebergFormatVersion = 1;
 export const defaultIcebergFormatVersion = 2;
 export const columnDefaultsFormatVersion = 3;
+export const spatialFormatVersion = 3;
 export const fileAndConstraintsFormatVersion = 4;
 
 export type IcebergFormatVersion =

@@ -6,6 +6,8 @@ import type { BinaryOp, Expr, ExprRef } from '../parser/ast.ts';
 import type { SqlRow, SqlValue } from '../values/values.ts';
 import { comparable, literal } from './scan-literal.ts';
 import type { Comparison, Literal } from './scan-literal.ts';
+import { dateCastComparison, supportsDateCast } from './scan-date-cast.ts';
+import { comparisonNulls, comparisonReference } from './scan-comparison.ts';
 
 export type ScanPredicate =
   | { op: 'runtime'; evaluate: (row: unknown) => boolean }
@@ -300,13 +302,16 @@ function translateComparison(
   }
   const nullSafe =
     node.op === 'IS DISTINCT FROM' || node.op === 'IS NOT DISTINCT FROM';
-  const swapped = node.left.type !== 'ref';
-  const reference = swapped ? node.right : node.left;
-  if (reference.type !== 'ref') {
+  const leftReference = comparisonReference(node.left);
+  const swapped = !leftReference;
+  const reference = leftReference ?? comparisonReference(node.right);
+  if (!reference) {
     return;
   }
+  const referenceExpression = swapped ? node.right : node.left;
   const scope = binding.resolve(reference);
-  if (!scope) {
+  if (!scope || (referenceExpression.type === 'cast' &&
+    !supportsDateCast(scope))) {
     return;
   }
   if (swapped) {
@@ -329,25 +334,20 @@ function translateComparison(
       ? exact({ op: op === 'eq' ? 'is-null' : 'not-null', column })
       : binding.known(binding.checkConstraint);
   }
+  if (referenceExpression.type === 'cast') {
+    const predicate = dateCastComparison(scope, value, op);
+    return predicate && exact(comparisonNulls(
+      predicate, column, op, nullSafe, binding.checkConstraint,
+    ));
+  }
   const bound = comparable(scope, value, op);
   if (bound === undefined) {
     return;
   }
   const comparison: TranslatedPredicate = { op, column, value: bound };
-  if (op !== 'neq') {
-    return exact(
-      binding.checkConstraint && !nullSafe
-        ? passNull(comparison, column)
-        : comparison,
-    );
-  }
-  if (binding.checkConstraint && !nullSafe) {
-    return exact(passNull(comparison, column));
-  }
-  return exact({
-    op: nullSafe ? 'or' : 'and',
-    predicates: [{ op: nullSafe ? 'is-null' : 'not-null', column }, comparison],
-  });
+  return exact(comparisonNulls(
+    comparison, column, op, nullSafe, binding.checkConstraint,
+  ));
 }
 
 function translateNode(

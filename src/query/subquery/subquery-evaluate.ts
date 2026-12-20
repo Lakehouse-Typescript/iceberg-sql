@@ -235,5 +235,8 @@ export async function prepareAggregateCallSubqueries(
     }
     await prepareSubqueriesInExpression(argument, row, context);
   }
+  for (const { by } of call.withinGroup ?? []) {
+    await prepareSubqueriesInExpression(by, row, context);
+  }
   return true;
 }

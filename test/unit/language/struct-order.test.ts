@@ -65,7 +65,7 @@ test('binds Iceberg struct field order through structs, lists, and map keys', ()
       kind: 'list',
       elements: [struct([['quantity', 2], ['sku', 'a']]), 'unchanged'],
     }],
-    ['profile', struct([['age', 30], ['name', 'Ada']])],
+    ['profile', struct([['age', 30], ['name', 'User01']])],
     ['id', 7n],
   ]);
   const bind = bindStructOrder(person);

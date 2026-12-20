@@ -36,8 +36,25 @@ import {
   parseJsonPath,
   variantAtPath,
 } from '../values/variant.ts';
+import { schemaOfVariant } from '../values/variant-schema.ts';
 
 const variant = new Set<SqlType>(['variant', 'unknown']);
+
+function schemaOfVariantCall(
+  name: string, args: readonly SqlType[],
+): ScalarCall {
+  arity(name, args, 1);
+  requireType(name, args, variant, 'VARIANT');
+  return strict('string', ([value]) => {
+    if (
+      value === undefined || typeof value !== 'object' ||
+      value.kind !== 'variant'
+    ) {
+      throw invalidArgument('SCHEMA_OF_VARIANT expects a VARIANT');
+    }
+    return schemaOfVariant(value);
+  });
+}
 const jsonSerializable = new Set<SqlType>([
   'struct', 'list', 'map', 'variant', 'unknown',
 ]);
@@ -75,6 +92,8 @@ export function jsonScalarCall(
   literalArgs?: readonly (string | undefined)[],
 ): ScalarCall | undefined {
   switch (name) {
+    case 'schema_of_variant':
+      return schemaOfVariantCall(name, args);
     case 'parse_json':
       arity(name, args, 1);
       requireType(name, args, stringArgumentTypes, 'string');

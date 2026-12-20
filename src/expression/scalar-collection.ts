@@ -1,7 +1,8 @@
-import { invalidArgument } from '../shared/errors.ts';
+import { invalidArgument, SqlError } from '../shared/errors.ts';
 import { signed32Bits } from '../values/constants.ts';
 import {
   exactInteger,
+  equal,
   isList,
   isMap,
   signedInteger,
@@ -14,6 +15,43 @@ import {
   strict,
 } from './scalar-signature.ts';
 import type { ScalarCall } from './scalar-signature.ts';
+
+export function collectionElementAt(
+  name: 'element_at' | 'try_element_at',
+  args: readonly SqlType[],
+): ScalarCall {
+  arity(name, args, 2);
+  const collection = args[0] ?? 'unknown';
+  requireType(
+    name, [collection], new Set(['list', 'map', 'unknown']), 'array or map',
+  );
+  if (collection === 'list') {
+    requireType(name, args.slice(1), integerArgumentTypes, 'integer index');
+  }
+  return strict('unknown', ([value, index]) => {
+    if (value !== undefined && isList(value)) {
+      if (typeof index !== 'number' && typeof index !== 'bigint') {
+        throw invalidArgument(`${name.toUpperCase()} expects an integer index`);
+      }
+      const position = exactInteger(index);
+      if (position === 0n) {
+        throw new SqlError(
+          'INVALID_ARRAY_INDEX',
+          `${name.toUpperCase()} uses a nonzero, 1-based index`,
+        );
+      }
+      const length = BigInt(value.elements.length);
+      const offset = position > 0n ? position - 1n : length + position;
+      return offset < 0n || offset >= length
+        ? null : value.elements[Number(offset)] ?? null;
+    }
+    if (value !== undefined && isMap(value) && index !== undefined) {
+      const entry = value.entries.find(([key]) => equal(key, index) === true);
+      return entry?.[1] ?? null;
+    }
+    throw invalidArgument(`${name.toUpperCase()} expects an array or map`);
+  });
+}
 
 export function collectionLength(
   name: 'array_length' | 'cardinality',

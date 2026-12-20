@@ -422,6 +422,18 @@ export abstract class ExpressionParser extends TokenParser {
   }
 
   #typedLiteral(token: Token): Expr | undefined {
+    const hex = this.peek(1);
+    if (this.has('x') && hex.kind === 'string' && token.end === hex.offset) {
+      if (!/^[0-9a-f]*$/iu.test(hex.text)) {
+        this.error('Invalid hexadecimal binary literal');
+      }
+      this.position += 2;
+      return {
+        type: 'call',
+        function: { name: 'unhex' },
+        args: [{ type: 'string', value: hex.text }],
+      };
+    }
     if (this.has('date') && this.peek(1).kind === 'string') {
       const { text: value } = this.peek(1);
       this.position += 2;

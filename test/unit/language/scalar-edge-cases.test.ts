@@ -1235,14 +1235,14 @@ test('converts JSON schemas to SQL values and nulls invalid fields', () => {
     fromJsonFieldType && typeof fromJsonFieldType === 'object' &&
       fromJsonFieldType.type === 'struct',
   );
-  const json = '{"id":"7","name":"Ada","tags":[1,null],"at":' +
+  const json = '{"id":"7","name":"User01","tags":[1,null],"at":' +
     '"12:34:56.125","data":"AQI=","uid":' +
     '"A0B1C2D3-E4F5-6789-ABCD-0123456789AB",' +
     '"amount":1.2300,"doc":{"x":1}}';
   const converted = fromJsonValue(JSON.parse(json), schema);
   assert.deepEqual(converted, orderedStruct([
     ['id', 7],
-    ['name', 'Ada'],
+    ['name', 'User01'],
     ['tags', { kind: 'list', elements: ['1', null] }],
     ['at', time(45_296_125_000n)],
     ['data', binary(Uint8Array.of(1, 2))],

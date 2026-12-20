@@ -6,7 +6,43 @@ interface ScanBudget {
   rows: number;
 }
 
+interface JoinBudget {
+  readonly limit: number;
+  comparisons: number;
+}
+
 const scanBudgets = new WeakMap<AbortSignal, ScanBudget>();
+const joinBudgets = new WeakMap<AbortSignal, JoinBudget>();
+
+export function setJoinBudget(signal: AbortSignal, limit: number): void {
+  joinBudgets.set(signal, { limit, comparisons: 0 });
+}
+
+export function inheritJoinBudget(
+  signal: AbortSignal,
+  parent?: AbortSignal,
+): void {
+  const budget = parent && joinBudgets.get(parent);
+  if (budget) {
+    joinBudgets.set(signal, budget);
+  }
+}
+
+export function recordJoinComparison(signal?: AbortSignal): void {
+  const budget = signal && joinBudgets.get(signal);
+  if (!budget) {
+    return;
+  }
+  const actual = budget.comparisons + 1;
+  if (actual > budget.limit) {
+    throw new SqlLimitError(
+      'maxJoinComparisons', budget.limit, actual,
+      `Joins or expansions exceeded their comparison limit of ${budget.limit}`,
+      'Join',
+    );
+  }
+  budget.comparisons = actual;
+}
 
 export function setScanBudget(signal: AbortSignal, limit: number): void {
   scanBudgets.set(signal, { limit, rows: 0 });

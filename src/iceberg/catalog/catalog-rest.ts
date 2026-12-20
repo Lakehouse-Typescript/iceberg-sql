@@ -1,7 +1,7 @@
-import { isWholeHistoryMetadataTable } from '../scan/metadata-table-source.ts';
 import { runWithAbortSignal } from '../../shared/abortable.ts';
 import { catalogListings } from './catalog-listing.ts';
 import { abortableViews } from './catalog-views.ts';
+import { restMetadataScan } from './catalog-rest-metadata.ts';
 import type {
   AppendDraft,
   PublishedTable,
@@ -68,6 +68,7 @@ function wrapRead(
     published
       ? (latest ??= await catalog.loadTable(id, { signal }))
       : original;
+  const scanMetadata = restMetadataScan(catalog, id, original, published);
   return {
     schema: currentSchema(published?.metadata) ?? original.schema,
     metadata: published?.metadata ?? original.metadata,
@@ -115,28 +116,7 @@ function wrapRead(
         return run.bind(table)<T>(selection, program, input, observers);
       },
     }),
-    ...(catalog.scanMetadata && {
-      scanMetadata(name, settings) {
-        const scan = requireValue(
-          catalog.scanMetadata,
-          'Missing REST metadata reader',
-        );
-        const selection = settings ?? {};
-        if (
-          !isWholeHistoryMetadataTable(name) && readsEmptySnapshot(selection)
-        ) {
-          return (async function* () {})();
-        }
-        return scan.call(
-          catalog,
-          id,
-          name,
-          isWholeHistoryMetadataTable(name)
-            ? selection
-            : selectPublishedSnapshot(selection),
-        );
-      },
-    }),
+    ...(scanMetadata && { scanMetadata }),
     ...(catalog.scanAppends && {
       scanAppends(settings) {
         const scan = requireValue(

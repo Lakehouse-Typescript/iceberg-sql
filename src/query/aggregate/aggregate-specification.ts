@@ -29,6 +29,7 @@ export type {
 } from './aggregate-specification-types.ts';
 import { aggregateKernel } from './aggregate-kernels.ts';
 import { statisticsArity } from './aggregate-statistics.ts';
+import { orderedStringSpecification } from './ordered-string-aggregate.ts';
 import { hashKey, keyPart, rowKey, truth } from '../../values/values.ts';
 import type { HashKey, SqlType } from '../../values/values.ts';
 import { isIntervalType } from '../../values/interval.ts';
@@ -456,6 +457,9 @@ export function specification(
     aggregateName(call.function.name),
     `Unknown aggregate: ${label}`,
   );
+  if (name === 'listagg') {
+    return orderedStringSpecification(call, context);
+  }
   const { star, ordered, operands, input } = bindArguments(
     call,
     name,

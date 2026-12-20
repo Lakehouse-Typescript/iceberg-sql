@@ -383,7 +383,18 @@ export class SessionPlanner {
     name: IcebergMetadataTable,
   ): RuntimeTableProvider | undefined {
     const parent = this.#tables.get(registeredTableKey(schema));
-    return parent && this.#snapshotProvider(parent).metadataTable?.(name);
+    const snapshot = parent && this.#snapshotProvider(parent);
+    if (!snapshot?.metadataTable) {
+      return;
+    }
+    const metadata = snapshot.metadataTable(name);
+    if (!metadata) {
+      throw new SqlError(
+        'UNSUPPORTED_FEATURE',
+        `Metadata table ${schema}.${name} is unavailable for this table`,
+      );
+    }
+    return metadata;
   }
 
   from(

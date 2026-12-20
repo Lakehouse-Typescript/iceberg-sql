@@ -1,6 +1,6 @@
 import { SqlLimitError } from './limits.ts';
 import type { ResolvedSqlLimits } from './limits.ts';
-import { setScanBudget } from './query-limits.ts';
+import { setJoinBudget, setScanBudget } from './query-limits.ts';
 import type { SqlFile, SqlRow, SqlValue } from '../values/values.ts';
 import { memoryEstimateBytes } from './memory-estimates.ts';
 import {
@@ -29,12 +29,14 @@ export function hasExplicitWorkingMemoryLimit(signal?: AbortSignal): boolean {
 export function executionSignal(
   signal: AbortSignal | undefined,
   {
+    maxJoinComparisons,
     maxWorkingMemoryBytes,
     maxScannedRows,
     hasExplicitWorkingMemoryLimit,
   }: ResolvedSqlLimits,
 ) {
-  if (maxWorkingMemoryBytes === undefined && maxScannedRows === undefined) {
+  if (maxWorkingMemoryBytes === undefined && maxScannedRows === undefined &&
+    maxJoinComparisons === undefined) {
     return signal;
   }
   const scoped = linkAbortSignal(signal);
@@ -50,6 +52,9 @@ export function executionSignal(
   }
   if (maxScannedRows !== undefined) {
     setScanBudget(scoped, maxScannedRows);
+  }
+  if (maxJoinComparisons !== undefined) {
+    setJoinBudget(scoped, maxJoinComparisons);
   }
   return scoped;
 }
@@ -208,6 +213,8 @@ export function valueBytes(value: SqlValue): number {
   }
   switch (value.kind) {
     case 'binary':
+    case 'geometry':
+    case 'geography':
       return containerBytes + value.bytes.byteLength;
     case 'variant':
       return containerBytes +

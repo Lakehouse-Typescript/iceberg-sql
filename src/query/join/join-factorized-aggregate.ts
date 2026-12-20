@@ -6,6 +6,7 @@ import type {
 } from '../../query-plan/plan.ts';
 import { requireValue } from '../../shared/require-value.ts';
 import { memoryEstimateBytes } from '../../runtime/memory-estimates.ts';
+import { recordJoinComparison } from '../../runtime/query-limits.ts';
 import {
   hashKey,
   rowKey,
@@ -280,6 +281,7 @@ async function summarizeJoinSide(
 function* matchingGroups(
   leftGroups: FactorizedGroups,
   rightGroups: FactorizedGroups,
+  signal?: AbortSignal,
 ): Generator<SummaryPair, void, unknown> {
   for (const [key, byLeft] of leftGroups) {
     const byRight = rightGroups.get(key);
@@ -288,6 +290,7 @@ function* matchingGroups(
     }
     for (const left of byLeft.values()) {
       for (const right of byRight.values()) {
+        recordJoinComparison(signal);
         yield { left, right };
       }
     }
@@ -378,8 +381,11 @@ export function factorizedAggregateRows(plan: JoinExecutionPlan) {
           plan, layout, memory, signal,
         );
         let emitted = 0;
-        for (const pair of matchingGroups(summaries.left, summaries.right)) {
+        for (const pair of matchingGroups(
+          summaries.left, summaries.right, signal,
+        )) {
           for (const row of expandedRows(layout, pair)) {
+            recordJoinComparison(signal);
             yield row;
             if (signal && ++emitted % cooperativeYieldInterval === 0 &&
               cooperativeYieldsEnabled(signal)) {
@@ -448,7 +454,9 @@ export function factorizedAggregateGroups(plan: JoinExecutionPlan) {
         );
         const results = new Map<HashKey, FactorizedResult>();
         let visited = 0;
-        for (const pair of matchingGroups(summaries.left, summaries.right)) {
+        for (const pair of matchingGroups(
+          summaries.left, summaries.right, signal,
+        )) {
           addResultPair(results, layout, pair, memory);
           if (signal && ++visited % cooperativeYieldInterval === 0 &&
             cooperativeYieldsEnabled(signal)) {

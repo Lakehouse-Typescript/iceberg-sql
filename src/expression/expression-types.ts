@@ -215,6 +215,13 @@ function nativeCallFieldType(
   if (name === 'array_remove') {
     return expressionFieldType(argument, context);
   }
+  if (name === 'element_at' || name === 'try_element_at') {
+    const collection = icebergNestedType(
+      expressionFieldType(argument, context),
+    );
+    if (collection?.type === 'list') {return collection.element;}
+    if (collection?.type === 'map') {return collection.value;}
+  }
   if (name === 'reverse') {
     const field = expressionFieldType(argument, context);
     return icebergNestedType(field)?.type === 'list' ? field : undefined;
@@ -274,7 +281,9 @@ function complexFieldType(
   return type ? icebergColumn({ name, type }).type : 'unknown';
 }
 
-function callType(expression: ExprCall, typeOf: TypeOf): SqlType {
+function callType(
+  expression: ExprCall, typeOf: TypeOf, context: ExpressionContext,
+): SqlType {
   if (expression.timestampFallback !== undefined) { return 'timestamptz'; }
   const name = expression.function.name;
   if (name === 'grouping') {
@@ -297,7 +306,7 @@ function callType(expression: ExprCall, typeOf: TypeOf): SqlType {
     return aggregateResult(aggregate, input);
   }
   if (!expression.over) {
-    return scalarCall(
+    const scalar = scalarCall(
       name,
       expression.args.map(typeOf),
       undefined,
@@ -305,7 +314,12 @@ function callType(expression: ExprCall, typeOf: TypeOf): SqlType {
       expression.args.map((argument) =>
         argument.type === 'string' ? argument.value : undefined,
       ),
-    )?.type ?? 'unknown';
+    );
+    if (name === 'element_at' || name === 'try_element_at') {
+      const field = nativeCallFieldType(expression, context);
+      return field ? icebergColumn({ name: '', type: field }).type : 'unknown';
+    }
+    return scalar?.type ?? 'unknown';
   }
   if (['row_number', 'rank', 'dense_rank', 'ntile'].includes(name)) {
     return 'integer';
@@ -452,7 +466,7 @@ function computeExpressionType(
     case 'cast':
       return castType(expression.to.name);
     case 'call':
-      return callType(expression, typeOf);
+      return callType(expression, typeOf, context);
     case 'binary':
       return binaryType(expression, typeOf);
     case 'unary':

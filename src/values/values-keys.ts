@@ -19,6 +19,11 @@ function assertKeyValue(value: SqlValue): void {
   if (hasKind(value, 'file')) {
     throw invalidArgument('FILE values cannot be used as keys');
   }
+  if (hasKind(value, 'geometry') || hasKind(value, 'geography')) {
+    throw invalidArgument(
+      `${value.kind.toUpperCase()} values cannot be used as keys`,
+    );
+  }
 }
 
 export function keyPart(value: SqlValue): string {

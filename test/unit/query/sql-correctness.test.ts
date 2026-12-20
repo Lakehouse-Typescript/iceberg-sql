@@ -742,13 +742,15 @@ test('projects nested join references from their root columns', async () => {
   ];
   const db = new SqlSession().register(
     'people',
-    memorySource(columns, [[1, { kind: 'struct', fields: { city: 'Paris' } }]]),
+    memorySource(columns, [
+      [1, { kind: 'struct', fields: { city: 'City12' } }],
+    ]),
   );
   const result = await db.query(
     'SELECT o.addr.city FROM people o JOIN (VALUES (1)) i(id) ' +
       'ON o.id = i.id',
   );
-  assert.deepEqual(result.rows, [['Paris']]);
+  assert.deepEqual(result.rows, [['City12']]);
 });
 
 test('named joins expose shared keys first and keep each qualified key through outer joins', async () => {

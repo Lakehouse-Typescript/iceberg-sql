@@ -250,6 +250,12 @@ function mapExpression(
       return {
         ...expression,
         args: expression.args.map(map),
+        ...(expression.withinGroup && {
+          withinGroup: expression.withinGroup.map((item) => ({
+            ...item,
+            by: map(item.by),
+          })),
+        }),
         ...(expression.filter && { filter: map(expression.filter) }),
         ...(expression.over && {
           over: {

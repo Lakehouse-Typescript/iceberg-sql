@@ -66,7 +66,7 @@ test('rejects write statements on read-only session methods', async () => {
   const db = new SqlSession();
   await assert.rejects(db.explain('CREATE TABLE items (id INT)'), {
     sqlCode: 'INVALID_OPERATION',
-    message: 'Expected one read-only SQL statement',
+    message: /Expected one read-only SQL statement.*execute/,
   });
   await assert.rejects(db.explainAnalyze('DELETE FROM items'), {
     sqlCode: 'INVALID_OPERATION',

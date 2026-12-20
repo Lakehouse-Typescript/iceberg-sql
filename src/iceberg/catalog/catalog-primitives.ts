@@ -9,6 +9,7 @@ import {
 } from '../../values/constants.ts';
 import type { DataType } from '../../parser/ast.ts';
 import { isTimestampType } from '../../values/temporal-types.ts';
+import { icebergSpatialType } from '../../values/spatial.ts';
 
 const icebergFileNestedFieldIdCount = 6;
 
@@ -30,10 +31,17 @@ export type IcebergSqlPrimitive =
   | 'timestamptz_ns'
   | 'string'
   | `fixed[${number}]`
+  | `${'geometry' | 'geography'}(${string})`
   | `decimal(${number},${number})`;
 
 function icebergSpecialType({ name, modifiers }: DataType):
   IcebergSqlPrimitive | undefined {
+  if (name === 'geometry' || name === 'geography') {
+    if (modifiers && modifiers.length !== 1) {
+      throw invalidArgument(`${name} expects one SRID`);
+    }
+    return icebergSpatialType(name, modifiers?.[0] ?? 4326);
+  }
   if (name === 'decimal' || name === 'numeric') {
     return icebergDecimal(modifiers);
   }

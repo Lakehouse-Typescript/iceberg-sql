@@ -1,6 +1,8 @@
 export type {
   Decimal,
   SqlBinary,
+  SqlGeometry,
+  SqlGeography,
   SqlDate,
   SqlTime,
   SqlVariant,

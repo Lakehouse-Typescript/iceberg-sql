@@ -34,6 +34,7 @@ function caseExpressionChildren(
 function callExpressionChildren(expression: ExprCall): readonly Expr[] {
   return [
     ...expression.args,
+    ...(expression.withinGroup ?? []).map(({ by }) => by),
     ...(expression.filter ? [expression.filter] : []),
     ...windowExpressions(expression.over),
   ];

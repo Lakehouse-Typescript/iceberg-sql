@@ -137,6 +137,14 @@ function arrayItems(value: Uint8Array): readonly Uint8Array[] {
   return items;
 }
 
+export function variantObjectMembers(input: SqlVariant, value: Uint8Array) {
+  return objectMembers(value, dictionary(input.metadata));
+}
+
+export function variantArrayItems(value: Uint8Array) {
+  return arrayItems(value);
+}
+
 function getArrayItem(
   value: Uint8Array,
   wanted: number,

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { memorySource, SqlSession } from '../../../src/index.ts';
+import { icebergSource, memorySource, SqlSession } from '../../../src/index.ts';
 import type {
   SqlCatalogTable,
   SqlCatalogView,
@@ -714,6 +714,23 @@ test('resolves repeated catalog table references with a single load', async () =
       'JOIN lake.default.events b ON a.id = b.id',
   )).rows, [[7]]);
   assert.equal(loads, 1);
+});
+
+test('reports unavailable metadata scans for registered Iceberg tables', async () => {
+  const source = icebergSource({
+    schema: { fields: [{ name: 'id', type: 'long' }] },
+    metadata: { 'current-snapshot-id': 1n },
+    async *scanColumns() {},
+  });
+  const db = new SqlSession().register('orders', source);
+  await assert.rejects(
+    db.query('SELECT * FROM orders.snapshots'),
+    { sqlCode: 'UNSUPPORTED_FEATURE' },
+  );
+  await assert.rejects(
+    db.query('SELECT * FROM missing.snapshots'),
+    { sqlCode: 'TABLE_NOT_FOUND' },
+  );
 });
 
 test('resolves metadata table suffixes against registered and physical tables', async () => {

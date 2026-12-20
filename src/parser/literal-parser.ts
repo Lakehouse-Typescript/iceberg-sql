@@ -226,6 +226,18 @@ export abstract class LiteralParser extends ExpressionParser {
       args = this.has(')') ? [] : this.list(() => this.expression());
     }
     this.expect(')');
+    let withinGroup: OrderBy[] | undefined;
+    if (this.take('within')) {
+      if (name.name !== 'listagg' && name.name !== 'string_agg') {
+        this.error('WITHIN GROUP requires LISTAGG or STRING_AGG');
+      }
+      this.expect('group');
+      this.expect('(');
+      this.expect('order');
+      this.expect('by');
+      withinGroup = this.list(() => this.orderBy());
+      this.expect(')');
+    }
     let filter: Expr | undefined;
     if (this.take('filter')) {
       this.expect('(');
@@ -244,6 +256,7 @@ export abstract class LiteralParser extends ExpressionParser {
         function: name,
         args,
         distinct,
+        withinGroup,
         filter,
         ignoreNulls,
       };
@@ -254,6 +267,7 @@ export abstract class LiteralParser extends ExpressionParser {
       function: name,
       args,
       distinct,
+      withinGroup,
       filter,
       over,
       ignoreNulls,

@@ -48,6 +48,7 @@ import {
 } from '../../values/values.ts';
 import { valueBytes, workingMemory } from '../../runtime/working-memory.ts';
 import type { MemoryReservation } from '../../runtime/working-memory.ts';
+import { countEquiJoin } from './join-cardinality.ts';
 
 export interface JoinExecutionPlan {
   readonly left: Relation;
@@ -365,6 +366,7 @@ async function prepare(
 }
 
 export function executeJoin(plan: JoinExecutionPlan) {
+  const countRows = countEquiJoin(plan);
   const defaultProbe = plan.defaultBuildRight ? plan.left : plan.right;
   const operator = hasHashKeys(plan.keys, plan.leftKeyExpressions)
     ? 'HashJoin'
@@ -451,6 +453,7 @@ export function executeJoin(plan: JoinExecutionPlan) {
     }
   }
   return {
+    ...(countRows && { countRows }),
     ...(batches && { batches }),
     ...(factorizedRows && { factorizedAggregateRows: factorizedRows }),
     ...(factorizedGroups && {

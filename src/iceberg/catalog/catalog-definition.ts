@@ -4,8 +4,12 @@ import {
   defaultIcebergFormatVersion,
   fileAndConstraintsFormatVersion,
   isSupportedIcebergFormatVersion,
+  spatialFormatVersion,
 } from '../format-version.ts';
 import { icebergNestedType } from '../scan/read-values.ts';
+import {
+  icebergSpatialKind, icebergSpatialSrid,
+} from '../../values/spatial.ts';
 import { icebergTypedPrimitive } from './catalog-primitives.ts';
 import type { IcebergSqlPrimitive } from './catalog-primitives.ts';
 import {
@@ -124,6 +128,12 @@ export function icebergType(
   next = ids(),
   formatVersion = defaultIcebergFormatVersion,
 ): IcebergSqlColumnType {
+  if (
+    (type.name === 'geometry' || type.name === 'geography') &&
+    formatVersion < spatialFormatVersion
+  ) {
+    throw invalidArgument('Spatial columns require Iceberg format version 3');
+  }
   if (type.fields) {
     validateFieldNames(type.fields);
     return {
@@ -213,6 +223,10 @@ export function partitionField(
 }
 
 function sqlTypeForNative(native: string): DataType {
+  const spatial = icebergSpatialKind(native);
+  if (spatial) {
+    return { name: spatial, modifiers: [icebergSpatialSrid(native)] };
+  }
   const fixed = /^fixed\[\s*(\d+)\s*\]$/.exec(native);
   if (fixed) {
     return { name: 'fixed', modifiers: [Number(fixed[1])] };
@@ -289,7 +303,25 @@ function inferredColumn(
         ' with an explicit cast or column definition',
     );
   }
+  if (type === 'geometry' || type === 'geography') {
+    throw invalidArgument(
+      `Specify a fixed spatial SRID for CREATE TABLE AS column ${name}`,
+    );
+  }
   return icebergTypedPrimitive({ name: type }, next);
+}
+
+function containsSpatial(type: IcebergSqlColumnType): boolean {
+  if (typeof type === 'string') {
+    return icebergSpatialKind(type) !== undefined;
+  }
+  if (type.type === 'struct') {
+    return type.fields.some(({ type: field }) => containsSpatial(field));
+  }
+  if (type.type === 'list') {
+    return containsSpatial(type.element);
+  }
+  return containsSpatial(type.key) || containsSpatial(type.value);
 }
 
 function containsFile(type: IcebergSqlColumnType): boolean {
@@ -342,6 +374,10 @@ export function tableDefinition(
   }
   validateFieldNames(fields);
   const hasFile = fields.some(({ type }) => containsFile(type));
+  if (formatVersion < spatialFormatVersion &&
+    fields.some(({ type }) => containsSpatial(type))) {
+    throw invalidArgument('Spatial columns require Iceberg format version 3');
+  }
   if (formatVersion < fileAndConstraintsFormatVersion && hasFile) {
     throw invalidArgument('FILE columns require Iceberg format version 4');
   }

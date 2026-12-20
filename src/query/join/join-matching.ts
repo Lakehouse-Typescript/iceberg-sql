@@ -14,6 +14,7 @@ import {
   cooperativeYieldInterval,
   cooperativeYieldsDisabled,
 } from '../../runtime/cooperative.ts';
+import { recordJoinComparison } from '../../runtime/query-limits.ts';
 import { requireValue } from '../../shared/require-value.ts';
 import {
   hashKey,
@@ -103,18 +104,15 @@ interface MatchVisitState {
   visited: number;
 }
 
-async function visitAsyncWork(
+function visitWorkDue(
   signal: AbortSignal | undefined,
   state: MatchVisitState,
-): Promise<void> {
+): boolean {
   if (!signal || ++state.visited % cooperativeYieldInterval !== 0) {
-    return;
+    return false;
   }
-  if (cooperativeYieldsDisabled(signal)) {
-    signal.throwIfAborted();
-  } else {
-    await cooperativeYield(signal);
-  }
+  signal.throwIfAborted();
+  return !cooperativeYieldsDisabled(signal);
 }
 
 function* syncLeftOnlyRow(
@@ -154,14 +152,20 @@ async function* asyncLeftOnlyRow(
   let matched: SqlRow | undefined;
   if (Array.isArray(candidates)) {
     for (const entry of candidates) {
-      await visitAsyncWork(signal, state);
+      if (visitWorkDue(signal, state)) {
+        await cooperativeYield(signal);
+      }
+      recordJoinComparison(signal);
       matched = match(row, entry);
       if (matched) {
         break;
       }
     }
   } else if (candidates) {
-    await visitAsyncWork(signal, state);
+    if (visitWorkDue(signal, state)) {
+      await cooperativeYield(signal);
+    }
+    recordJoinComparison(signal);
     matched = match(row, candidates, reusableProbe);
   }
   if (plan.type === 'SEMI JOIN' ? matched : !matched) {
@@ -176,6 +180,22 @@ function* syncRows(
   for (const row of rows) {
     yield* matchRow(row);
   }
+}
+
+async function* asyncRows(
+  rows: RowBatch,
+  matchRow: (row: SqlRow) => AsyncIterable<SqlRow, unknown, unknown>,
+  signal: AbortSignal | undefined,
+  state: MatchVisitState,
+): AsyncGenerator<SqlRow, void, unknown> {
+  signal?.throwIfAborted();
+  for await (const row of rows) {
+    if (visitWorkDue(signal, state)) {
+      await cooperativeYield(signal);
+    }
+    yield* matchRow(row);
+  }
+  signal?.throwIfAborted();
 }
 
 export function matchesRows(
@@ -257,7 +277,10 @@ export function matchesRows(
     let matched = false;
     if (Array.isArray(candidates)) {
       for (const entry of candidates) {
-        await visitAsyncWork(signal, state);
+        if (visitWorkDue(signal, state)) {
+          await cooperativeYield(signal);
+        }
+        recordJoinComparison(signal);
         const output = match(row, entry);
         if (output) {
           matched = true;
@@ -265,7 +288,10 @@ export function matchesRows(
         }
       }
     } else if (candidates) {
-      await visitAsyncWork(signal, state);
+      if (visitWorkDue(signal, state)) {
+        await cooperativeYield(signal);
+      }
+      recordJoinComparison(signal);
       const output = match(row, candidates, probe.reusableRows);
       if (output) {
         matched = true;
@@ -276,19 +302,9 @@ export function matchesRows(
       yield project(combine(row, nullBuild));
     }
   }
-  async function* asyncRows(
-    rows: RowBatch,
-  ): AsyncGenerator<SqlRow, void, unknown> {
-    signal?.throwIfAborted();
-    for await (const row of rows) {
-      await visitAsyncWork(signal, state);
-      yield* matchedRow(row);
-    }
-    signal?.throwIfAborted();
-  }
   return (rows: RowBatch): RowBatch => {
     if (signal || isAsyncIterable(rows)) {
-      return asyncRows(rows);
+      return asyncRows(rows, matchedRow, signal, state);
     }
     return syncRows(rows, syncMatchedRow);
   };
@@ -366,7 +382,9 @@ async function* asyncMatchColumns(
   const state: MatchVisitState = { visited: 0 };
   signal.throwIfAborted();
   for (let row = 0; row < rowCount; row++) {
-    await visitAsyncWork(signal, state);
+    if (visitWorkDue(signal, state)) {
+      await cooperativeYield(signal);
+    }
     const value = key.get(row);
     if (value === null) {
       continue;
@@ -377,7 +395,10 @@ async function* asyncMatchColumns(
     }
     if (Array.isArray(candidates)) {
       for (const entry of candidates) {
-        await visitAsyncWork(signal, state);
+        if (visitWorkDue(signal, state)) {
+          await cooperativeYield(signal);
+        }
+        recordJoinComparison(signal);
         const output = columnMatch
           ? columnMatch(vectors, row, value, entry)
           : match(
@@ -391,6 +412,7 @@ async function* asyncMatchColumns(
         }
       }
     } else {
+      recordJoinComparison(signal);
       const output = columnMatch
         ? columnMatch(vectors, row, value, candidates)
         : match(

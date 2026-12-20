@@ -20,7 +20,9 @@ import {
   scopeSubqueryMemory,
   workingMemory,
 } from '../runtime/working-memory.ts';
-import { inheritScanBudget } from '../runtime/query-limits.ts';
+import {
+  inheritJoinBudget, inheritScanBudget,
+} from '../runtime/query-limits.ts';
 import { memoryEstimateBytes } from '../runtime/memory-estimates.ts';
 import type { MemoryReservation } from '../runtime/working-memory.ts';
 import {
@@ -123,6 +125,7 @@ async function* recursiveRound(
   const scoped = linkAbortSignal(signal);
   inheritWorkingMemory(scoped, signal);
   inheritScanBudget(scoped, signal);
+  inheritJoinBudget(scoped, signal);
   inheritProfile(scoped, signal);
   const release = scopeSubqueryMemory(scoped);
   try {

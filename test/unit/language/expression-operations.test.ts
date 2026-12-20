@@ -97,7 +97,7 @@ test('infers Iceberg field types for native collection constructors', () => {
   );
   assert.deepEqual(
     expressionFieldType(
-      parsedExpression("named_struct('id', 1, 'name', 'Ada')"), context,
+      parsedExpression("named_struct('id', 1, 'name', 'User01')"), context,
     ),
     {
       type: 'struct',

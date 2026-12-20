@@ -48,6 +48,10 @@ function projectedColumnBatches(
 export { expandColumns, selectedName, queryBound } from './select-shaping.ts';
 export type { SelectInput } from './select-planner.ts';
 
+function countSource({ countRows, residual, source }: SelectInput) {
+  return countRows ?? (!residual.length ? source.countRows : undefined);
+}
+
 function countOnly(
   selection: PreparedSelect,
   countRows: ReadCount | undefined,
@@ -106,7 +110,7 @@ export function selectRelation(
   includeEmptyAggregate: boolean,
   maxStringLength: number,
 ): Relation {
-  const { source, residual, wholeWherePushed, countRows } = input;
+  const { source, residual, wholeWherePushed } = input;
   const selection = prepareSelect(
     statement,
     source,
@@ -115,7 +119,7 @@ export function selectRelation(
     subqueries,
     maxStringLength,
   );
-  const quickCount = countOnly(selection, countRows);
+  const quickCount = countOnly(selection, countSource(input));
   if (quickCount) {
     return quickCount;
   }

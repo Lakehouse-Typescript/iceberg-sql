@@ -47,6 +47,7 @@ export interface Relation {
   readonly plan: PlanStep;
   readonly supportsRuntimeFilter?: boolean | undefined;
   readonly exposesDecimalCoefficients?: boolean | undefined;
+  readonly countRows?: ReadCount | undefined;
   rows(
     signal?: AbortSignal,
     runtimeFilters?: RuntimeFilters,

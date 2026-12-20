@@ -55,7 +55,9 @@ function comparisonType(
 ): SqlType | undefined {
   if (
     left === 'variant' || right === 'variant' ||
-    left === 'file' || right === 'file'
+    left === 'file' || right === 'file' ||
+    left === 'geometry' || right === 'geometry' ||
+    left === 'geography' || right === 'geography'
   ) {
     return;
   }

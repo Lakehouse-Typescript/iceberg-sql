@@ -296,11 +296,26 @@ function updateMutation(
     );
   }
   const where = request.where;
+  let fixed: IcebergRow | undefined;
+  const update: NativeUpdate = request.constant
+    ? () => {
+        if (!fixed) {
+          const patch = nativePatch(request.update([]), native);
+          if (Object.values(patch).every((value) =>
+            value === null || typeof value !== 'object'
+          )) {
+            fixed = patch;
+          }
+          return { ...patch };
+        }
+        return { ...fixed };
+      }
+    : (row) => nativePatch(request.update(sql(row)), native);
   return table.updateWhere(
     where.op === 'runtime'
       ? { op: 'runtime', evaluate: (row) => where.evaluate(sql(row)) }
       : requireIcebergPredicate(where),
-    (row) => nativePatch(request.update(sql(row)), native),
+    update,
     {
       ...writeOptions,
       ...(request.columnFiles === undefined

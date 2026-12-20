@@ -92,6 +92,7 @@ export type {
 export {
   writableIcebergSource,
 } from './iceberg/write/writable-table-source.ts';
+export { toIcebergValues } from './iceberg/write/result-values.ts';
 export type {
   IcebergAppendTable,
 } from './iceberg/write/writable-table-source.ts';
@@ -132,7 +133,9 @@ export type {
   NativeRow,
   NativeUpdate,
 } from './iceberg/write/row-mutations.ts';
-export { getSqlErrorCode, SqlError, SqlSyntaxError } from './shared/errors.ts';
+export {
+  getSqlErrorCode, SqlError, SqlSyntaxError, SqlWriteModeError,
+} from './shared/errors.ts';
 export type { SqlErrorCode } from './shared/errors.ts';
 export { SqlLimitError, validateSqlLimits } from './runtime/limits.ts';
 export type { SqlLimits, SqlSessionOptions } from './runtime/limits.ts';
@@ -142,6 +145,8 @@ export {
 export type {
   Decimal,
   SqlBinary,
+  SqlGeometry,
+  SqlGeography,
   SqlFile,
   SqlDate,
   SqlTime,
@@ -154,6 +159,7 @@ export type {
   SqlValue,
 } from './values/values.ts';
 export { formatTimestamp, timestamp } from './values/timestamp.ts';
+export { geography, geometry } from './values/spatial.ts';
 export type { SqlTimestamp } from './values/timestamp.ts';
 export { formatInterval, interval } from './values/interval.ts';
 export type { SqlInterval, SqlIntervalType } from './values/interval.ts';

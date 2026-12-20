@@ -1,4 +1,6 @@
-import { invalidArgument, SqlError } from '../shared/errors.ts';
+import {
+  invalidArgument, SqlError, SqlWriteModeError,
+} from '../shared/errors.ts';
 import { parseSql } from '../parser/parse.ts';
 import type {
   Statement,
@@ -525,10 +527,7 @@ export class SqlSession {
       );
     }
     if (!isQuery(statement)) {
-      throw new SqlError(
-        'INVALID_OPERATION',
-        'Expected one read-only SQL statement',
-      );
+      throw new SqlWriteModeError();
     }
     return planner.plan(statement, parameters, new Map());
   }

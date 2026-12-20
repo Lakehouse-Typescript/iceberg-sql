@@ -1,6 +1,8 @@
 import { invalidArgument, SqlError } from '../shared/errors.ts';
 
 export interface SqlLimits {
+  /** Maximum candidate pairs or expanded elements examined per statement. */
+  readonly maxJoinComparisons?: number | undefined;
   /** Maximum recursion level per binding, counting the anchor as level 1. */
   readonly maxRecursionLevel?: number | undefined;
   /** Maximum rows produced per recursive binding, including the anchor. */
@@ -20,6 +22,7 @@ export interface SqlLimits {
 }
 
 const sqlLimitNames: readonly (keyof SqlLimits)[] = [
+  'maxJoinComparisons',
   'maxRecursionLevel',
   'maxRecursionRows',
   'maxResultRows',
@@ -90,6 +93,7 @@ const fullDefaults: Partial<Record<keyof SqlLimits, number>> = {
   maxWorkingMemoryBytes: fullWorkingMemoryBytes,
 };
 const restrictedDefaults: Partial<Record<keyof SqlLimits, number>> = {
+  maxJoinComparisons: 1_000_000,
   maxRecursionLevel: defaultRecursionLevel,
   maxSqlLength: 16_384,
   maxSqlTokens: 1_024,
@@ -148,6 +152,7 @@ export function resolveLimits(
   return {
     hasExplicitWorkingMemoryLimit:
       typeof limits?.maxWorkingMemoryBytes === 'number',
+    maxJoinComparisons: get('maxJoinComparisons'),
     maxRecursionLevel: get('maxRecursionLevel'),
     maxRecursionRows: get('maxRecursionRows') ?? defaultRecursionRows,
     maxResultRows: get('maxResultRows'),

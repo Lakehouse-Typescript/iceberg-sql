@@ -66,6 +66,18 @@ export interface SqlBinary {
   readonly bytes: Uint8Array;
 }
 
+export interface SqlGeometry {
+  readonly kind: 'geometry';
+  readonly srid: number;
+  readonly bytes: Uint8Array;
+}
+
+export interface SqlGeography {
+  readonly kind: 'geography';
+  readonly srid: number;
+  readonly bytes: Uint8Array;
+}
+
 export interface SqlVariant {
   readonly kind: 'variant';
   readonly metadata: Uint8Array;
@@ -97,6 +109,8 @@ export type SqlValue =
   | SqlDate
   | SqlTime
   | SqlBinary
+  | SqlGeometry
+  | SqlGeography
   | SqlVariant
   | SqlFile
   | SqlTimestamp
@@ -114,6 +128,8 @@ export type SqlType =
   | 'date'
   | 'time'
   | 'binary'
+  | 'geometry'
+  | 'geography'
   | 'variant'
   | 'file'
   | 'timestamp'
@@ -308,6 +324,11 @@ export function sqlString(
         return formatTime(value);
       case 'binary':
         return new TextDecoder().decode(value.bytes);
+      case 'geometry':
+      case 'geography':
+        throw invalidArgument(
+          `Cannot convert ${value.kind.toUpperCase()} to text`,
+        );
       case 'variant':
         throw invalidArgument('Cannot convert VARIANT to text');
       case 'file':

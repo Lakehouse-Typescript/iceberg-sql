@@ -15,6 +15,10 @@ import type { IcebergNestedType } from '../table-source/source.ts';
 import type { SqlType,SqlRow } from '../values/values.ts';
 import { isList, isMap, truth } from '../values/values.ts';
 import { profiled } from '../runtime/profile.ts';
+import {
+  cooperativeYield, cooperativeYieldDue,
+} from '../runtime/cooperative.ts';
+import { recordJoinComparison } from '../runtime/query-limits.ts';
 import { isLeftOnlyJoin } from '../query/join/join-type.ts';
 
 type Unnest = Extract<From, { type: 'unnest' }>;
@@ -109,6 +113,7 @@ export function unnestRelation(
     columns,
     plan: { operator: 'Unnest', detail: join, inputs: [input.plan] },
     async *rows(signal) {
+      let visited = 0;
       for await (const row of input.rows(signal)) {
         const value = evaluate(row);
         let matched = false;
@@ -131,7 +136,10 @@ export function unnestRelation(
               })();
           let ordinal = 0n;
           for (const fields of output) {
-            signal?.throwIfAborted();
+            if (cooperativeYieldDue(signal, ++visited)) {
+              await cooperativeYield(signal);
+            }
+            recordJoinComparison(signal);
             const result = [...row, ...fields];
             if (from.ordinality) {
               result.push(++ordinal);

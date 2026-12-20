@@ -366,15 +366,14 @@ export function selectStages(selection: PreparedSelect, input: SelectInput) {
         capacity === Infinity ? undefined : `retain ${capacity}`,
       )
     : undefined;
-  const partitionSort: TopNPartitionInput | undefined =
+  const boundedSort: TopNPartitionInput | undefined =
     sortStep &&
     capacity <= maxPartitionedTopNCapacity &&
     !aggregation &&
     !windows &&
     !distinct &&
     !predicate &&
-    !subqueries.size &&
-    source.runColumnPartitions
+    !subqueries.size
       ? {
           columns: source.columns,
           parameters,
@@ -384,6 +383,8 @@ export function selectStages(selection: PreparedSelect, input: SelectInput) {
           capacity,
         }
       : undefined;
+  const partitionSort = source.runColumnPartitions ? boundedSort : undefined;
+  const columnSort = Boolean(source.columnBatches && boundedSort);
   const limitStep =
     limit !== Infinity || offset
       ? wrap('Limit', `${limit}, offset ${offset}`)
@@ -398,6 +399,7 @@ export function selectStages(selection: PreparedSelect, input: SelectInput) {
     distinctStep,
     sortStep,
     partitionSort,
+    columnSort,
     limitStep,
   };
 }
