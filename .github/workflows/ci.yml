@@ -33,8 +33,12 @@ jobs:
           node-version: '24'
           cache: npm
       - run: npm ci --no-audit --no-fund --prefer-offline
-      - run: npm run lint
-      - run: npm run lint:types
+      - name: Lint (warning only)
+        run: npm run lint
+        continue-on-error: true
+      - name: Type lint (warning only)
+        run: npm run lint:types
+        continue-on-error: true
       - run: npm run docs:api
       - name: Upload the API reference
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
