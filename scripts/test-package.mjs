@@ -65,6 +65,7 @@ try {
   for (const path of required) {
     assert.ok(paths.has(path), `Missing ${path} from ${archive.filename}`);
   }
+  assert.ok(paths.has('dist/index.js.map'), 'Missing source maps');
 
   await writeFile(join(consumer, 'package.json'), '{"private":true}\n');
   await writeFile(join(consumer, 'query.mts'), `
@@ -102,7 +103,7 @@ try {
   const metadata = await readFile(manifestPath, 'utf8');
   const manifest = JSON.parse(metadata);
   assert.deepEqual(manifest.dependencies ?? {}, {
-    '@noble/hashes': '^2.4.0',
+    '@noble/hashes': '>=2.4.0',
   });
   assert.deepEqual(manifest.optionalDependencies ?? {}, {});
 
@@ -113,6 +114,18 @@ try {
   ];
   execFileSync(process.execPath, typeArgs, options);
   execFileSync(process.execPath, ['query.mjs'], options);
+  await writeFile(join(consumer, 'stack.mjs'), `
+    import { SqlSession } from 'iceberg-sql';
+    try {
+      await new SqlSession().query('SELECT * FROM missing_table');
+    } catch (error) {
+      console.log(error.stack);
+    }
+  `);
+  const stack = execFileSync(process.execPath, [
+    '--enable-source-maps', 'stack.mjs',
+  ], { cwd: consumer, encoding: 'utf8' });
+  assert.match(stack, /iceberg-sql[\\/]src[\\/].*\.ts:\d+:\d+/u);
   console.log(
     `Verified ${archive.filename} and its guides with declared dependencies.`,
   );

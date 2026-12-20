@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.8.0 — 2026-12-20
+
+- Add geometry and geography values, WKB conversion, SRID functions, and
+  Iceberg spatial type support.
+- Add ordered `LISTAGG` and `STRING_AGG`, collection element access, and
+  Iceberg-native result conversion.
+- Add a join-comparison limit and improve join, top-N, and metadata-table
+  planning.
+- Keep REST metadata scans pinned to the loaded table metadata.
+- Use lower-bound-only dependency ranges, including the Iceberg TypeScript
+  peer dependency.
+
 ## 0.7.0 — 2026-12-12
 
 ### Breaking changes

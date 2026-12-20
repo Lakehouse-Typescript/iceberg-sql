@@ -43,6 +43,7 @@ jobs:
           path: api-docs
       - run: npm test
       - run: npm run test:package
+      - run: npm run test:readme-installs
 
   node-compatibility:
     name: Node.js ${{ matrix.node }} / ${{ matrix.os }}
