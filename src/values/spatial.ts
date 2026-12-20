@@ -56,6 +56,21 @@ export function spatialSrid(kind: SpatialKind, value: number | bigint): number {
 }
 
 export function spatialValue(
+  kind: 'geometry',
+  wkb: Uint8Array,
+  srid: number | bigint,
+): SqlGeometry;
+export function spatialValue(
+  kind: 'geography',
+  wkb: Uint8Array,
+  srid: number | bigint,
+): SqlGeography;
+export function spatialValue(
+  kind: SpatialKind,
+  wkb: Uint8Array,
+  srid: number | bigint,
+): SqlGeometry | SqlGeography;
+export function spatialValue(
   kind: SpatialKind,
   wkb: Uint8Array,
   srid: number | bigint,
@@ -63,28 +78,33 @@ export function spatialValue(
   const checked = spatialSrid(kind, srid);
   validateWkb(wkb, kind === 'geography');
   const bytes = Uint8Array.from(wkb);
-  return kind === 'geometry'
-    ? { kind, srid: checked, bytes }
-    : { kind, srid: checked, bytes };
+  if (kind === 'geometry') {
+    return { kind, srid: checked, bytes };
+  }
+  return { kind, srid: checked, bytes };
 }
 
 /** Constructs a planar geometry from OGC WKB. */
 export function geometry(
   wkb: Uint8Array, srid: number | bigint = 0,
 ): SqlGeometry {
-  return spatialValue('geometry', wkb, srid) as SqlGeometry;
+  return spatialValue('geometry', wkb, srid);
 }
 
 /** Constructs a geography from OGC WKB in longitude/latitude coordinates. */
 export function geography(
   wkb: Uint8Array, srid: number | bigint = 4326,
 ): SqlGeography {
-  return spatialValue('geography', wkb, srid) as SqlGeography;
+  return spatialValue('geography', wkb, srid);
 }
 
 export function icebergSpatialKind(type: string): SpatialKind | undefined {
   const match = /^(geometry|geography)(?:\([^()]*\))?$/iu.exec(type);
-  return match?.[1]?.toLowerCase() as SpatialKind | undefined;
+  const kind = match?.[1]?.toLowerCase();
+  if (kind === 'geometry' || kind === 'geography') {
+    return kind;
+  }
+  return undefined;
 }
 
 export function icebergSpatialType(

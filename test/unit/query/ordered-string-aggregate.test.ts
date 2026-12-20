@@ -7,13 +7,13 @@ import {
 } from '../../../src/query/aggregate/aggregate-specification.ts';
 import { binary } from '../../../src/values/values.ts';
 
-const columns = [
+const columns: Parameters<typeof memorySource>[0] = [
   { name: 'category', type: 'string' },
   { name: 'value', type: 'string' },
   { name: 'rank', type: 'integer' },
   { name: 'id', type: 'integer' },
   { name: 'keep', type: 'boolean' },
-] as const;
+];
 
 function session(): SqlSession {
   return new SqlSession().register('items', memorySource(columns, [

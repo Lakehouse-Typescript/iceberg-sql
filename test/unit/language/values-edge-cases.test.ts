@@ -316,13 +316,14 @@ test('validates value conversions and Gregorian date boundaries', () => {
 });
 
 test('accepts compact and hour-only timestamp offsets', () => {
-  for (const [compact, expanded] of [
+  const offsets: readonly (readonly [string, string])[] = [
     ['+00', '+00:00'],
     ['-07', '-07:00'],
     ['+0700', '+07:00'],
     ['-0530', '-05:30'],
     ['+000921', '+00:09:21'],
-  ] as const) {
+  ];
+  for (const [compact, expanded] of offsets) {
     const base = '2024-05-06T07:08:09.123456789';
     assert.deepEqual(timestamp(base + compact), timestamp(base + expanded));
     assert.deepEqual(

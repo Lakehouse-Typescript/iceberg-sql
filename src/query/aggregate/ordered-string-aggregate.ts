@@ -32,10 +32,27 @@ interface Entry {
 }
 
 type State = Accumulator & {
+  readonly [stateBrand]: true;
   readonly entries: Entry[];
   readonly seen?: Set<string>;
   readonly children?: readonly [State, State];
 };
+
+const stateBrand = Symbol('ordered-string-aggregate-state');
+
+function isState(value: Accumulator): value is State {
+  return stateBrand in value && value[stateBrand] === true;
+}
+
+function requireState(value: Accumulator): State {
+  if (!isState(value)) {
+    throw new SqlError(
+      'INTERNAL_ERROR',
+      'Invalid ordered string aggregate state',
+    );
+  }
+  return value;
+}
 
 function entriesInOrder(state: State): Entry[] {
   const entries: Entry[] = [];
@@ -189,7 +206,7 @@ export function orderedStringSpecification(
     if (value === null) {
       return;
     }
-    const current = state as State;
+    const current = requireState(state);
     if (current.seen &&
       !addMemoryTrackedSetValue(current.seen, keyPart(value), memory)) {
       return;
@@ -203,6 +220,7 @@ export function orderedStringSpecification(
   return {
     vector: undefined,
     create: (): State => ({
+      [stateBrand]: true,
       entries: [],
       ...(call.distinct && { seen: new Set<string>() }),
     }),
@@ -217,11 +235,12 @@ export function orderedStringSpecification(
       add(state, row, memory);
     },
     merge: (left, right): State => ({
+      [stateBrand]: true,
       entries: [],
-      children: [left as State, right as State],
+      children: [requireState(left), requireState(right)],
     }),
     finish(state) {
-      let entries = entriesInOrder(state as State);
+      let entries = entriesInOrder(requireState(state));
       if (keys.length) {
         entries.sort((left, right) =>
           compareOrder(left.keys, right.keys, keys)

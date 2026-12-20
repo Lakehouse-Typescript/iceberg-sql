@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { memorySource, SqlLimitError, SqlSession } from '../../../src/index.ts';
 
-const columns = [{ name: 'n', type: 'integer' }] as const;
+const columns: Parameters<typeof memorySource>[0] = [
+  { name: 'n', type: 'integer' },
+];
 
 function session(limit: number) {
   const values = memorySource(columns, [[1], [2], [2]], 1);

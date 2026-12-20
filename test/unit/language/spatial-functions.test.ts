@@ -95,12 +95,13 @@ test('runs Spark spatial functions with WKB literals and SQL nulls', async () =>
 });
 
 test('transcodes nested WKB in both byte orders and all dimensions', () => {
-  for (const [type, values] of [
+  const cases: readonly (readonly [number, readonly number[]])[] = [
     [1, [1, 2]],
     [1001, [1, 2, 3]],
     [2001, [1, 2, 4]],
     [3001, [1, 2, 3, 4]],
-  ] as const) {
+  ];
+  for (const [type, values] of cases) {
     const little = point(values, type);
     const big = point(values, type, false);
     assert.deepEqual(transcodeWkb(little, false, false), big);
