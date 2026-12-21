@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.9.0 — 2026-12-21
+
+- Spill large Iceberg `MERGE` source indexes and high-cardinality aggregate
+  groups to SQLite on Node.js.
+- Use Iceberg TypeScript 0.9.1 or later for external merge source indexes.
+- Export stable SQL error definitions through `iceberg-sql/errors`.
+- Keep SQL work-memory limits consistent across aggregate and merge paths.
+
 ## 0.8.0 — 2026-12-20
 
 - Add geometry and geography values, WKB conversion, SRID functions, and
