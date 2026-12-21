@@ -192,6 +192,33 @@ These parts of a query share that budget:
 The budget also applies to `stream()`, `explainAnalyze()`, and tracked reads
 inside SQL writes.
 
+Set `maxAggregateSpillBytes` to use disk-backed grouping on Node.js. The value
+limits each grouping operator's temporary SQLite database in bytes. The minimum
+is 8192 bytes. Grouped rows are stored in the operating system's temporary
+directory and removed when the stream closes, the query completes, or it
+fails. This option requires Node.js with the built-in SQLite module.
+Use a protected temporary directory for sensitive rows. After a process crash,
+the system's temporary-file cleanup policy can remove remaining files.
+
+```ts
+const sql = new SqlSession({
+  limits: {
+    maxWorkingMemoryBytes: 64 * 1024 * 1024,
+    maxAggregateSpillBytes: 1024 * 1024 * 1024,
+  },
+});
+const query = 'SELECT tenant_id, COUNT(*) FROM orders GROUP BY tenant_id';
+const { rows } = await sql.stream(query);
+for await (const row of rows) {
+  console.log(row);
+}
+```
+
+The working-memory budget continues to cover the SQLite cache, individual
+rows, and each group's aggregate state. Sorting, result collection, and
+distinct values within a group use their usual budgets. Use `stream()` to
+consume large result sets incrementally.
+
 If a statement needs more memory than the budget, it raises `SqlLimitError`
 with the name of the responsible `operator` (a step in the query plan). When
 the limit is set, `EXPLAIN ANALYZE` shows `peak_working_memory_bytes` on the
@@ -202,6 +229,17 @@ collect results from workers also run locally. A set operation that uses a
 hash table counts each key in its memory use. `UNION ALL` reads both inputs as
 streams. Recursive CTE rounds share the budget for the previous and current
 round.
+
+On Node.js, `MERGE` moves a large source index to a temporary SQLite database
+as it grows. The index and its cache count toward the working-memory budget.
+The provider owns the merge operation and closes
+the index when the operation finishes.
+The temporary database uses the system temporary directory and is removed when
+the merge finishes or is cancelled. Allow enough temporary disk space for the
+source rows and their keys. Set the system temporary directory to a protected
+location when working with sensitive data. After a process crash, use the
+platform's temporary-file cleanup policy to remove any remaining files.
+Browser runtimes keep the index in memory and apply the same budget.
 
 The budget covers memory held by tracked query operators. Source reads,
 caches, temporary expression values, and other state use separate memory.

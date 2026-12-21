@@ -47,7 +47,6 @@ jobs:
           path: api-docs
       - run: npm test
       - run: npm run test:package
-      - run: npm run test:readme-installs
 
   node-compatibility:
     name: Node.js ${{ matrix.node }} / ${{ matrix.os }}
@@ -110,7 +109,7 @@ jobs:
       startsWith(github.ref, 'refs/tags/v') || inputs.release_candidate ||
       github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -134,6 +133,8 @@ jobs:
           cp "$RUNNER_TEMP/$archive" "$RUNNER_TEMP/iceberg-typescript.tgz"
           echo "ICEBERG_TYPESCRIPT_TARBALL=$RUNNER_TEMP/$archive" \
             >> "$GITHUB_ENV"
+          echo "README_ICEBERG_TYPESCRIPT_PACK=$RUNNER_TEMP/$archive" \
+            >> "$GITHUB_ENV"
       - name: Run workflows against the Iceberg TypeScript package
         shell: bash
         run: |
@@ -148,6 +149,7 @@ jobs:
           export ICEBERG_TABLE_MODULE
           export ICEBERG_TYPESCRIPT_MODULE
           npm run workflows
+          npm run test:readme-installs
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: iceberg-typescript-upstream

@@ -14,12 +14,17 @@ import {
 
 const budgets = new WeakMap<AbortSignal, WorkingMemory>();
 const explicitBudgets = new WeakSet<AbortSignal>();
+const aggregateSpillLimits = new WeakMap<AbortSignal, number>();
 const subqueryScopes = new WeakMap<AbortSignal, MemoryReservation[]>();
 const minimumSigned64 = -(1n << 63n);
 const maximumSigned64 = (1n << 63n) - 1n;
 
 export function workingMemory(signal?: AbortSignal) {
   return signal && budgets.get(signal);
+}
+
+export function aggregateSpillLimit(signal?: AbortSignal): number | undefined {
+  return signal && aggregateSpillLimits.get(signal);
 }
 
 export function hasExplicitWorkingMemoryLimit(signal?: AbortSignal): boolean {
@@ -31,16 +36,21 @@ export function executionSignal(
   {
     maxJoinComparisons,
     maxWorkingMemoryBytes,
+    maxAggregateSpillBytes,
     maxScannedRows,
     hasExplicitWorkingMemoryLimit,
   }: ResolvedSqlLimits,
 ) {
-  if (maxWorkingMemoryBytes === undefined && maxScannedRows === undefined &&
-    maxJoinComparisons === undefined) {
+  if (maxWorkingMemoryBytes === undefined &&
+    maxAggregateSpillBytes === undefined &&
+    maxScannedRows === undefined && maxJoinComparisons === undefined) {
     return signal;
   }
   const scoped = linkAbortSignal(signal);
   inheritCooperativeYields(scoped, signal);
+  if (maxAggregateSpillBytes !== undefined) {
+    aggregateSpillLimits.set(scoped, maxAggregateSpillBytes);
+  }
   if (!signal) {
     disableCooperativeYields(scoped);
   }
@@ -64,6 +74,10 @@ export function inheritWorkingMemory(
   parent?: AbortSignal,
 ) {
   inheritCooperativeYields(signal, parent);
+  const spillLimit = aggregateSpillLimit(parent);
+  if (spillLimit !== undefined) {
+    aggregateSpillLimits.set(signal, spillLimit);
+  }
   const budget = workingMemory(parent);
   if (budget) {
     budgets.set(signal, budget);
@@ -110,6 +124,10 @@ class WorkingMemory {
 
   get peakBytes(): number {
     return this.#peakBytes;
+  }
+
+  get availableBytes(): number {
+    return this.#limit - this.#bytes;
   }
 
   adjust(bytes: number, operator: string): void {

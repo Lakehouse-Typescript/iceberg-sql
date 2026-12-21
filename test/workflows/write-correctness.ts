@@ -798,4 +798,30 @@ export const writeCorrectness: Workflow[] = [
       });
     },
   },
+  {
+    id: 64,
+    title: 'Match both signed floating-point zeros in MERGE',
+    async run(lake) {
+      for (const type of ['float', 'double']) {
+        const table = await (await lake.create('zero-merge-' + type, [
+          ['id', type], ['part', 'string'], ['label', 'string'],
+        ])).append([
+          { id: -0, part: 'a', label: 'old negative' },
+          { id: 0, part: 'b', label: 'old positive' },
+        ]);
+        const sql = registerWritable(new SqlSession(), 'target', table);
+        const merge = 'MERGE INTO target t USING (SELECT ' +
+          'CAST($1 AS DOUBLE) AS id, ' +
+          '$2 AS part, $3 AS label) s ON t.id = s.id AND t.part = s.part ' +
+          'WHEN MATCHED THEN UPDATE SET label = s.label ' +
+          'WHEN NOT MATCHED THEN INSERT (id, part, label) ' +
+          'VALUES (s.id, s.part, s.label)';
+        await sql.execute(merge, { parameters: [0, 'a', 'matched negative'] });
+        await sql.execute(merge, { parameters: [-0, 'b', 'matched positive'] });
+        await rows(sql, 'SELECT part, label FROM target ORDER BY part', [
+          ['a', 'matched negative'], ['b', 'matched positive'],
+        ]);
+      }
+    },
+  },
 ];

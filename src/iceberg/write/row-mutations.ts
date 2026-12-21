@@ -21,6 +21,12 @@ import { countMutationRows } from './row-mutation-count.ts';
 import { convertIcebergField, icebergColumn } from '../scan/read-values.ts';
 import { memoryEstimateBytes } from '../../runtime/memory-estimates.ts';
 import { workingMemory } from '../../runtime/working-memory.ts';
+import {
+  cooperativeYield, cooperativeYieldDue,
+} from '../../runtime/cooperative.ts';
+import {
+  createSqlMergeSourceIndex, type MergeSourceIndex,
+} from './merge-source-index.ts';
 import type {
   IcebergField,
   IcebergScanOptions,
@@ -38,7 +44,9 @@ export type NativeMergeAction =
 export interface NativeMergeOptions extends SqlWriteOptions {
   keys: readonly (readonly string[])[];
   nullKeysMatch?: boolean | readonly boolean[];
+  equalSignedZeros?: boolean;
   sourceMatchable?: (source: NativeRow) => boolean;
+  createSourceIndex?: () => Promise<MergeSourceIndex>;
   onMatch?: (
     target: Readonly<NativeRow>,
     source: Readonly<NativeRow>,
@@ -58,6 +66,7 @@ export interface NativeMergeOptions extends SqlWriteOptions {
 
 export interface IcebergMutationTable extends IcebergAppendTable {
   readonly supportsUnmatchedNullMergeKeys?: boolean | undefined;
+  readonly supportsEqualSignedZeroMergeKeys?: boolean | undefined;
   deleteWhere?(
     where: IcebergPredicate,
     options?: SqlWriteOptions,
@@ -115,6 +124,7 @@ function bindMergeKey(
   field: IcebergField,
   sourceType: SqlType,
   write: (name: string, value: SqlValue) => IcebergValue,
+  equalSignedZeros: boolean,
 ) {
   const { name, type } = field;
   const target = icebergColumn(field).type;
@@ -135,8 +145,7 @@ function bindMergeKey(
       }
       throw error;
     }
-    // Iceberg distinguishes the two floating-point zeros in its key index.
-    if (target === 'double' && encoded === 0) {
+    if (!equalSignedZeros && target === 'double' && encoded === 0) {
       throw invalidArgument(
         `MERGE key ${name} cannot be represented with exact SQL equality`,
       );
@@ -343,10 +352,11 @@ async function mergeMutation(
   const {
     keys, rows, matched, bySource, byTarget,
   } = request;
+  const equalSignedZeros = table.supportsEqualSignedZeroMergeKeys === true;
   const keyBindings = keys.map(({ column, evaluate, sourceType }) => ({
     column,
     evaluate,
-    encode: bindMergeKey(field(column), sourceType, native),
+    encode: bindMergeKey(field(column), sourceType, native, equalSignedZeros),
   }));
   const keyNames = new Set(keys.map(({ column }) => column));
   let payload = '__iceberg_sql_source';
@@ -360,8 +370,12 @@ async function mergeMutation(
     return value;
   }
   async function* inputs(): AsyncGenerator<NativeRow, void, unknown> {
+    let work = 0;
     for await (const row of rows) {
       readOptions.signal?.throwIfAborted();
+      if (cooperativeYieldDue(readOptions.signal, ++work)) {
+        await cooperativeYield(readOptions.signal);
+      }
       const identities = keyBindings.map(
         ({ column, evaluate, encode }) => {
           const value = requireValue(
@@ -404,7 +418,9 @@ async function mergeMutation(
   return table.mergeInto(inputs(), {
     keys: keys.map(({ column }) => [column]),
     nullKeysMatch: keys.map(({ nullsMatch }) => nullsMatch),
+    ...(equalSignedZeros && { equalSignedZeros: true }),
     sourceMatchable: (row) => sourcePayload(row[payload]).matchable,
+    createSourceIndex: () => createSqlMergeSourceIndex(readOptions.signal),
     ...(request.onMatch && {
       onMatch: (target: Readonly<NativeRow>, source: Readonly<NativeRow>) =>
         request.onMatch?.(sql(target), input(source)) ?? false,

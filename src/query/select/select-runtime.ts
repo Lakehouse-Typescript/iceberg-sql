@@ -14,6 +14,7 @@ import type { PreparedSelect, SelectStages } from './select-planner.ts';
 import { projectResult } from './select-sort.ts';
 import { aggregateExecutor } from './select-aggregate.ts';
 import { hasSubqueryExpression } from '../subquery/subquery-evaluate.ts';
+import { aggregateSpillLimit } from '../../runtime/working-memory.ts';
 import { requireValue } from '../../shared/require-value.ts';
 import { puffinDistinctAggregateRow } from './select-runtime-distinct.ts';
 import {
@@ -189,6 +190,11 @@ function directBatches(
   };
 }
 
+function spillsGroupedInput(selection: PreparedSelect, signal?: AbortSignal) {
+  return aggregateSpillLimit(signal) !== undefined &&
+    Boolean(selection.grouping.keys.length || selection.grouping.sets);
+}
+
 function prepareSelectInputRows(
   selection: PreparedSelect,
   stages: SelectStages,
@@ -216,7 +222,8 @@ function prepareSelectInputRows(
       ) || selection.calls.some((call) =>
         hasSubqueryExpression(call, selection.context),
       );
-    if (aggregateNeedsPreparation) {
+    const spillsGroups = spillsGroupedInput(selection, signal);
+    if (aggregateNeedsPreparation && !spillsGroups) {
       input = prepareAggregateRows(
         input,
         selection.grouping.keys,
@@ -235,7 +242,9 @@ function prepareSelectInputRows(
         signal,
       )
       : undefined;
-    input = aggregate(input, signal, aggregateBatches);
+    input = spillsGroups && aggregateStep
+      ? measureRows(aggregateStep, aggregation.execute(input, signal), signal)
+      : aggregate(input, signal, aggregateBatches);
   }
   if (havingStep && having) {
     const expression = selection.havingExpression;

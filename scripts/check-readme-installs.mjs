@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -8,7 +9,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -27,6 +28,20 @@ const siblings = new Set([
   'lakehouse-mcp',
   'tableflow',
 ]);
+const siblingPacks = new Map([
+  ['iceberg-typescript', 'README_ICEBERG_TYPESCRIPT_PACK'],
+].flatMap(([name, variable]) => {
+  const archive = process.env[variable];
+  if (archive === undefined) {
+    return [];
+  }
+  assert.ok(
+    isAbsolute(archive) && existsSync(archive) &&
+      basename(archive).startsWith(`${name}-`),
+    `${variable} must point to the packed ${name} archive`,
+  );
+  return [[name, archive]];
+}));
 const required = Object.keys({
   ...manifest.dependencies,
   ...manifest.peerDependencies,
@@ -112,13 +127,14 @@ try {
         return { name, specifier };
       });
     const documented = specifiers.map(({ name, specifier }) =>
-      name === manifest.name ? archive : specifier,
+      name === manifest.name ? archive : siblingPacks.get(name) ?? specifier,
     );
     const latest = specifiers.map(({ name, specifier }) => {
       if (name === manifest.name) {
         return archive;
       }
-      return siblings.has(name) ? `${name}@latest` : specifier;
+      return siblingPacks.get(name) ??
+        (siblings.has(name) ? `${name}@latest` : specifier);
     });
     if (!names.has(manifest.name)) {
       documented.push(archive);
@@ -126,7 +142,7 @@ try {
     }
     for (const name of required) {
       if (!names.has(name)) {
-        latest.push(`${name}@latest`);
+        latest.push(siblingPacks.get(name) ?? `${name}@latest`);
       }
     }
 

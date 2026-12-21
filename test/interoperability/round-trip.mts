@@ -183,6 +183,43 @@ function snapshot(table: Pick<PublishedTable, 'metadata'>): bigint {
   return id;
 }
 
+test('merges a streamed Iceberg source within a small memory budget', async (context) => {
+  const path = await workspace(context);
+  const table = await LocalTable.create(path, {
+    type: 'struct',
+    'schema-id': 0,
+    fields: [
+      { id: 1, name: 'id', type: 'long', required: true },
+      { id: 2, name: 'value', type: 'long', required: true },
+    ],
+  });
+  const count = 4000;
+  async function* rows() {
+    for (let id = 0; id < count; id++) {
+      yield { id: BigInt(id), value: BigInt(id) };
+    }
+  }
+  const initial = await table.append(rows());
+  const sql = new SqlSession({
+    limits: { maxWorkingMemoryBytes: 1024 * 1024 },
+  }).register('orders', writableIcebergSource(initial));
+  await sql.execute(
+    'MERGE INTO orders AS target ' +
+      'USING (SELECT id + 1 AS id, value FROM orders) AS source ' +
+      'ON target.id = source.id ' +
+      'WHEN MATCHED THEN UPDATE SET value = source.value + 2 ' +
+      'WHEN NOT MATCHED THEN INSERT (id, value) ' +
+      'VALUES (source.id, source.value + 2)',
+  );
+  const merged = await LocalTable.open(path);
+  const result = await Array.fromAsync(merged.scan());
+  assert.equal(result.length, count + 1);
+  for (const row of result) {
+    const id = row.id as bigint;
+    assert.equal(row.value, id === 0n ? 0n : id + 1n);
+  }
+});
+
 async function workspace(context: TestContext): Promise<string> {
   const directory = await mkdtemp(join(tmpdir(), 'iceberg-interop-tables-'));
   context.after(() => rm(directory, { recursive: true, force: true }));

@@ -1,4 +1,6 @@
-import { invalidArgument, SqlError } from '../shared/errors.ts';
+import { invalidArgument } from '../shared/errors.ts';
+import { SqlLimitError } from '../error-definitions.ts';
+export { SqlLimitError } from '../error-definitions.ts';
 
 export interface SqlLimits {
   /** Maximum candidate pairs or expanded elements examined per statement. */
@@ -9,6 +11,8 @@ export interface SqlLimits {
   readonly maxRecursionRows?: number | undefined;
   /** Maximum rows collected by query(), also applied to restricted reads. */
   readonly maxResultRows?: number | undefined;
+  /** Maximum temporary bytes for disk-backed grouped aggregation. */
+  readonly maxAggregateSpillBytes?: number | undefined;
   /** Estimated bytes retained per statement; null disables the budget. */
   readonly maxWorkingMemoryBytes?: number | null | undefined;
   /** Maximum UTF-16 code units in a SQL statement. */
@@ -26,6 +30,7 @@ const sqlLimitNames: readonly (keyof SqlLimits)[] = [
   'maxRecursionLevel',
   'maxRecursionRows',
   'maxResultRows',
+  'maxAggregateSpillBytes',
   'maxWorkingMemoryBytes',
   'maxSqlLength',
   'maxSqlTokens',
@@ -42,30 +47,6 @@ export interface SqlSessionOptions {
   /** SQL access mode. Defaults to `full`. */
   readonly access?: 'full' | 'restricted' | undefined;
   readonly limits?: SqlLimits | undefined;
-}
-
-export class SqlLimitError extends SqlError<'LIMIT_EXCEEDED'> {
-  readonly limitName: keyof SqlLimits;
-  readonly limit: number;
-  readonly actual: number;
-  declare readonly operator?: string;
-
-  constructor(
-    limitName: keyof SqlLimits,
-    limit: number,
-    actual: number,
-    message: string,
-    operator?: string,
-  ) {
-    super('LIMIT_EXCEEDED', message);
-    this.name = 'SqlLimitError';
-    this.limitName = limitName;
-    this.limit = limit;
-    this.actual = actual;
-    if (operator !== undefined) {
-      this.operator = operator;
-    }
-  }
 }
 
 export function checkStringLength(
@@ -107,6 +88,13 @@ export function validateLimit(
   name: keyof SqlLimits,
   value: unknown,
 ): number | undefined {
+  if (name === 'maxAggregateSpillBytes' && value !== undefined &&
+      (typeof value !== 'number' || value < 8192 ||
+        value > 4096 * 4_294_967_294)) {
+    throw invalidArgument(
+      'maxAggregateSpillBytes must be between 8192 and 17592186036224',
+    );
+  }
   if (name === 'maxWorkingMemoryBytes' && value === null) {
     return;
   }
@@ -156,6 +144,7 @@ export function resolveLimits(
     maxRecursionLevel: get('maxRecursionLevel'),
     maxRecursionRows: get('maxRecursionRows') ?? defaultRecursionRows,
     maxResultRows: get('maxResultRows'),
+    maxAggregateSpillBytes: get('maxAggregateSpillBytes'),
     maxWorkingMemoryBytes: get('maxWorkingMemoryBytes'),
     maxSqlLength: get('maxSqlLength'),
     maxSqlTokens: get('maxSqlTokens'),

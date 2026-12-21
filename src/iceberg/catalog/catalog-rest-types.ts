@@ -55,6 +55,7 @@ export interface IcebergRestCatalog
     | 'dropTable'
   > {
   readonly supportsUnmatchedNullMergeKeys?: boolean | undefined;
+  readonly supportsEqualSignedZeroMergeKeys?: boolean | undefined;
   listNamespaces(
     parent: readonly string[],
     options?: SqlOperationOptions,

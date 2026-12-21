@@ -276,6 +276,9 @@ Source checkout examples are in `test/workflows/sql-features.ts`.
   Use literal defaults, add `CURRENT_TIMESTAMP`, and change a default in SQL.
 - **63 Forward REST v4 constraint updates**
   Verify constraint updates and metadata location guards through SQL.
+- **64 Match signed floating-point zeros in `MERGE`**
+  Match positive and negative zeros in float and double keys, including
+  composite keys.
 
 Source checkout examples are in `test/workflows/write-correctness.ts` and
 `test/workflows/catalog-rest-v4.ts`.

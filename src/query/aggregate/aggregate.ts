@@ -45,6 +45,7 @@ import {
   executeRowAggregates,
 } from './aggregate-groups.ts';
 import type { Group, GroupOperations } from './aggregate-groups.ts';
+import { prepareSpillExpressions } from './aggregate-spill-preparation.ts';
 import type { MemoryReservation } from '../../runtime/working-memory.ts';
 import {
   cooperativeYield,
@@ -416,6 +417,7 @@ export function prepareAggregation(
   };
   const groupingOffset = context.columns.length + specs.length;
   const operations = { initial, empty, result, accumulate };
+  const spillPreparation = prepareSpillExpressions(grouping, calls, context);
   const sets = grouping.sets;
   const executeColumns =
     bindVectors && columnInput?.decimalCoefficients
@@ -444,6 +446,7 @@ export function prepareAggregation(
             operations,
             input,
             signal,
+            spillPreparation,
           )
         : executeRowAggregates(
             keys,
@@ -452,6 +455,7 @@ export function prepareAggregation(
             signal,
             batches,
             keyTypes,
+            spillPreparation,
           );
     },
     executeWeighted(

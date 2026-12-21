@@ -49,6 +49,7 @@ type TableArgs<Method> =
 
 export type WrappedTable = SqlCatalogTable & {
   readonly supportsUnmatchedNullMergeKeys?: boolean | undefined;
+  readonly supportsEqualSignedZeroMergeKeys?: boolean | undefined;
   readonly supportsBranchWrites?: boolean | undefined;
 } & {
   [Key in Exclude<WriteMethod, 'removeOrphanFiles'>]?: (
@@ -254,6 +255,9 @@ function mergeWrite(
     supportsUnmatchedNullMergeKeys: original.mergeInto
       ? original.supportsUnmatchedNullMergeKeys ?? true
       : catalog.supportsUnmatchedNullMergeKeys,
+    supportsEqualSignedZeroMergeKeys: original.mergeInto
+      ? original.supportsEqualSignedZeroMergeKeys
+      : catalog.supportsEqualSignedZeroMergeKeys,
   };
 }
 

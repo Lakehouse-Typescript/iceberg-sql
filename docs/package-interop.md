@@ -42,13 +42,11 @@ This installs the browser libraries used by CI.
 ## Verify Iceberg interoperability
 
 Use a verified `iceberg-typescript` archive from its release build. The
-`iceberg-sql` package declares `iceberg-typescript >=0.6.0`, and the current
-release stack uses Iceberg TypeScript 0.9.0. The interoperability command packs
-`iceberg-sql`, installs both packages in a clean project, and checks their
-public types and runtime behavior through package imports. It also runs the
-README example against a temporary Iceberg table. Pass an older archive to
-check that supported release explicitly, and pass a second archive to check an
-existing `iceberg-sql` release candidate.
+`iceberg-sql` package declares `iceberg-typescript >=0.3.0`. The command
+packs `iceberg-sql`, installs both packages in a clean project, and checks
+their public types and runtime behavior through package imports. It also runs
+the README example against a temporary Iceberg table. Pass a second archive
+to check an existing `iceberg-sql` release candidate.
 
 ```sh
 npm ci

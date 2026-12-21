@@ -36,3 +36,17 @@ produced the measurement. The
 `medianAdjustedRssGrowthToEstimateRatio` compares adjusted RSS growth with the
 tracked estimate for budgeted runs. Use it to find paths that merit closer
 review while reading the raw measurements and control values alongside it.
+
+## Iceberg merge
+
+Build the package and make `iceberg-typescript` 0.9.1 or later available to run
+a full table merge. For example,
+
+```sh
+npm run build
+node benchmarks/memory-calibration/merge.mjs --rows 1600000 --budget-mib 256
+```
+
+The benchmark writes a temporary table, merges a streamed source, and checks
+every resulting row. It reports elapsed time and peak process RSS alongside
+the configured working-memory budget.
