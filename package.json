@@ -38,9 +38,7 @@
   "files": [
     "dist",
     "docs/*.md",
-    "benchmarks/commerce-workloads/README.md",
-    "benchmarks/browser/README.md",
-    "benchmarks/sql-workloads/README.md"
+    "!docs/benchmarks.md"
   ],
   "exports": {
     "./errors": {

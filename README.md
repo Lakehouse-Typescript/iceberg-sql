@@ -112,7 +112,7 @@ To query a REST catalog from a browser, use the browser storage adapter from
 In a local copy of the repository, run `npm ci` to install dependencies and
 `npm test` to run the tests. Run `npm pack` to make a package file. Run
 `npm run lint` and `npm run lint:types` to check the code and types. The
-[benchmark guide](./docs/benchmarks.md) shows how to measure browser and SQL
+[benchmark guide][benchmark-guide] shows how to measure browser and SQL
 workloads, including TPC-H and TPC-DS.
 
 - `src/session/` runs statements and manages registered tables.
@@ -157,3 +157,5 @@ Open-source data infrastructure libraries for TypeScript and JavaScript.
 [iceberg-catalog-npm]: https://www.npmjs.com/package/iceberg-catalog
 [parquet-typescript-npm]: https://www.npmjs.com/package/parquet-typescript
 [avro-type-npm]: https://www.npmjs.com/package/avro-type
+[benchmark-guide]:
+https://github.com/Lakehouse-Typescript/iceberg-sql/blob/main/docs/benchmarks.md
