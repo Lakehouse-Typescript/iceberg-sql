@@ -1,19 +1,12 @@
-/// <reference types="node" />
+import { findSpillRuntime } from '../../runtime/sqlite-spill.ts';
 
 export function openMergeSourceDatabase(cacheLimit: number) {
-  const process = Reflect.get(globalThis, 'process') as NodeJS.Process;
-  const builtin = process.getBuiltinModule.bind(process);
-  const sqlite = builtin('node:sqlite') as
-    typeof import('node:sqlite') | undefined;
-  if (!sqlite) {
+  const runtime = findSpillRuntime();
+  if (!runtime) {
     return;
   }
-  const { mkdtempSync, rmSync } = builtin('node:fs') as
-    typeof import('node:fs');
-  const { tmpdir } = builtin('node:os') as typeof import('node:os');
-  const { join } = builtin('node:path') as typeof import('node:path');
-  const { deserialize, serialize } = builtin('node:v8') as
-    typeof import('node:v8');
+  const { sqlite, mkdtempSync, rmSync, tmpdir, join, deserialize, serialize } =
+    runtime;
   const directory = mkdtempSync(join(tmpdir(), 'iceberg-sql-merge-'));
   let opened: InstanceType<typeof sqlite.DatabaseSync> | undefined;
   try {

@@ -27,8 +27,9 @@ test('spills merge rows and preserves keys and match state', async () => {
   process.env.TMPDIR = directory;
   const signal = executionSignal(undefined, resolveLimits({
     maxWorkingMemoryBytes: 64 * 1024,
-  }))!;
-  const budget = workingMemory(signal)!;
+  }));
+  const budget = workingMemory(signal);
+  assert(budget);
   const source = await createSqlMergeSourceIndex(signal);
   try {
     source.add('\ud800', entry(0));
@@ -52,14 +53,16 @@ test('spills merge rows and preserves keys and match state', async () => {
     assert.equal(source.get(Symbol('same')), undefined);
     assert.equal(source.get(a)?.[0]?.row.id, 103);
     assert.equal(source.get(b)?.[0]?.row.id, 104);
-    const first = source.get('\ud800')![0]!;
+    const first = source.get('\ud800')?.[0];
+    assert(first);
     first.matched = true;
     first.patchKeys = ['text'];
-    const restored = source.get('\ud800')![0]!;
+    const restored = source.get('\ud800')?.[0];
+    assert(restored);
     assert.equal(restored.matched, true);
     assert.deepEqual(restored.patchKeys, ['text']);
     restored.matched = false;
-    assert.equal(source.get('\ud800')![0]!.matched, false);
+    assert.equal(source.get('\ud800')?.[0]?.matched, false);
     assert.equal(Array.from(source.rows()).length, 105);
     assert.equal(Array.from(source.representatives()).length, 103);
     assert.ok(budget.peakBytes <= 64 * 1024);
@@ -115,25 +118,28 @@ test('keeps the memory limit when SQLite is unavailable', () => {
 test('streams duplicate source keys within the memory budget', async () => {
   const signal = executionSignal(undefined, resolveLimits({
     maxWorkingMemoryBytes: 8 * 1024,
-  }))!;
-  const budget = workingMemory(signal)!;
+  }));
+  const budget = workingMemory(signal);
+  assert(budget);
   const source = await createSqlMergeSourceIndex(signal);
+  const matches = source.matches;
+  assert(matches);
   try {
     for (let id = 0; id < 5_000; id++) {
       source.add('same', entry(id));
     }
     source.finishInput?.();
     let count = 0;
-    for (const row of source.matches!('same')) {
+    for (const row of matches('same')) {
       row.matched = true;
       count += 1;
     }
     assert.equal(count, 5_000);
-    for (const row of source.matches!('same')) {
+    for (const row of matches('same')) {
       assert.equal(row.matched, true);
       break;
     }
-    assert.deepEqual([...source.matches!('missing')], []);
+    assert.deepEqual([...matches('missing')], []);
     assert.ok(budget.peakBytes <= 8 * 1024);
   } finally {
     source.close();
@@ -145,8 +151,9 @@ test('releases source memory when cancelled', async () => {
   const controller = new AbortController();
   const signal = executionSignal(controller.signal, resolveLimits({
     maxWorkingMemoryBytes: 64 * 1024,
-  }))!;
-  const budget = workingMemory(signal)!;
+  }));
+  const budget = workingMemory(signal);
+  assert(budget);
   const source = await createSqlMergeSourceIndex(signal);
   try {
     source.add(1, entry(1));

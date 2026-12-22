@@ -1,6 +1,7 @@
 /// <reference types="node" />
 import type { SQLOutputValue } from 'node:sqlite';
 import { SqlError } from '../../shared/errors.ts';
+import { requireValue } from '../../shared/require-value.ts';
 import type {
   MemoryReservation, workingMemory,
 } from '../../runtime/working-memory.ts';
@@ -12,6 +13,28 @@ import type {
 const matchChunkRows = 65_536;
 const matchChunkBytes = 2 * matchChunkRows / 8 + 128;
 const maxMatchStateBytes = 512 * 1024;
+
+function isSourcePayload(
+  value: unknown,
+): value is Pick<MergeSourceRow, 'row' | 'values' | 'matchable'> {
+  return typeof value === 'object' && value !== null &&
+    'row' in value && typeof value.row === 'object' && value.row !== null &&
+    !Array.isArray(value.row) && 'values' in value &&
+    Array.isArray(value.values) && 'matchable' in value &&
+    typeof value.matchable === 'boolean';
+}
+
+function readPatch(value: unknown): string[] | undefined {
+  if (value === null) {
+    return;
+  }
+  const patch: unknown = typeof value === 'string' ? JSON.parse(value) : value;
+  if (!Array.isArray(patch) ||
+      !patch.every((item: unknown) => typeof item === 'string')) {
+    throw new SqlError('INTERNAL_ERROR', 'Invalid MERGE source patch');
+  }
+  return patch;
+}
 
 function matchState(
   budget: ReturnType<typeof workingMemory>,
@@ -32,8 +55,8 @@ function matchState(
     get(id: number, stored: boolean): boolean {
       const { chunk, byte, mask } = location(id);
       const state = chunks.get(chunk);
-      return state && (state.changed[byte]! & mask) !== 0
-        ? (state.values[byte]! & mask) !== 0
+      return state && ((state.changed[byte] ?? 0) & mask) !== 0
+        ? ((state.values[byte] ?? 0) & mask) !== 0
         : stored;
     },
     set(id: number, value: boolean): void {
@@ -53,9 +76,10 @@ function matchState(
         persist(id, value);
         return;
       }
-      state.changed[byte] = state.changed[byte]! | mask;
+      const previous = state.values[byte] ?? 0;
+      state.changed[byte] = (state.changed[byte] ?? 0) | mask;
       state.values[byte] = value
-        ? state.values[byte]! | mask : state.values[byte]! & ~mask;
+        ? previous | mask : previous & ~mask;
     },
     close(): void {
       chunks.clear();
@@ -94,10 +118,13 @@ function sourceRowDecoder(
       );
     }
     readMemory?.adjust(2 * payload.byteLength + 128);
-    const entry = deserialize(payload) as MergeSourceRow;
+    const decoded: unknown = deserialize(payload);
+    if (!isSourcePayload(decoded)) {
+      throw new SqlError('INTERNAL_ERROR', 'Invalid MERGE source payload');
+    }
+    const entry: MergeSourceRow = { ...decoded, matched: false };
     let storedMatch = record.matched === 1;
-    let patch = typeof record.patch === 'string'
-      ? JSON.parse(record.patch) as string[] : undefined;
+    let patch = readPatch(record.patch);
     Object.defineProperty(entry, 'matched', {
       enumerable: true,
       get: () => matches.get(id, storedMatch),
@@ -172,10 +199,12 @@ export function createDiskMergeSourceIndex(
   function* readRows(
     statement: ReturnType<typeof database.prepare>,
     key?: Uint8Array,
-  ): Iterable<MergeSourceRow> {
+  ): Generator<MergeSourceRow, void, unknown> {
     readMemory?.release();
     try {
-      const records =
+      const records: Iterable<
+        Record<string, SQLOutputValue>, void, unknown
+      > =
         key === undefined ? statement.iterate() : statement.iterate(key);
       for (const record of records) {
         signal?.throwIfAborted();
@@ -191,7 +220,8 @@ export function createDiskMergeSourceIndex(
     get size() { return size; },
     add(key, entry) {
       signal?.throwIfAborted();
-      const encoded = entry.matchable ? encode(key, true)! : null;
+      const encoded = entry.matchable
+        ? requireValue(encode(key, true), 'Missing MERGE source key') : null;
       const payload = serialize({
         row: entry.row, values: entry.values, matchable: entry.matchable,
       });

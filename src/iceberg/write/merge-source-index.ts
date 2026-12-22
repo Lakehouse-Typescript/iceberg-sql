@@ -1,3 +1,4 @@
+/// <reference types="node" />
 import { workingMemory } from '../../runtime/working-memory.ts';
 import { createDiskMergeSourceIndex } from './merge-source-index-node.ts';
 
@@ -15,9 +16,9 @@ export interface MergeSourceIndex {
   readonly size: number;
   add(key: MergeSourceKey, entry: MergeSourceRow): void;
   get(key: MergeSourceKey): MergeSourceRow[] | undefined;
-  matches?(key: MergeSourceKey): Iterable<MergeSourceRow>;
-  rows(): Iterable<MergeSourceRow>;
-  representatives(): Iterable<MergeSourceRow>;
+  matches?(key: MergeSourceKey): Iterable<MergeSourceRow, void, unknown>;
+  rows(): Iterable<MergeSourceRow, void, unknown>;
+  representatives(): Iterable<MergeSourceRow, void, unknown>;
   finishInput?(): void;
   close(): void;
 }
@@ -40,16 +41,20 @@ function retainedBytes(value: unknown, seen = new Set<object>()): number {
   }
   if (value instanceof Map) {
     let size = 64;
-    for (const [key, item] of value) {
+    const entries: Iterable<readonly [unknown, unknown], void, unknown> =
+      value;
+    for (const [key, item] of entries) {
       size += 32 + retainedBytes(key, seen) + retainedBytes(item, seen);
     }
     return size;
   }
   if (Array.isArray(value)) {
-    return 32 + value.reduce<number>((sum, item) =>
+    const items: readonly unknown[] = value;
+    return 32 + items.reduce<number>((sum, item) =>
       sum + 8 + retainedBytes(item, seen), 0);
   }
-  return Object.entries(value).reduce(
+  const entries: [string, unknown][] = Object.entries(value);
+  return entries.reduce(
     (sum, [key, item]) => sum + 32 + 2 * key.length + retainedBytes(item, seen),
     64,
   );
@@ -79,13 +84,10 @@ function spillEntries(
 export async function createSqlMergeSourceIndex(
   signal?: AbortSignal,
 ): Promise<MergeSourceIndex> {
-  const process = Reflect.get(globalThis, 'process') as {
-    versions?: { node?: string; bun?: string };
-    getBuiltinModule?: unknown;
-  } | undefined;
   let createDisk: (() => MergeSourceIndex | undefined) | undefined;
   const budget = workingMemory(signal);
-  if (process?.versions?.node && !process.versions.bun &&
+  if (typeof process !== 'undefined' && process.versions?.node &&
+      !process.versions.bun &&
       typeof process.getBuiltinModule === 'function') {
     createDisk = () => createDiskMergeSourceIndex(budget, signal);
   }
