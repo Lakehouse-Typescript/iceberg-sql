@@ -374,6 +374,21 @@ export function sparkScalar(
     case 'ceil':
     case 'ceiling':
       return floorCeilCall(name, args);
+    case 'sqrt':
+    case 'ln':
+    case 'exp':
+      arity(name, args, 1);
+      requireType(name, args, sparkNumericTypes, 'numeric');
+      return strict('double', ([value]) => {
+        const number = floating(requireValue(value, `Missing ${name} value`));
+        if (name === 'sqrt') {
+          return Math.sqrt(number);
+        }
+        if (name === 'ln') {
+          return number <= 0 ? null : Math.log(number);
+        }
+        return Math.exp(number);
+      });
     case 'pow':
     case 'power':
       arity(name, args, 2);

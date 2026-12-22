@@ -228,8 +228,9 @@ export abstract class LiteralParser extends ExpressionParser {
     this.expect(')');
     let withinGroup: OrderBy[] | undefined;
     if (this.take('within')) {
-      if (name.name !== 'listagg' && name.name !== 'string_agg') {
-        this.error('WITHIN GROUP requires LISTAGG or STRING_AGG');
+      if (!['listagg', 'string_agg', 'percentile_cont', 'percentile_disc']
+        .includes(name.name)) {
+        this.error('WITHIN GROUP requires an ordered-set aggregate');
       }
       this.expect('group');
       this.expect('(');

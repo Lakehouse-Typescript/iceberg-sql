@@ -39,6 +39,15 @@ const functions = aliases({
   collect_set: 'collect_set',
   listagg: 'listagg',
   string_agg: 'listagg',
+  median: 'median',
+  percentile: 'percentile_cont',
+  percentile_cont: 'percentile_cont',
+  quantile_cont: 'percentile_cont',
+  percentile_disc: 'percentile_disc',
+  quantile_disc: 'percentile_disc',
+  percentile_approx: 'percentile_approx',
+  approx_percentile: 'percentile_approx',
+  approx_quantile: 'percentile_approx',
   variance: 'var_samp',
   var_samp: 'var_samp',
   var_pop: 'var_pop',
@@ -93,6 +102,9 @@ function averageResult(input: SqlType): SqlType {
 }
 
 export function aggregateResult(name: AggregateName, input: SqlType): SqlType {
+  if (percentileValueTypes.has(name)) {
+    return input;
+  }
   switch (name) {
     case 'count':
     case 'count_if':
@@ -128,6 +140,10 @@ export function aggregateResult(name: AggregateName, input: SqlType): SqlType {
       return 'double';
   }
 }
+
+const percentileValueTypes: ReadonlySet<AggregateName> = new Set([
+  'percentile_disc', 'percentile_approx',
+]);
 
 export interface AggregateKernel<State extends object> {
   create(): State;

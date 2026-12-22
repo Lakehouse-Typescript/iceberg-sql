@@ -6,6 +6,7 @@ import {
   parseSparkDate,
 } from '../../../src/expression/spark-datetime-format.ts';
 import { sparkScalar } from '../../../src/expression/spark-scalar.ts';
+import { cast, bindTryCast } from '../../../src/expression/expression-cast.ts';
 import type { SqlType, SqlValue } from '../../../src/values/values.ts';
 import { binary, date, decimal } from '../../../src/values/values.ts';
 import {
@@ -866,5 +867,73 @@ test('evaluates signed, NaN, and numeric and temporal sequence scalars', () => {
       makeCalendarInterval(0n, 0n, 0n),
     ]),
     { sqlCode: 'INVALID_ARGUMENT', message: /step cannot be zero/ },
+  );
+});
+
+test('evaluates Spark math functions and narrow integer casts', async () => {
+  assert.equal(scalar('sqrt', ['integer']).evaluate([9]), 3);
+  assert(Number.isNaN(scalar('sqrt', ['integer']).evaluate([-1])));
+  assert.equal(scalar('ln', ['integer']).evaluate([0]), null);
+  assert.equal(scalar('ln', ['integer']).evaluate([-1]), null);
+  assert.equal(scalar('ln', ['integer']).evaluate([1]), 0);
+  assert.equal(scalar('exp', ['integer']).evaluate([0]), 1);
+  assert.equal(scalar('exp', ['unknown']).evaluate([null]), null);
+  assert.throws(() => scalar('sqrt', ['boolean']));
+  assert.equal(cast({ name: 'tinyint' }, '127', 'string'), 127);
+  assert.equal(cast({ name: 'smallint' }, '-32768', 'string'), -32768);
+  assert.throws(() => cast({ name: 'tinyint' }, 128, 'integer'), {
+    sqlCode: 'NUMERIC_OUT_OF_RANGE',
+  });
+  assert.equal(bindTryCast({ name: 'smallint' }, 'integer')(32768), null);
+  const result = await new SqlSession().query(
+    'SELECT sqrt(16), ln(1), exp(0), ' +
+    'CAST(127 AS TINYINT), CAST(-32768 AS SMALLINT)',
+  );
+  assert.deepEqual(result.rows, [[4, 0, 1, 127, -32768]]);
+});
+
+test('parses Spark timestamps with numeric datetime patterns', () => {
+  assert.deepEqual(
+    scalar('to_timestamp', ['string', 'string']).evaluate([
+      '2024-02-29 23:07:08.012345678', 'yyyy-MM-dd HH:mm:ss.SSSSSSSSS',
+    ]),
+    timestamp('2024-02-29T23:07:08.012345'),
+  );
+  assert.deepEqual(
+    scalar('to_timestamp', ['string']).evaluate(['2024-02-29']),
+    timestamp('2024-02-29T00:00:00'),
+  );
+  assert.deepEqual(
+    scalar('to_timestamp', ['string']).evaluate(['2024-02-29T23:00:00+02:00']),
+    timestamp('2024-02-29T21:00:00'),
+  );
+  assert.deepEqual(
+    scalar('to_timestamp', ['string', 'string']).evaluate([
+      'Feb 29, 2024 12:34:56', 'MMM dd, yyyy HH:mm:ss',
+    ]),
+    timestamp('2024-02-29T12:34:56'),
+  );
+  assert.deepEqual(
+    scalar('to_timestamp', ['string', 'string']).evaluate([
+      '2024-02-29T23:00:00+02:30', "yyyy-MM-dd'T'HH:mm:ssXXX",
+    ]),
+    timestamp('2024-02-29T20:30:00'),
+  );
+  assert.deepEqual(
+    scalar('to_timestamp', ['string', 'string']).evaluate([
+      '2024-02-29T00:00:00-0230', "yyyy-MM-dd'T'HH:mm:ssXX",
+    ]),
+    timestamp('2024-02-29T02:30:00'),
+  );
+  assert.throws(
+    () => scalar('to_timestamp', ['string', 'string'])
+      .evaluate(['2024-02-29 12:00:00+19:00', 'yyyy-MM-dd HH:mm:ssXXX']),
+    { sqlCode: 'INVALID_ARGUMENT' },
+  );
+  assert.equal(scalar('to_timestamp', ['string']).evaluate([null]), null);
+  assert.throws(
+    () => scalar('to_timestamp', ['string', 'string'])
+      .evaluate(['2024-02-29 25:00:00', 'yyyy-MM-dd HH:mm:ss']),
+    { sqlCode: 'INVALID_ARGUMENT' },
   );
 });

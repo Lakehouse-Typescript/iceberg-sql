@@ -10,7 +10,9 @@ import {
 } from '../values/values-date.ts';
 import { isLeapYear } from '../values/gregorian-date.ts';
 import type { SqlDate } from '../values/values-core.ts';
-import { timestampDay, timestampParts } from '../values/timestamp.ts';
+import {
+  nanosPerDay, timestamp, timestampDay, timestampParts,
+} from '../values/timestamp.ts';
 import type { SqlTimestamp } from '../values/timestamp.ts';
 
 type PatternPart = { token: string; width: number } | { literal: string };
@@ -141,8 +143,51 @@ export function formatSparkDateTime(
   }).join('');
 }
 
+function extendedDatePattern(
+  token: string, width: number, fields: Set<string>,
+): string | undefined {
+  if (['X', 'x', 'Z'].includes(token)) {
+    if ([...fields].some((field) => ['X', 'x', 'Z'].includes(field))) {
+      throw invalidArgument('Duplicate timezone field in pattern');
+    }
+    const offsets: Record<number, string> = {
+      1: '[+-]\\d{2}(?:\\d{2})?',
+      2: '[+-]\\d{4}',
+      3: '[+-]\\d{2}:\\d{2}',
+      4: '[+-]\\d{4}(?:\\d{2})?',
+      5: '[+-]\\d{2}:\\d{2}(?::\\d{2})?',
+    };
+    const offset = token === 'Z' && width <= 3 ? offsets[2] : offsets[width];
+    if (!offset || (token === 'Z' && width === 4)) {
+      throw invalidArgument(
+        `Unsupported date parsing pattern: ${token.repeat(width)}`,
+      );
+    }
+    fields.add(token);
+    const utc = token !== 'x' && (token !== 'Z' || width === 5);
+    return '(' + (utc ? 'Z|' : '') + offset + ')';
+  }
+  const monthName = token === 'M' && (width === 3 || width === 4);
+  const fraction = token === 'S' && width >= 1 && width <= 9;
+  if (!monthName && !fraction) {
+    return undefined;
+  }
+  if (fields.has(token)) {
+    throw invalidArgument(`Duplicate date field in pattern: ${token}`);
+  }
+  fields.add(token);
+  if (fraction) {
+    return `(\\d{1,${width}})`;
+  }
+  const names = monthNames.map(
+    (name) => width === 3 ? name.slice(0, 3) : name,
+  );
+  return '(' + names.join('|') + ')';
+}
+
 function dateParsingMatcher(
   patternParts: ReturnType<typeof parts>,
+  includeTime = false,
 ): RegExp {
   let source = '^';
   const fields = new Set<string>();
@@ -152,6 +197,13 @@ function dateParsingMatcher(
       continue;
     }
     const { token, width } = part;
+    if (includeTime) {
+      const extended = extendedDatePattern(token, width, fields);
+      if (extended !== undefined) {
+        source += extended;
+        continue;
+      }
+    }
     if (width > 4) {
       throw invalidArgument(
         `Unsupported date parsing pattern: ${token.repeat(width)}`,
@@ -161,7 +213,10 @@ function dateParsingMatcher(
       throw invalidArgument(`Duplicate date field in pattern: ${token}`);
     }
     fields.add(token);
-    if (token === 'y' || token === 'M' || token === 'd' || token === 'D') {
+    if (
+      token === 'y' || token === 'M' || token === 'd' || token === 'D' ||
+      (includeTime && ['H', 'm', 's'].includes(token) && width <= 2)
+    ) {
       let digits: string;
       if (token === 'y') {
         digits = width === 2
@@ -187,10 +242,11 @@ function dateParsingMatcher(
   }
 }
 
-export function parseSparkDate(
+function parsePattern(
   input: string,
   pattern: string,
-): SqlDate {
+  includeTime = false,
+) {
   if (pattern.length > maximumDateParsingPatternLength) {
     throw invalidArgument(
       `Date parsing pattern exceeds ${maximumDateParsingPatternLength} ` +
@@ -198,16 +254,29 @@ export function parseSparkDate(
     );
   }
   const patternParts = parts(pattern);
-  const matcher = dateParsingMatcher(patternParts);
+  const matcher = dateParsingMatcher(patternParts, includeTime);
   const match = matcher.exec(input);
   if (!match) {
     throw invalidArgument(`Invalid date: ${input}`);
   }
   const parsed: Record<string, number> = {};
+  let fraction = '';
+  let zone = '';
   let group = 1;
   for (const part of patternParts) {
     if ('token' in part) {
-      parsed[part.token] = Number(match[group++]);
+      const value = requireValue(match[group++], 'Missing datetime field');
+      if (part.token === 'S') {
+        fraction = value;
+      } else if (includeTime && ['X', 'x', 'Z'].includes(part.token)) {
+        zone = value;
+      } else if (includeTime && part.token === 'M' && part.width >= 3) {
+        parsed.M = monthNames.findIndex((name) =>
+          (part.width === 3 ? name.slice(0, 3) : name) === value
+        ) + 1;
+      } else {
+        parsed[part.token] = Number(value);
+      }
     }
   }
   let year = parsed.y ?? 1970;
@@ -219,13 +288,50 @@ export function parseSparkDate(
   ) {
     year += 2000;
   }
+  let date: SqlDate;
   if (parsed.D !== undefined) {
     const leap = isLeapYear(BigInt(year));
     if (parsed.D < 1 || parsed.D > (leap ? 366 : 365)) {
       throw invalidArgument(`Invalid date: ${input}`);
     }
     const first = makeDate(year, 1, 1);
-    return { kind: 'date', day: first.day + parsed.D - 1 };
+    date = { kind: 'date', day: first.day + parsed.D - 1 };
+  } else {
+    date = makeDate(year, parsed.M ?? 1, parsed.d ?? 1);
   }
-  return makeDate(year, parsed.M ?? 1, parsed.d ?? 1);
+  return { date, parsed, fraction, zone };
+}
+
+export function parseSparkDate(input: string, pattern: string): SqlDate {
+  return parsePattern(input, pattern).date;
+}
+
+export function parseSparkTimestamp(
+  input: string, pattern: string,
+): SqlTimestamp {
+  const { date, parsed, fraction, zone } = parsePattern(input, pattern, true);
+  const hour = parsed.H ?? 0;
+  const minute = parsed.m ?? 0;
+  const second = parsed.s ?? 0;
+  if (hour > 23 || minute > 59 || second > 59) {
+    throw invalidArgument(`Invalid timestamp: ${input}`);
+  }
+  let offsetSeconds = 0;
+  if (zone && zone !== 'Z') {
+    const digits = zone.slice(1).replaceAll(':', '').padEnd(6, '0');
+    const hours = Number(digits.slice(0, 2));
+    const minutes = Number(digits.slice(2, 4));
+    const seconds = Number(digits.slice(4, 6));
+    if (hours > 18 || minutes > 59 || seconds > 59 ||
+      (hours === 18 && (minutes !== 0 || seconds !== 0))) {
+      throw invalidArgument(`Invalid timestamp: ${input}`);
+    }
+    offsetSeconds = (hours * 3600 + minutes * 60 + seconds) *
+      (zone[0] === '-' ? -1 : 1);
+  }
+  const seconds = hour * 3600 + minute * 60 + second - offsetSeconds;
+  const nanos = BigInt(fraction.padEnd(6, '0').slice(0, 6) || '0') * 1000n;
+  return timestamp(
+    BigInt(date.day) * nanosPerDay + BigInt(seconds) * 1000000000n + nanos,
+  );
 }

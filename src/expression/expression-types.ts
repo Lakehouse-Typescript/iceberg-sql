@@ -20,6 +20,7 @@ import {
   aggregateResult,
   collectionAggregate,
   inputValueAggregate,
+  type AggregateName,
 } from '../query/aggregate/aggregate-functions.ts';
 import {
   columnAccess,
@@ -281,6 +282,23 @@ function complexFieldType(
   return type ? icebergColumn({ name, type }).type : 'unknown';
 }
 
+function aggregateCallType(
+  expression: ExprCall, aggregate: AggregateName, typeOf: TypeOf,
+): SqlType {
+  const ordered = expression.withinGroup?.[0]?.by;
+  const argument = expression.args[0];
+  const fraction = ordered ? argument : expression.args[1];
+  const valueArgument = ordered ?? argument;
+  if (['percentile_cont', 'percentile_disc', 'percentile_approx']
+    .includes(aggregate) && fraction && typeOf(fraction) === 'list') {
+    return 'list';
+  }
+  const input = valueArgument &&
+      !(valueArgument.type === 'ref' && valueArgument.name === '*')
+    ? typeOf(valueArgument) : 'unknown';
+  return aggregateResult(aggregate, input);
+}
+
 function callType(
   expression: ExprCall, typeOf: TypeOf, context: ExpressionContext,
 ): SqlType {
@@ -299,11 +317,7 @@ function callType(
   const aggregate = aggregateName(name);
   const [argument] = expression.args;
   if (aggregate) {
-    const input =
-      argument && !(argument.type === 'ref' && argument.name === '*')
-        ? typeOf(argument)
-        : 'unknown';
-    return aggregateResult(aggregate, input);
+    return aggregateCallType(expression, aggregate, typeOf);
   }
   if (!expression.over) {
     const scalar = scalarCall(

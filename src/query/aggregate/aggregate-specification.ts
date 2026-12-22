@@ -30,6 +30,7 @@ export type {
 import { aggregateKernel } from './aggregate-kernels.ts';
 import { statisticsArity } from './aggregate-statistics.ts';
 import { orderedStringSpecification } from './ordered-string-aggregate.ts';
+import { percentileSpecification } from './percentile-aggregate.ts';
 import { hashKey, keyPart, rowKey, truth } from '../../values/values.ts';
 import type { HashKey, SqlType } from '../../values/values.ts';
 import { isIntervalType } from '../../values/interval.ts';
@@ -459,6 +460,10 @@ export function specification(
   );
   if (name === 'listagg') {
     return orderedStringSpecification(call, context);
+  }
+  if (name === 'median' || name === 'percentile_cont' ||
+      name === 'percentile_disc' || name === 'percentile_approx') {
+    return percentileSpecification(call, name, context);
   }
   const { star, ordered, operands, input } = bindArguments(
     call,

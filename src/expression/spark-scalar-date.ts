@@ -9,6 +9,7 @@ import {
 } from './scalar-signature.ts';
 import type { ScalarCall } from './scalar-signature.ts';
 import { requireValue } from '../shared/require-value.ts';
+import { cast } from './expression-cast.ts';
 import {
   timestampDay,
   timestampParts,
@@ -51,6 +52,7 @@ import {
 import {
   formatSparkDateTime,
   parseSparkDate,
+  parseSparkTimestamp,
 } from './spark-datetime-format.ts';
 import {
   sparkIntegerTypes,
@@ -185,6 +187,30 @@ function toDateCall(args: readonly SqlType[]): ScalarCall {
       throw invalidArgument('TO_DATE expects a string pattern');
     }
     return parseSparkDate(sqlString(input), pattern);
+  });
+}
+
+function toTimestampCall(args: readonly SqlType[]): ScalarCall {
+  arity('to_timestamp', args, 1, 2);
+  requireType(
+    'to_timestamp', args.slice(0, 1), dateTimeInputTypes, 'date or timestamp',
+  );
+  requireType(
+    'to_timestamp', args.slice(1), stringArgumentTypes, 'string pattern',
+  );
+  return strict('timestamp', ([value, pattern]) => {
+    const input = requireValue(value, 'Missing to_timestamp value');
+    if (pattern === undefined) {
+      if (typeof input === 'string') {
+        const zoned = cast({ name: 'timestamptz' }, input, 'string');
+        return cast({ name: 'timestamp' }, zoned, 'timestamptz');
+      }
+      return cast({ name: 'timestamp' }, input, args[0]);
+    }
+    if (typeof pattern !== 'string') {
+      throw invalidArgument('TO_TIMESTAMP expects a string pattern');
+    }
+    return parseSparkTimestamp(sqlString(input), pattern);
   });
 }
 
@@ -409,6 +435,8 @@ export function sparkDateScalar(
       return dateFormatCall(args);
     case 'to_date':
       return toDateCall(args);
+    case 'to_timestamp':
+      return toTimestampCall(args);
     case 'last_day':
       return lastDayCall(args);
     case 'make_date':
