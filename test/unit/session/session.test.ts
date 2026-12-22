@@ -654,6 +654,28 @@ test('projects, filters, and stops a parameterized streaming scan', async () => 
   );
 });
 
+test('yields during a join without a caller signal', async () => {
+  const rows = Array.from({ length: 300 }, (_, id) => [id]);
+  const db = new SqlSession()
+    .register(
+      'left_rows', memorySource([{ name: 'id', type: 'integer' }], rows),
+    )
+    .register(
+      'right_rows', memorySource([{ name: 'id', type: 'integer' }], rows),
+    );
+  let yielded = false;
+  const tick = new Promise<void>((resolve) => setImmediate(() => {
+    yielded = true;
+    resolve();
+  }));
+  const result = await db.query(
+    'SELECT l.id FROM left_rows l JOIN right_rows r ON l.id + r.id = -1',
+  );
+  assert.deepEqual(result.rows, []);
+  assert.equal(yielded, true);
+  await tick;
+});
+
 test('yields while testing join candidates so aborts stay responsive', async () => {
   const rows = Array.from({ length: 4_000 }, (_, id) => [id]);
   const db = new SqlSession()

@@ -1,15 +1,15 @@
 import assert from 'node:assert/strict';
 import { performance } from 'node:perf_hooks';
-import { SqlSession, type ScanRequest } from '../../src/index.ts';
+import { SqlSession, type Column, type ScanRequest } from '../../src/index.ts';
 
 const groups = Number(process.argv[2] ?? 800_000);
 if (!Number.isSafeInteger(groups) || groups < 1 || groups > 10_000_000) {
   throw new RangeError('Group count must be between 1 and 10000000');
 }
 
-const columns = [
-  { name: 'k', type: 'integer' as const },
-  { name: 'v', type: 'integer' as const },
+const columns: Column[] = [
+  { name: 'k', type: 'integer' },
+  { name: 'v', type: 'integer' },
 ];
 const source = {
   columns,
@@ -36,13 +36,14 @@ const start = performance.now();
 let count = 0;
 for await (const [key, rows, sum] of
   (await sql.stream('SELECT k, COUNT(*), SUM(v) FROM items GROUP BY k')).rows) {
-  assert.equal(typeof key, 'number');
-  const id = key as number;
+  assert(typeof key === 'number');
+  const id = key;
   assert(id >= 0 && id < groups);
   const byte = Math.floor(id / 8);
   const bit = 1 << (id % 8);
-  assert.equal(seen[byte]! & bit, 0, `Duplicate group ${id}`);
-  seen[byte] = seen[byte]! | bit;
+  const previous = seen[byte] ?? 0;
+  assert.equal(previous & bit, 0, `Duplicate group ${id}`);
+  seen[byte] = previous | bit;
   assert.equal(rows, 2n);
   assert.equal(sum, BigInt(2 * (id % 97)));
   count++;

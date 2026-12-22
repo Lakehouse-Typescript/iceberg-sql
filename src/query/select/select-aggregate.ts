@@ -28,7 +28,9 @@ import {
 } from './select-stream.ts';
 import type { SqlRows } from './select-stream.ts';
 import type { PreparedSelect, SelectStages } from './select-planner.ts';
-import { workingMemory } from '../../runtime/working-memory.ts';
+import {
+  automaticAggregateSpill, workingMemory,
+} from '../../runtime/working-memory.ts';
 import {
   reserveColumnGroup,
   reserveGroupedCountPart,
@@ -298,20 +300,18 @@ export function aggregateExecutor(
     inputBatches?: AsyncIterable<RowBatch, unknown, unknown>,
   ): SqlRows => {
     let output: SqlRows;
-    const weighted =
-      factorized &&
-      source.factorizedAggregateRows?.(
-        factorized.groupingSlots,
-        factorized.distinctSlot,
-        signal,
-      );
-    const factorizedGroups =
-      factorized &&
-      source.factorizedAggregateGroups?.(
-        factorized.groupingSlots,
-        factorized.distinctSlot,
-        signal,
-      );
+    const { canAutoSpill } = aggregation;
+    const autoSpill = canAutoSpill && automaticAggregateSpill(signal);
+    const weighted = factorized && source.factorizedAggregateRows?.(
+      factorized.groupingSlots,
+      factorized.distinctSlot,
+      signal,
+    );
+    const factorizedGroups = factorized && source.factorizedAggregateGroups?.(
+      factorized.groupingSlots,
+      factorized.distinctSlot,
+      signal,
+    );
     if (factorizedGroups) {
       output = aggregation.executeFactorized(factorizedGroups, signal);
     } else if (weighted) {
@@ -320,7 +320,7 @@ export function aggregateExecutor(
         source.columns.length,
         signal,
       );
-    } else if (columns) {
+    } else if (columns && !autoSpill) {
       output = executeColumnAggregation(
         columns,
         source,
@@ -330,9 +330,9 @@ export function aggregateExecutor(
         signal,
         filterStep,
       );
-    } else if (vectorColumns) {
+    } else if (vectorColumns && !autoSpill) {
       output = vectorColumns(aggregateBatches(signal), signal);
-    } else if (leftJoinCounts && joinCountSlots) {
+    } else if (leftJoinCounts && joinCountSlots && !autoSpill) {
       const { column, groupSlots, outputs } = joinCountSlots;
       output = (async function* () {
         const counts = await leftJoinCounts.count(column, signal);

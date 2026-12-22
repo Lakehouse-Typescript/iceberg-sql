@@ -3,11 +3,17 @@ import type { Evaluate, ExpressionContext } from '../expression/expression.ts';
 import type { OrderBy } from '../parser/ast.ts';
 import { forEachRow } from '../query-plan/plan.ts';
 import type { RowBatch } from '../query-plan/plan.ts';
+import { batchValues } from '../query-plan/batch-iteration.ts';
 import { compare } from '../values/values.ts';
 import type { SqlRow, SqlValue } from '../values/values.ts';
 import { requireValue } from '../shared/require-value.ts';
-import { rowBytes, workingMemory } from './working-memory.ts';
-import { memoryEstimateBytes } from './memory-estimates.ts';
+import { sortSpillLimit, workingMemory } from './working-memory.ts';
+import { openSortSpill } from './sort-spill.ts';
+import {
+  compactSortRuns, mergeSortRuns, rankedBytes, type SortRun,
+} from './sort-merge.ts';
+import { findSpillRuntime } from './sqlite-spill.ts';
+import { SqlLimitError } from './limits.ts';
 import type { MemoryReservation } from './working-memory.ts';
 import {
   cooperativeYield,
@@ -231,9 +237,6 @@ function replaceWorst(
   heap[index] = entry;
 }
 
-function rankedBytes({ row, keys }: RankedRow): number {
-  return rowBytes(row) + rowBytes(keys) + memoryEstimateBytes.rankedEntry;
-}
 
 export function rankingHeap(
   order: readonly OrderKey[],
@@ -323,6 +326,98 @@ async function rankRows<Input>(
   return await ranked.sorted(signal);
 }
 
+async function* sortInput<Input>(
+  input: AsyncIterable<Input, unknown, unknown> | undefined,
+  batches: AsyncIterable<RowBatch<Input>, unknown, unknown> | undefined,
+): AsyncGenerator<Input, void, unknown> {
+  if (batches) {
+    for await (const batch of batches) {yield* batchValues(batch);}
+  } else {
+    yield* requireValue(input, 'Missing order input');
+  }
+}
+
+async function* sortWithSpill<Input>(
+  input: AsyncIterable<Input, unknown, unknown> | undefined,
+  project: (value: Input) => OrderedRow,
+  order: readonly OrderKey[],
+  signal: AbortSignal | undefined,
+  batches: AsyncIterable<RowBatch<Input>, unknown, unknown> | undefined,
+): AsyncGenerator<SqlRow, void, unknown> {
+  const budget = workingMemory(signal);
+  const memory = budget?.reserve('Sort');
+  const compareRows: CompareRows = (left, right) =>
+    compareOrder(left.keys, right.keys, order) ||
+    left.position - right.position;
+  const rows: RankedRow[] = [];
+  const runs: SortRun[] = [];
+  let storage: ReturnType<typeof openSortSpill> | undefined;
+  let position = 0;
+
+  async function flush() {
+    if (!rows.length) {return;}
+    await sortInterruptibly(rows, compareRows, signal);
+    memory?.release();
+    storage ??= openSortSpill(signal);
+    const id = storage.startRun();
+    let maxBytes = 0;
+    for (let index = 0; index < rows.length; index++) {
+      const entry = requireValue(rows[index], 'Missing sort row');
+      maxBytes = Math.max(maxBytes, rankedBytes(entry));
+      storage.add(id, index, entry);
+      if ((index + 1) % cooperativeYieldInterval === 0) {
+        await cooperativeYield(signal);
+      }
+    }
+    rows.length = 0;
+    runs.push({ id, maxBytes });
+  }
+
+
+  try {
+    for await (const value of sortInput(input, batches)) {
+      signal?.throwIfAborted();
+      const entry = { ...project(value), position: position++ };
+      const bytes = rankedBytes(entry);
+      try {
+        memory?.adjust(bytes);
+      } catch (error) {
+        if (!(error instanceof SqlLimitError) || !rows.length ||
+            !findSpillRuntime()) {throw error;}
+        await flush();
+        memory?.adjust(bytes);
+      }
+      rows.push(entry);
+      if (position % cooperativeYieldInterval === 0) {
+        await cooperativeYield(signal);
+      }
+    }
+    if (!storage) {
+      await sortInterruptibly(rows, compareRows, signal);
+      for (const entry of rows) {
+        signal?.throwIfAborted();
+        memory?.adjust(-rankedBytes(entry));
+        yield entry.row;
+      }
+      return;
+    }
+    await flush();
+    const store = requireValue(storage, 'Missing sort storage');
+    const current = await compactSortRuns(
+      store, runs, compareRows, memory, signal,
+      budget?.availableBytes ?? Infinity,
+    );
+    for await (const entry of mergeSortRuns(
+      store, current.map((run) => run.id), compareRows, memory, signal,
+    )) {
+      yield entry.row;
+    }
+  } finally {
+    memory?.release();
+    storage?.close();
+  }
+}
+
 export async function* sortRows<Input>(
   input: AsyncIterable<Input, unknown, unknown> | undefined,
   project: (value: Input) => OrderedRow,
@@ -331,6 +426,11 @@ export async function* sortRows<Input>(
   signal?: AbortSignal,
   batches?: AsyncIterable<RowBatch<Input>, unknown, unknown>,
 ): AsyncGenerator<SqlRow, void, unknown> {
+  if (capacity === Infinity && sortSpillLimit(signal) !== undefined &&
+      workingMemory(signal)) {
+    yield* sortWithSpill(input, project, order, signal, batches);
+    return;
+  }
   const memory = workingMemory(signal)?.reserve(
     capacity === Infinity ? 'Sort' : 'TopN',
   );

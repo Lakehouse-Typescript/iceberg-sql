@@ -39,13 +39,17 @@ import {
 } from './aggregate-specification.ts';
 import { prepareAggregateSpecifications } from './aggregate-prepare.ts';
 import { memoryEstimateBytes } from '../../runtime/memory-estimates.ts';
-import { workingMemory } from '../../runtime/working-memory.ts';
+import {
+  automaticAggregateSpill, workingMemory,
+} from '../../runtime/working-memory.ts';
 import {
   executeGroupingSets,
   executeRowAggregates,
 } from './aggregate-groups.ts';
 import type { Group, GroupOperations } from './aggregate-groups.ts';
 import { prepareSpillExpressions } from './aggregate-spill-preparation.ts';
+import { executeAutomaticGroups } from './automatic-aggregate-spill.ts';
+import { groupOperations, stateAt } from './aggregate-group-operations.ts';
 import type { MemoryReservation } from '../../runtime/working-memory.ts';
 import {
   cooperativeYield,
@@ -333,13 +337,6 @@ function vectorExecution(
   };
 }
 
-function stateAt(group: Group, index: number): Accumulator {
-  return requireValue(
-    group.accumulators[index],
-    `Missing aggregate state at index ${index}`,
-  );
-}
-
 function executeFactorizedAggregation(
   keys: readonly Evaluate[],
   keyTypes: readonly SqlType[],
@@ -399,31 +396,20 @@ export function prepareAggregation(
     sharedContext,
     bindVectors,
   );
-  const initial = (row: SqlRow): Group => ({
-    row,
-    accumulators: specs.map((spec) => spec.create()),
-  });
-  const empty = () => initial(context.columns.map(() => null));
-  const result = (group: Group): SqlRow => [
-    ...group.row,
-    ...specs.map((spec, i) => spec.finish(stateAt(group, i))),
-  ];
-  const accumulate = (
-    group: Group, row: SqlRow, memory?: MemoryReservation,
-  ) => {
-    for (const [index, spec] of specs.entries()) {
-      spec.add(stateAt(group, index), row, memory);
-    }
-  };
+  const operations = groupOperations(specs, context.columns.length);
+  const { initial, empty, result } = operations;
   const groupingOffset = context.columns.length + specs.length;
-  const operations = { initial, empty, result, accumulate };
   const spillPreparation = prepareSpillExpressions(grouping, calls, context);
   const sets = grouping.sets;
+  const automaticSpillEligible = Boolean(grouping.keys.length && !sets &&
+    calls.length && calls.every((call) =>
+      ['count', 'sum', 'avg'].includes(call.function.name) && !call.distinct));
   const executeColumns =
     bindVectors && columnInput?.decimalCoefficients
       ? prepareColumnAggregation(grouping.keys, uniqueCalls, context)
       : undefined;
   return {
+    canAutoSpill: automaticSpillEligible,
     context: { ...context, computed },
     groupingOffset,
     emptyRow: () => result(empty()),
@@ -437,6 +423,11 @@ export function prepareAggregation(
       signal?: AbortSignal,
       batches?: AsyncIterable<RowBatch, unknown, unknown>,
     ) {
+      if (automaticSpillEligible && automaticAggregateSpill(signal)) {
+        return executeAutomaticGroups(
+          keys, operations, input, signal, batches, spillPreparation,
+        );
+      }
       return sets
         ? executeGroupingSets(
             grouping,

@@ -14,7 +14,9 @@ import type { PreparedSelect, SelectStages } from './select-planner.ts';
 import { projectResult } from './select-sort.ts';
 import { aggregateExecutor } from './select-aggregate.ts';
 import { hasSubqueryExpression } from '../subquery/subquery-evaluate.ts';
-import { aggregateSpillLimit } from '../../runtime/working-memory.ts';
+import {
+  aggregateSpillLimit, automaticAggregateSpill,
+} from '../../runtime/working-memory.ts';
 import { requireValue } from '../../shared/require-value.ts';
 import { puffinDistinctAggregateRow } from './select-runtime-distinct.ts';
 import {
@@ -192,6 +194,7 @@ function directBatches(
 
 function spillsGroupedInput(selection: PreparedSelect, signal?: AbortSignal) {
   return aggregateSpillLimit(signal) !== undefined &&
+    !automaticAggregateSpill(signal) &&
     Boolean(selection.grouping.keys.length || selection.grouping.sets);
 }
 

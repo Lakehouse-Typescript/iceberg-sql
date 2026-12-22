@@ -215,7 +215,8 @@ test('merges a streamed Iceberg source within a small memory budget', async (con
   const result = await Array.fromAsync(merged.scan());
   assert.equal(result.length, count + 1);
   for (const row of result) {
-    const id = row.id as bigint;
+    assert(typeof row.id === 'bigint');
+    const id = row.id;
     assert.equal(row.value, id === 0n ? 0n : id + 1n);
   }
 });

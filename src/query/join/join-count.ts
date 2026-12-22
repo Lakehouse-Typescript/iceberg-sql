@@ -14,7 +14,7 @@ import { joinColumn, joinValue } from './join-keys.ts';
 import { requireValue } from '../../shared/require-value.ts';
 import { memoryEstimateBytes } from '../../runtime/memory-estimates.ts';
 import {
-  workingMemory,
+  joinSpillLimit, workingMemory,
 } from '../../runtime/working-memory.ts';
 import type { MemoryReservation } from '../../runtime/working-memory.ts';
 import {
@@ -254,6 +254,9 @@ export function countLeftJoin(
   return {
     leftWidth: left.columns.length,
     count(column, signal) {
+      if (joinSpillLimit(signal) !== undefined) {
+        return Promise.resolve(undefined);
+      }
       if (workingMemory(signal) || !worker || !run) {
         return countLeftJoinFromColumns(
           left,

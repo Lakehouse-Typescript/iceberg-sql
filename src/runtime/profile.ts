@@ -11,7 +11,6 @@ import { inheritWorkingMemory } from './working-memory.ts';
 import {
   checkResultRows, inheritJoinBudget, inheritScanBudget,
 } from './query-limits.ts';
-import { disableCooperativeYields } from './cooperative.ts';
 import {
   disposeLinkedAbortSignal,
   linkAbortSignal,
@@ -322,9 +321,6 @@ export async function analyzePlan(
 ): Promise<AnalyzedPlanStep> {
   const profile = new Map<PlanStep, OperatorProfile>();
   const scoped = linkAbortSignal(signal);
-  if (!signal) {
-    disableCooperativeYields(scoped);
-  }
   const memory = inheritWorkingMemory(scoped, signal);
   inheritScanBudget(scoped, signal);
   inheritJoinBudget(scoped, signal);

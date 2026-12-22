@@ -1,57 +1,31 @@
 /// <reference types="node" />
-import { SqlLimitError } from './limits.ts';
 import { aggregateSpillLimit, workingMemory } from './working-memory.ts';
 import type { SqlRow } from '../values/values.ts';
 import { SqlError } from '../shared/errors.ts';
+import {
+  checkedSpillWrite, spillRuntime, spillPageBytes as pageBytes,
+  spillCacheBytes as maxCacheBytes,
+} from './sqlite-spill.ts';
+
+function isSpillPayload(value: unknown): value is Omit<SpillRow, 'key'> {
+  return typeof value === 'object' && value !== null &&
+    'row' in value && Array.isArray(value.row) &&
+    (!('values' in value) || value.values === undefined ||
+      Array.isArray(value.values)) &&
+    (!('level' in value) || value.level === undefined ||
+      typeof value.level === 'number') &&
+    (!('states' in value) || value.states === undefined ||
+      (Array.isArray(value.states) && value.states.every(
+        (state: unknown) => typeof state === 'object' && state !== null,
+      )));
+}
 
 export interface SpillRow {
   readonly key: string;
   readonly row: SqlRow;
   readonly values?: SqlRow;
   readonly level?: number;
-}
-
-const pageBytes = 4096;
-const maxCacheBytes = 256 * 1024;
-
-function spillRuntime() {
-  const runtime = Reflect.get(globalThis, 'process') as
-    NodeJS.Process | undefined;
-  const unsupported = () => new SqlError(
-    'UNSUPPORTED_FEATURE', 'Aggregate spill requires Node.js SQLite',
-  );
-  if (!runtime?.versions?.node || runtime.versions.bun ||
-      !runtime.getBuiltinModule) {
-    throw unsupported();
-  }
-  const builtin = runtime.getBuiltinModule.bind(runtime);
-  const sqlite = builtin('node:sqlite') as
-    typeof import('node:sqlite') | undefined;
-  if (!sqlite) {
-    throw unsupported();
-  }
-  const { mkdtempSync, rmSync } = builtin('node:fs') as
-    typeof import('node:fs');
-  const { tmpdir } = builtin('node:os') as typeof import('node:os');
-  const { join } = builtin('node:path') as typeof import('node:path');
-  const { serialize, deserialize } = builtin('node:v8') as
-    typeof import('node:v8');
-  return { sqlite, mkdtempSync, rmSync, tmpdir, join, serialize, deserialize };
-}
-
-function checkedSpillWrite<T>(limit: number, work: () => T): T {
-  try {
-    return work();
-  } catch (error) {
-    if (typeof error === 'object' && error !== null &&
-        'errcode' in error && error.errcode === 13) {
-      throw new SqlLimitError(
-        'maxAggregateSpillBytes', limit, limit + 1,
-        `Aggregate spill exceeds ${limit} bytes`, 'Aggregate',
-      );
-    }
-    throw error;
-  }
+  readonly states?: readonly object[];
 }
 
 /** A temporary, key-ordered store for one aggregation. */
@@ -61,10 +35,12 @@ export function openAggregateSpill(signal?: AbortSignal) {
     throw new SqlError('INTERNAL_ERROR', 'Aggregate spill is not enabled');
   }
   const limit: number = configuredLimit;
+  const checkedWrite = <T>(work: () => T) =>
+    checkedSpillWrite('maxAggregateSpillBytes', limit, 'Aggregate', work);
   signal?.throwIfAborted();
   const {
     sqlite, mkdtempSync, rmSync, tmpdir, join, serialize, deserialize,
-  } = spillRuntime();
+  } = spillRuntime('Aggregate');
   const budget = workingMemory(signal);
   const cacheMemory = budget?.reserve('Aggregate spill cache');
   const rowMemory = budget?.reserve('Aggregate spill row');
@@ -78,13 +54,10 @@ export function openAggregateSpill(signal?: AbortSignal) {
     try {
       database?.close();
     } finally {
-      try {
-        if (directory) {
-          rmSync(directory, { recursive: true, force: true });
-        }
-      } finally {
-        rowMemory?.release();
-        cacheMemory?.release();
+      rowMemory?.release();
+      cacheMemory?.release();
+      if (directory) {
+        rmSync(directory, { recursive: true, force: true });
       }
     }
   }
@@ -93,7 +66,7 @@ export function openAggregateSpill(signal?: AbortSignal) {
     database = new sqlite.DatabaseSync(join(directory, 'groups.db'));
     const db = database;
     const pages = Math.min(4_294_967_294, Math.floor(limit / pageBytes));
-    checkedSpillWrite(limit, () => db.exec(`
+    checkedWrite(() => db.exec(`
       PRAGMA page_size = ${pageBytes};
       PRAGMA journal_mode = OFF;
       PRAGMA synchronous = OFF;
@@ -111,7 +84,10 @@ export function openAggregateSpill(signal?: AbortSignal) {
     let sequence = 0;
     let finished = false;
     return {
-      add(key: string, row: SqlRow, values?: SqlRow, level?: number) {
+      add(
+        key: string, row: SqlRow, values?: SqlRow, level?: number,
+        states?: readonly object[],
+      ) {
         signal?.throwIfAborted();
         if (finished) {
           throw new SqlError('INTERNAL_ERROR', 'Aggregate spill is sealed');
@@ -121,9 +97,9 @@ export function openAggregateSpill(signal?: AbortSignal) {
           if (values) {
             rowMemory?.row(values, 0);
           }
-          const payload = serialize({ row, values, level });
+          const payload = serialize({ row, values, level, states });
           rowMemory?.adjust(payload.byteLength);
-          checkedSpillWrite(limit, () =>
+          checkedWrite(() =>
             insert.run(Buffer.from(key, 'utf16le'), sequence++, payload),
           );
         } finally {
@@ -131,7 +107,7 @@ export function openAggregateSpill(signal?: AbortSignal) {
         }
       },
       finish() {
-        checkedSpillWrite(limit, () => db.exec('COMMIT'));
+        checkedWrite(() => db.exec('COMMIT'));
         finished = true;
       },
       *rows(): Generator<SpillRow, void, unknown> {
@@ -150,7 +126,10 @@ export function openAggregateSpill(signal?: AbortSignal) {
               );
             }
             rowMemory?.adjust(k.byteLength + payload.byteLength + 256);
-            const entry = deserialize(payload) as Omit<SpillRow, 'key'>;
+            const entry: unknown = deserialize(payload);
+            if (!isSpillPayload(entry)) {
+              throw new SqlError('INTERNAL_ERROR', 'Invalid aggregate payload');
+            }
             rowMemory?.row(entry.row, 0);
             if (entry.values) {
               rowMemory?.row(entry.values, 0);

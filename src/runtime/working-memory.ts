@@ -7,14 +7,16 @@ import {
   hexadecimalDigitsPerByte, hexadecimalRadix,
 } from '../shared/numeric-constants.ts';
 import { linkAbortSignal } from '../shared/linked-abort-signal.ts';
-import {
-  disableCooperativeYields,
-  inheritCooperativeYields,
-} from './cooperative.ts';
+import { inheritCooperativeYields } from './cooperative.ts';
 
 const budgets = new WeakMap<AbortSignal, WorkingMemory>();
 const explicitBudgets = new WeakSet<AbortSignal>();
+const implicitExecutionSignals = new WeakSet<AbortSignal>();
 const aggregateSpillLimits = new WeakMap<AbortSignal, number>();
+const automaticAggregateSpills = new WeakSet<AbortSignal>();
+const joinSpillLimits = new WeakMap<AbortSignal, number>();
+const sortSpillLimits = new WeakMap<AbortSignal, number>();
+const automaticJoinSpills = new WeakSet<AbortSignal>();
 const subqueryScopes = new WeakMap<AbortSignal, MemoryReservation[]>();
 const minimumSigned64 = -(1n << 63n);
 const maximumSigned64 = (1n << 63n) - 1n;
@@ -23,8 +25,28 @@ export function workingMemory(signal?: AbortSignal) {
   return signal && budgets.get(signal);
 }
 
+export function isImplicitExecutionSignal(signal: AbortSignal): boolean {
+  return implicitExecutionSignals.has(signal);
+}
+
 export function aggregateSpillLimit(signal?: AbortSignal): number | undefined {
   return signal && aggregateSpillLimits.get(signal);
+}
+
+export function automaticAggregateSpill(signal?: AbortSignal): boolean {
+  return signal !== undefined && automaticAggregateSpills.has(signal);
+}
+
+export function joinSpillLimit(signal?: AbortSignal): number | undefined {
+  return signal && joinSpillLimits.get(signal);
+}
+
+export function sortSpillLimit(signal?: AbortSignal): number | undefined {
+  return signal && sortSpillLimits.get(signal);
+}
+
+export function automaticJoinSpill(signal?: AbortSignal): boolean {
+  return signal !== undefined && automaticJoinSpills.has(signal);
 }
 
 export function hasExplicitWorkingMemoryLimit(signal?: AbortSignal): boolean {
@@ -37,22 +59,43 @@ export function executionSignal(
     maxJoinComparisons,
     maxWorkingMemoryBytes,
     maxAggregateSpillBytes,
+    maxJoinSpillBytes,
+    maxSortSpillBytes,
     maxScannedRows,
     hasExplicitWorkingMemoryLimit,
+    automaticAggregateSpill: automaticAggregate,
+    automaticJoinSpill: automatic,
   }: ResolvedSqlLimits,
 ) {
   if (maxWorkingMemoryBytes === undefined &&
     maxAggregateSpillBytes === undefined &&
+    maxJoinSpillBytes === undefined &&
+    maxSortSpillBytes === undefined &&
     maxScannedRows === undefined && maxJoinComparisons === undefined) {
-    return signal;
+    if (signal) {return signal;}
+    const scoped = linkAbortSignal();
+    implicitExecutionSignals.add(scoped);
+    return scoped;
   }
   const scoped = linkAbortSignal(signal);
+  if (!signal || implicitExecutionSignals.has(signal)) {
+    implicitExecutionSignals.add(scoped);
+  }
   inheritCooperativeYields(scoped, signal);
   if (maxAggregateSpillBytes !== undefined) {
     aggregateSpillLimits.set(scoped, maxAggregateSpillBytes);
+    if (automaticAggregate) {
+      automaticAggregateSpills.add(scoped);
+    }
   }
-  if (!signal) {
-    disableCooperativeYields(scoped);
+  if (maxJoinSpillBytes !== undefined) {
+    joinSpillLimits.set(scoped, maxJoinSpillBytes);
+    if (automatic) {
+      automaticJoinSpills.add(scoped);
+    }
+  }
+  if (maxSortSpillBytes !== undefined) {
+    sortSpillLimits.set(scoped, maxSortSpillBytes);
   }
   if (maxWorkingMemoryBytes !== undefined) {
     budgets.set(scoped, new WorkingMemory(maxWorkingMemoryBytes));
@@ -73,10 +116,27 @@ export function inheritWorkingMemory(
   signal: AbortSignal,
   parent?: AbortSignal,
 ) {
+  if (parent && implicitExecutionSignals.has(parent)) {
+    implicitExecutionSignals.add(signal);
+  }
   inheritCooperativeYields(signal, parent);
   const spillLimit = aggregateSpillLimit(parent);
   if (spillLimit !== undefined) {
     aggregateSpillLimits.set(signal, spillLimit);
+    if (automaticAggregateSpill(parent)) {
+      automaticAggregateSpills.add(signal);
+    }
+  }
+  const joinLimit = joinSpillLimit(parent);
+  if (joinLimit !== undefined) {
+    joinSpillLimits.set(signal, joinLimit);
+    if (automaticJoinSpill(parent)) {
+      automaticJoinSpills.add(signal);
+    }
+  }
+  const sortLimit = sortSpillLimit(parent);
+  if (sortLimit !== undefined) {
+    sortSpillLimits.set(signal, sortLimit);
   }
   const budget = workingMemory(parent);
   if (budget) {

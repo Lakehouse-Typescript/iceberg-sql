@@ -3,12 +3,14 @@ import { mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { memorySource, SqlLimitError, SqlSession } from '../../../src/index.ts';
+import {
+  memorySource, SqlLimitError, SqlSession, type Column,
+} from '../../../src/index.ts';
 
-const columns = [
+const columns: Column[] = [
   { name: 'k', type: 'integer' },
   { name: 'v', type: 'integer' },
-] as const;
+];
 
 test('disk aggregation preserves grouping, filters, distinct values and sets', async () => {
   const input = [[2, 4], [1, 3], [2, 4], [null, 5], [1, null], [2, 7]];
@@ -49,8 +51,8 @@ test('streams more groups than fit in the working-memory budget', async () => {
   const seen = new Set<number>();
   const streamed = (await session(true).stream(query)).rows;
   for await (const [key, count, sum] of streamed) {
-    assert.equal(typeof key, 'number');
-    const id = key as number;
+    assert(typeof key === 'number');
+    const id = key;
     assert.equal(count, 1n);
     assert.equal(sum, BigInt(id % 7));
     assert.equal(seen.has(id), false);
@@ -86,15 +88,15 @@ test('removes temporary files when a stream closes or aborts', async () => {
     })
       .register('items', memorySource(columns, [[1, 1], [2, 2], [3, 3]]));
     const query = 'SELECT k, COUNT(*) FROM items GROUP BY k';
-    const stream = (await sql.stream(query)).rows;
+    const stream = (await sql.stream(query)).rows[Symbol.asyncIterator]();
     await stream.next();
     assert.equal((await readdir(directory)).length, 1);
-    await stream.return();
+    await stream.return?.();
     assert.deepEqual(await readdir(directory), []);
 
     const controller = new AbortController();
     const aborted = (await sql.stream(query, { signal: controller.signal }))
-      .rows;
+      .rows[Symbol.asyncIterator]();
     await aborted.next();
     controller.abort();
     await assert.rejects(aborted.next());

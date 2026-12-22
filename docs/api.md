@@ -192,6 +192,16 @@ These parts of a query share that budget:
 The budget also applies to `stream()`, `explainAnalyze()`, and tracked reads
 inside SQL writes.
 
+Full sessions move grouped `COUNT`, `SUM`, and `AVG` without `DISTINCT` to
+temporary SQLite storage when the default working-memory budget is reached.
+This applies to ordinary `GROUP BY` queries. Each grouping operator has a
+2 GiB temporary-storage limit. Use `stream()` for large result sets. Automatic
+spilling requires Node.js with the built-in SQLite module.
+
+With an explicit `maxWorkingMemoryBytes`, set `maxAggregateSpillBytes` to
+choose a disk limit and use disk storage from the beginning. Other aggregate
+functions and grouping sets can use this option as well.
+
 Set `maxAggregateSpillBytes` to use disk-backed grouping on Node.js. The value
 limits each grouping operator's temporary SQLite database in bytes. The minimum
 is 8192 bytes. Grouped rows are stored in the operating system's temporary
@@ -218,6 +228,26 @@ The working-memory budget continues to cover the SQLite cache, individual
 rows, and each group's aggregate state. Sorting, result collection, and
 distinct values within a group use their usual budgets. Use `stream()` to
 consume large result sets incrementally.
+
+Set `maxJoinSpillBytes` to store the build side of hash joins in a temporary
+SQLite database on Node.js. The limit applies to each join and includes its
+index and outer-join match tracking. The working-memory budget covers the
+SQLite cache and individual rows. Temporary files are removed when the stream
+closes, the query completes, or it fails. The same temporary-directory
+guidance applies to joins.
+
+Full sessions on Node.js also move a hash join to SQLite when the default
+working-memory budget is reached. Each join has a 2 GiB temporary-storage
+limit by default. Set `maxJoinSpillBytes` to choose the limit and use disk
+storage from the start of the join.
+
+Full sessions on Node.js also spill full `ORDER BY` sorts to temporary
+SQLite storage when the working-memory budget is reached. Each sort has a
+2 GiB disk limit by default. Set `maxSortSpillBytes` alongside an explicit
+`maxWorkingMemoryBytes` to choose the disk limit. The minimum is 8192 bytes.
+Bounded top-N sorts retain only their best rows in memory. Use `stream()` to
+read large sorted results without collecting them. Temporary files are removed
+when the stream closes or the query finishes or fails.
 
 If a statement needs more memory than the budget, it raises `SqlLimitError`
 with the name of the responsible `operator` (a step in the query plan). When
@@ -314,6 +344,7 @@ values that fit the data and queries your application serves.
 | `maxJoinComparisons` | 1,000,000 candidate pairs or expanded elements |
 | `maxResultRows` | 10,000 output rows |
 | `maxWorkingMemoryBytes` | 64 MiB of estimated working memory |
+| `maxSortSpillBytes` | No automatic sort spill |
 | `maxStringLength` | 1,000,000 UTF-16 code units per SQL string result |
 | `maxRecursionLevel` | 100 levels per recursive binding |
 | `maxRecursionRows` | 1,000,000 rows per recursive binding |
@@ -714,6 +745,17 @@ for each window frame.
 cardinality. On a direct, unfiltered Iceberg scan, a registered Puffin Theta
 estimate for the selected snapshot can supply the result. Puffin NDV estimates
 also inform join planning.
+
+Use `MEDIAN(value)` or `PERCENTILE(value, fraction)` for a continuous
+percentile. `PERCENTILE_CONT(fraction) WITHIN GROUP (ORDER BY value)`
+supports ordered input, including descending order. `PERCENTILE_DISC`
+returns an observed value from the ordered input. Each fraction is between
+zero and one. These functions ignore NULL input values.
+
+`PERCENTILE_APPROX(value, fraction, accuracy)` uses a bounded summary.
+Accuracy defaults to 10,000 and controls the maximum rank error. Supply an
+array of fractions to return several percentiles together. The fraction and
+accuracy must be constant within the query.
 
 Use `GROUP BY ROLLUP(region, category)` to return detail rows, regional
 subtotals, and a grand total. `GROUPING(region)` and

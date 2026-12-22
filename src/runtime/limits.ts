@@ -13,6 +13,10 @@ export interface SqlLimits {
   readonly maxResultRows?: number | undefined;
   /** Maximum temporary bytes for disk-backed grouped aggregation. */
   readonly maxAggregateSpillBytes?: number | undefined;
+  /** Maximum temporary bytes for disk-backed joins. */
+  readonly maxJoinSpillBytes?: number | undefined;
+  /** Maximum temporary bytes for disk-backed sorting. */
+  readonly maxSortSpillBytes?: number | undefined;
   /** Estimated bytes retained per statement; null disables the budget. */
   readonly maxWorkingMemoryBytes?: number | null | undefined;
   /** Maximum UTF-16 code units in a SQL statement. */
@@ -31,6 +35,8 @@ const sqlLimitNames: readonly (keyof SqlLimits)[] = [
   'maxRecursionRows',
   'maxResultRows',
   'maxAggregateSpillBytes',
+  'maxJoinSpillBytes',
+  'maxSortSpillBytes',
   'maxWorkingMemoryBytes',
   'maxSqlLength',
   'maxSqlTokens',
@@ -69,6 +75,7 @@ const defaultRecursionLevel = 100;
 const defaultRecursionRows = 1_000_000;
 export const defaultMaxStringLength = 1_000_000;
 const fullWorkingMemoryBytes = 256 * 1024 * 1024;
+const defaultSpillBytes = 2 * 1024 * 1024 * 1024;
 const restrictedWorkingMemoryBytes = 64 * 1024 * 1024;
 const fullDefaults: Partial<Record<keyof SqlLimits, number>> = {
   maxWorkingMemoryBytes: fullWorkingMemoryBytes,
@@ -88,11 +95,13 @@ export function validateLimit(
   name: keyof SqlLimits,
   value: unknown,
 ): number | undefined {
-  if (name === 'maxAggregateSpillBytes' && value !== undefined &&
+  if ((name === 'maxAggregateSpillBytes' || name === 'maxJoinSpillBytes' ||
+      name === 'maxSortSpillBytes') &&
+      value !== undefined &&
       (typeof value !== 'number' || value < 8192 ||
         value > 4096 * 4_294_967_294)) {
     throw invalidArgument(
-      'maxAggregateSpillBytes must be between 8192 and 17592186036224',
+      `${name} must be between 8192 and 17592186036224`,
     );
   }
   if (name === 'maxWorkingMemoryBytes' && value === null) {
@@ -138,13 +147,27 @@ export function resolveLimits(
       (restricted ? restrictedDefaults[name] : fullDefaults[name]);
   };
   return {
+    automaticAggregateSpill: !restricted &&
+      limits?.maxAggregateSpillBytes === undefined &&
+      limits?.maxWorkingMemoryBytes === undefined,
+    automaticJoinSpill: !restricted &&
+      limits?.maxJoinSpillBytes === undefined &&
+      limits?.maxWorkingMemoryBytes === undefined,
     hasExplicitWorkingMemoryLimit:
       typeof limits?.maxWorkingMemoryBytes === 'number',
     maxJoinComparisons: get('maxJoinComparisons'),
     maxRecursionLevel: get('maxRecursionLevel'),
     maxRecursionRows: get('maxRecursionRows') ?? defaultRecursionRows,
     maxResultRows: get('maxResultRows'),
-    maxAggregateSpillBytes: get('maxAggregateSpillBytes'),
+    maxAggregateSpillBytes: get('maxAggregateSpillBytes') ??
+      (!restricted && limits?.maxWorkingMemoryBytes === undefined
+        ? defaultSpillBytes : undefined),
+    maxJoinSpillBytes: get('maxJoinSpillBytes') ??
+      (!restricted && limits?.maxWorkingMemoryBytes === undefined
+        ? defaultSpillBytes : undefined),
+    maxSortSpillBytes: get('maxSortSpillBytes') ??
+      (!restricted && limits?.maxWorkingMemoryBytes === undefined
+        ? defaultSpillBytes : undefined),
     maxWorkingMemoryBytes: get('maxWorkingMemoryBytes'),
     maxSqlLength: get('maxSqlLength'),
     maxSqlTokens: get('maxSqlTokens'),

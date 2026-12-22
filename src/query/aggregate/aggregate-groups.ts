@@ -18,7 +18,7 @@ import type {
   SqlValue,
 } from '../../values/values.ts';
 import {
-  aggregateSpillLimit, workingMemory,
+  aggregateSpillLimit, automaticAggregateSpill, workingMemory,
 } from '../../runtime/working-memory.ts';
 import type { MemoryReservation } from '../../runtime/working-memory.ts';
 import { openAggregateSpill } from '../../runtime/aggregate-spill.ts';
@@ -57,7 +57,7 @@ export interface SpillPreparation {
   readonly aggregates?: (row: SqlRow) => Promise<void>;
 }
 
-function reserveGroup(
+export function reserveGroup(
   memory: MemoryReservation | undefined,
   group: Group,
   key: SqlValue,
@@ -141,7 +141,7 @@ function groupingRow(row: SqlRow, omitted: readonly number[]): SqlRow {
 async function* executeSpilledGroups(
   input: AsyncIterable<SqlRow, unknown, unknown>,
   operations: Pick<GroupOperations, 'accumulate'>,
-  entries: (row: SqlRow) => Iterable<SpillRow>,
+  entries: (row: SqlRow) => Iterable<SpillRow, void, unknown>,
   initial: (entry: SpillRow) => Group,
   result: (group: Group, entry: Pick<SpillRow, 'values' | 'level'>) => SqlRow,
   signal?: AbortSignal,
@@ -162,41 +162,61 @@ async function* executeSpilledGroups(
         spill.add(entry.key, entry.row, entry.values, entry.level);
       }
     }
-    spill.finish();
-    let current: {
-      key: string;
-      group: Group;
-      values?: SqlRow;
-      level?: number;
-    } | undefined;
-    for (const entry of spill.rows()) {
-      if (cooperativeYieldDue(signal, ++work)) {
-        await cooperativeYield(signal);
-      }
-      if (!current || current.key !== entry.key) {
-        if (current) {
-          yield result(current.group, current);
-        }
-        memory?.release();
-        const group = initial(entry);
-        reserveGroup(memory, group, entry.key, entry.values);
-        current = {
-          key: entry.key, group,
-          ...(entry.values !== undefined && { values: entry.values }),
-          ...(entry.level !== undefined && { level: entry.level }),
-        };
-      }
-      if (preparation?.aggregates) {
-        await preparation.aggregates(entry.row);
-      }
-      operations.accumulate(current.group, entry.row, memory);
-    }
-    if (current) {
-      yield result(current.group, current);
-    }
+    yield* readSpilledGroups(spill, operations, initial, result, memory,
+      signal, preparation);
   } finally {
     memory?.release();
     spill.close();
+  }
+}
+
+export async function* readSpilledGroups(
+  spill: ReturnType<typeof openAggregateSpill>,
+  operations: Pick<GroupOperations, 'accumulate'>,
+  initial: (entry: SpillRow) => Group,
+  result: (group: Group, entry: Pick<SpillRow, 'values' | 'level'>) => SqlRow,
+  memory: MemoryReservation | undefined,
+  signal?: AbortSignal,
+  preparation?: SpillPreparation,
+): AsyncGenerator<SqlRow, void, unknown> {
+  let work = 0;
+  spill.finish();
+  let current: {
+    key: string;
+    group: Group;
+    values?: SqlRow;
+    level?: number;
+  } | undefined;
+  for (const entry of spill.rows()) {
+    if (cooperativeYieldDue(signal, ++work)) {
+      await cooperativeYield(signal);
+    }
+    if (!current || current.key !== entry.key) {
+      if (current) {
+        yield result(current.group, current);
+      }
+      memory?.release();
+      const group = initial(entry);
+      if (entry.states) {
+        group.accumulators.splice(0, group.accumulators.length,
+          ...entry.states);
+      }
+      reserveGroup(memory, group, entry.key, entry.values);
+      current = {
+        key: entry.key, group,
+        ...(entry.values !== undefined && { values: entry.values }),
+        ...(entry.level !== undefined && { level: entry.level }),
+      };
+    }
+    if (!entry.states && preparation?.aggregates) {
+      await preparation.aggregates(entry.row);
+    }
+    if (!entry.states) {
+      operations.accumulate(current.group, entry.row, memory);
+    }
+  }
+  if (current) {
+    yield result(current.group, current);
   }
 }
 
@@ -217,10 +237,11 @@ export async function* executeGroupingSets(
     const { index, path } = columnAccess(context.columns, expr);
     return path.length ? undefined : index;
   });
-  if (aggregateSpillLimit(signal) !== undefined) {
+  if (aggregateSpillLimit(signal) !== undefined &&
+      !automaticAggregateSpill(signal)) {
     const levelMemory = workingMemory(signal)?.reserve('Aggregate levels');
     let levels: GroupingLevel[] | undefined;
-    function* entries(row: SqlRow): Generator<SpillRow> {
+    function* entries(row: SqlRow): Generator<SpillRow, void, unknown> {
       levels ??= prepareLevels(
         sets, sourceSlots, grouping.visibleKeyCount, signal, levelMemory,
       );
@@ -312,7 +333,7 @@ function executeSpilledRows(
   signal?: AbortSignal,
   preparation?: SpillPreparation,
 ) {
-  function* entries(row: SqlRow): Generator<SpillRow> {
+  function* entries(row: SqlRow): Generator<SpillRow, void, unknown> {
     yield { key: rowKey(keys.map((evaluate) => evaluate(row))), row };
   }
   return executeSpilledGroups(
@@ -331,7 +352,8 @@ export async function* executeRowAggregates(
   keyTypes?: readonly SqlType[],
   preparation?: SpillPreparation,
 ): AsyncGenerator<SqlRow, void, unknown> {
-  if (keys.length && aggregateSpillLimit(signal) !== undefined) {
+  if (keys.length && aggregateSpillLimit(signal) !== undefined &&
+      !automaticAggregateSpill(signal)) {
     yield* executeSpilledRows(
       keys, { empty, initial, result, accumulate }, input, signal, preparation,
     );

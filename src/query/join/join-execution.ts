@@ -1,9 +1,10 @@
 import type { Evaluate } from '../../expression/expression.ts';
 import type { JoinType } from '../../parser/ast.ts';
 import {
-  batchesFor, flattenBatches, forEachRow, transformBatches,
+  flattenBatches, transformBatches,
 } from '../../query-plan/plan.ts';
 import type {
+  ReadCount,
   Relation,
   RowBatch,
   RuntimeFilter,
@@ -11,9 +12,7 @@ import type {
 } from '../../query-plan/plan.ts';
 import type { NamedJoinColumns } from './join-output.ts';
 import {
-  evaluatedJoinKey,
   hasHashKeys,
-  joinKey,
   joinValue,
 } from './join-keys.ts';
 import {
@@ -33,7 +32,6 @@ import {
   smallIndexKeyCap,
 } from './join-runtime-filter.ts';
 import { requireValue } from '../../shared/require-value.ts';
-import { memoryEstimateBytes } from '../../runtime/memory-estimates.ts';
 import { isLeftOnlyJoin } from './join-type.ts';
 import {
   comparisonCoercion,
@@ -46,7 +44,13 @@ import {
   type SqlRow,
   type SqlValue,
 } from '../../values/values.ts';
-import { valueBytes, workingMemory } from '../../runtime/working-memory.ts';
+import {
+  automaticJoinSpill, joinSpillLimit, workingMemory,
+} from '../../runtime/working-memory.ts';
+import { SqlLimitError } from '../../runtime/limits.ts';
+import { findSpillRuntime } from '../../runtime/sqlite-spill.ts';
+import { buildIndex } from './join-build-index.ts';
+import { executeSpilledJoin } from './join-spill-execution.ts';
 import type { MemoryReservation } from '../../runtime/working-memory.ts';
 import { countEquiJoin } from './join-cardinality.ts';
 
@@ -145,58 +149,10 @@ function chooseInputs(
 export interface JoinEntry {
   row: SqlRow;
   matched?: boolean;
+  key?: HashKey | null;
 }
 
 export type BuildIndex = ReadonlyMap<HashKey, JoinEntry | JoinEntry[]>;
-
-async function buildIndex(
-  plan: JoinExecutionPlan,
-  inputs: JoinInputPlan,
-  signal?: AbortSignal,
-  memory?: MemoryReservation,
-) {
-  const { build, buildKeys, buildFilters, keepBuild } = inputs;
-  const all: JoinEntry[] = [];
-  const index = new Map<HashKey, JoinEntry | JoinEntry[]>();
-  const hasKeys = hasHashKeys(plan.keys, plan.leftKeyExpressions);
-  function add(row: SqlRow): void {
-    let key: HashKey | null = null;
-    if (hasKeys) {
-      key = inputs.buildKeyExpressions
-        ? evaluatedJoinKey(
-            row,
-            inputs.buildKeyExpressions,
-            plan.expressionCoercions,
-            plan.keyNullsMatch,
-          )
-        : joinKey(row, buildKeys, plan.coercions);
-    }
-    if (hasKeys && key === null && !keepBuild) {
-      return;
-    }
-    memory?.row(row, memoryEstimateBytes.joinResultRow + valueBytes(key));
-    const entry = { row };
-    if (keepBuild || !hasKeys) {
-      all.push(entry);
-    }
-    if (key === null) {
-      return;
-    }
-    const bucket = index.get(key);
-    if (!bucket) {
-      index.set(key, entry);
-    } else if (Array.isArray(bucket)) {
-      bucket.push(entry);
-    } else {
-      index.set(key, [bucket, entry]);
-    }
-  }
-  const batches = batchesFor(build, signal, buildFilters);
-  await forEachRow(
-    () => build.rows(signal, buildFilters), batches, add, signal,
-  );
-  return { all, index };
-}
 
 export type JoinMatch = (
   row: SqlRow,
@@ -335,7 +291,11 @@ async function prepare(
 ) {
   const inputs = chooseInputs(plan, filter);
   const { probe, keepProbe } = inputs;
-  const { all, index } = await buildIndex(plan, inputs, signal, memory);
+  const build = await buildIndex(plan, inputs, signal, memory);
+  if (build.kind === 'spill') {
+    return { ...inputs, ...build };
+  }
+  const { all, index } = build;
   const match = matcher(plan, inputs);
   const column = isLeftOnlyJoin(plan.type)
     ? undefined
@@ -354,6 +314,7 @@ async function prepare(
     addBuildFilters(inputs, index, memory);
   }
   return {
+    kind: 'memory' as const,
     ...inputs,
     column,
     index,
@@ -365,12 +326,89 @@ async function prepare(
   };
 }
 
+function countWithSpill(
+  count: ReadCount,
+  enabled: (signal?: AbortSignal) => boolean,
+  rows: (signal?: AbortSignal) => AsyncIterable<SqlRow, void, unknown>,
+): ReadCount {
+  return async (signal) => {
+    if (!enabled(signal)) {
+      try {
+        return await count(signal);
+      } catch (error) {
+        if (!automaticJoinSpill(signal) ||
+            !(error instanceof SqlLimitError) || !findSpillRuntime()) {
+          throw error;
+        }
+      }
+    }
+    let total = 0n;
+    for await (const _ of rows(signal)) {
+      total++;
+    }
+    return total;
+  };
+}
+
+async function* memoryJoinBatches(
+  plan: JoinExecutionPlan,
+  prepared: Extract<Awaited<ReturnType<typeof prepare>>, { kind: 'memory' }>,
+  signal?: AbortSignal,
+): AsyncGenerator<RowBatch, void, unknown> {
+  const {
+    matches,
+    probe,
+    unmatched,
+    skipProbe,
+    probeFilters,
+    keepBuild,
+    buildRight,
+    probeKeys,
+    column,
+    index,
+    match,
+  } = prepared;
+  if (column !== undefined) {
+    const scan = requireValue(probe.columnBatches, 'Missing column scan');
+    const projectColumn = columnMatcher(
+      plan,
+      buildRight,
+      probe,
+      probeKeys[0],
+      keepBuild,
+    );
+    for await (const batch of scan.call(probe, signal, probeFilters)) {
+      yield matchColumns(column, batch, index, match, signal, projectColumn);
+    }
+  } else if (!skipProbe) {
+    const scan = requireValue(probe.batches, 'Missing batch scan');
+    const joined = transformBatches(
+      scan.call(probe, signal, probeFilters),
+      matches,
+      signal,
+    );
+    for await (const batch of joined) {
+      yield batch;
+    }
+  }
+  if (keepBuild) {
+    yield unmatched();
+  }
+}
+
 export function executeJoin(plan: JoinExecutionPlan) {
-  const countRows = countEquiJoin(plan);
+  const countEqui = countEquiJoin(plan);
   const defaultProbe = plan.defaultBuildRight ? plan.left : plan.right;
   const operator = hasHashKeys(plan.keys, plan.leftKeyExpressions)
     ? 'HashJoin'
     : 'NestedLoopJoin';
+  const spills = (signal?: AbortSignal) =>
+    operator === 'HashJoin' && joinSpillLimit(signal) !== undefined &&
+    !automaticJoinSpill(signal);
+  const spilled = (signal?: AbortSignal, filter?: RuntimeFilters) => {
+    const inputs = chooseInputs(plan, filter);
+    return executeSpilledJoin(plan, inputs, matcher(plan, inputs), signal);
+  };
   const leftOnly = isLeftOnlyJoin(plan.type);
   const factorizedRows = leftOnly ? undefined : factorizedAggregateRows(plan);
   const factorizedGroups = leftOnly
@@ -382,52 +420,20 @@ export function executeJoin(plan: JoinExecutionPlan) {
       signal?: AbortSignal,
       filter?: RuntimeFilters,
     ): AsyncGenerator<RowBatch, void, unknown> {
+      if (spills(signal)) {
+        yield spilled(signal, filter);
+        return;
+      }
       const memory = workingMemory(signal)?.reserve(operator);
       try {
-        const {
-          matches,
-          probe,
-          unmatched,
-          skipProbe,
-          probeFilters,
-          keepBuild,
-          buildRight,
-          probeKeys,
-          column,
-          index,
-          match,
-        } = await prepare(plan, signal, filter, memory);
-        if (column !== undefined) {
-          const scan = requireValue(probe.columnBatches, 'Missing column scan');
-          const projectColumn = columnMatcher(
-            plan,
-            buildRight,
-            probe,
-            probeKeys[0],
-            keepBuild,
+        const prepared = await prepare(plan, signal, filter, memory);
+        if (prepared.kind === 'spill') {
+          yield executeSpilledJoin(
+            plan, prepared, matcher(plan, prepared), signal, prepared,
           );
-          for await (const batch of scan.call(probe, signal, probeFilters)) {
-            yield matchColumns(
-              column,
-              batch,
-              index,
-              match,
-              signal,
-              projectColumn,
-            );
-          }
-        } else if (!skipProbe) {
-          const scan = requireValue(probe.batches, 'Missing batch scan');
-          const joined = transformBatches(
-            scan.call(probe, signal, probeFilters), matches, signal,
-          );
-          for await (const batch of joined) {
-            yield batch;
-          }
+          return;
         }
-        if (keepBuild) {
-          yield unmatched();
-        }
+        yield* memoryJoinBatches(plan, prepared, signal);
       } finally {
         memory?.release();
       }
@@ -436,10 +442,21 @@ export function executeJoin(plan: JoinExecutionPlan) {
     signal?: AbortSignal,
     filter?: RuntimeFilters,
   ): AsyncGenerator<SqlRow, void, unknown> {
+    if (spills(signal)) {
+      yield* spilled(signal, filter);
+      return;
+    }
     const memory = workingMemory(signal)?.reserve(operator);
     try {
+      const prepared = await prepare(plan, signal, filter, memory);
+      if (prepared.kind === 'spill') {
+        yield* executeSpilledJoin(
+          plan, prepared, matcher(plan, prepared), signal, prepared,
+        );
+        return;
+      }
       const { matches, probe, unmatched, skipProbe, probeFilters } =
-        await prepare(plan, signal, filter, memory);
+        prepared;
       if (!skipProbe) {
         for await (const row of probe.rows(signal, probeFilters)) {
           for await (const joined of matches([row])) {
@@ -452,6 +469,7 @@ export function executeJoin(plan: JoinExecutionPlan) {
       memory?.release();
     }
   }
+  const countRows = countEqui && countWithSpill(countEqui, spills, spilled);
   return {
     ...(countRows && { countRows }),
     ...(batches && { batches }),
