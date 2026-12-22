@@ -124,11 +124,11 @@ conflict and preserves the table history. See
   calculates the three revenue shares.
 
 [spark-check]:
-  https://github.com/Lakehouse-Typescript/iceberg-sql/blob/main/docs/benchmarks.md#check-spark-ansi-results
+https://github.com/Lakehouse-Typescript/iceberg-sql/blob/main/docs/benchmarks.md
 [tpch-check]:
-  https://github.com/Lakehouse-Typescript/iceberg-sql/blob/main/docs/benchmarks.md#run-tpc-h-at-scale-factor-1
+https://github.com/Lakehouse-Typescript/iceberg-sql/blob/main/docs/benchmarks.md
 [tpcds-check]:
-  https://github.com/Lakehouse-Typescript/iceberg-sql/blob/main/docs/benchmarks.md#run-the-tpc-ds-sf1-release-suite
+https://github.com/Lakehouse-Typescript/iceberg-sql/blob/main/docs/benchmarks.md
 
 ## SQL behavior
 
@@ -398,7 +398,7 @@ examples on Node.js. The [Chromium Iceberg workloads][web-bench] read snapshots
 and metadata, and append rows through the REST client.
 
 [web-bench]:
-  https://github.com/Lakehouse-Typescript/iceberg-sql/blob/main/benchmarks/browser/README.md
+https://github.com/Lakehouse-Typescript/iceberg-sql/tree/main/benchmarks
 
 See [package verification](package-interop.md#verify-browser-and-workers-builds)
 for the runtime checks.
