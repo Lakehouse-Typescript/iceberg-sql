@@ -211,7 +211,8 @@ export function planFrom(
   const columns = inputColumns.flat();
   const reorder = !prepared.deferred && (
     reorderWithoutOn ||
-      (inputs.length > 2 && reorderableJoinTypes && !lateral &&
+      ((inputs.length > 2 || (inputs.length === 2 && topTerms.length > 0)) &&
+        reorderableJoinTypes && !lateral &&
         joinConditionsSpanInputs(sources, inputColumns, columns))
   );
   if (inputs.length === 1) {
