@@ -1,3 +1,4 @@
+import { sumExactColumns } from 'spark-typescript/execution';
 import { requireValue } from '../../shared/require-value.ts';
 import type { Coefficient } from './column-aggregate-coefficient.ts';
 import { exactArithmetic } from './column-aggregate-coefficient.ts';
@@ -192,54 +193,13 @@ function addUngroupedRows(
   totals: readonly ColumnAggregateTotal[],
   bound: readonly BoundTotal[],
 ): void {
-  const width = totals.length;
-  const small = new Float64Array(width);
-  const big = new Array<bigint | null>(width).fill(null);
-  const hasValue = new Uint8Array(width);
-  const counts = new Float64Array(width);
-  for (let row = 0; row < rowCount; row++) {
-    for (let index = 0; index < width; index++) {
-      const read = requireValue(bound[index], 'Missing bound column total');
-      const value = read(row);
-      if (value === null) {
-        continue;
-      }
-      hasValue[index] = 1;
-      if (typeof value === 'bigint') {
-        const previous = requireValue(small[index], 'Missing small total');
-        big[index] = (big[index] ?? 0n) + BigInt(previous) + value;
-        small[index] = 0;
-      } else {
-        const previous = requireValue(small[index], 'Missing small total');
-        const next = previous + value;
-        const bigValue = requireValue(big[index], 'Missing exact total');
-        if (bigValue !== null) {
-          big[index] = bigValue + BigInt(value);
-        } else if (Number.isSafeInteger(next)) {
-          small[index] = next;
-        } else {
-          big[index] = BigInt(previous) + BigInt(value);
-          small[index] = 0;
-        }
-      }
-      if (requireValue(totals[index], 'Missing column total').count) {
-        const count = requireValue(counts[index], 'Missing total count');
-        counts[index] = count + 1;
-      }
-    }
-  }
-  for (let index = 0; index < width; index++) {
+  sumExactColumns(rowCount, bound, (index, amount, count) => {
     const total = requireValue(totals[index], 'Missing column total');
-    if (hasValue[index]) {
-      const amount = big[index] ??
-        requireValue(small[index], 'Missing small total');
-      addAmount(group, index, amount, total);
-    }
-    if (total.count && counts[index]) {
-      const count = requireValue(counts[index], 'Missing total count');
+    addAmount(group, index, amount, total);
+    if (total.count) {
       group.counts[index] = groupCount(group, index) + BigInt(count);
     }
-  }
+  });
 }
 
 function bindUngroupedBatchAdder(

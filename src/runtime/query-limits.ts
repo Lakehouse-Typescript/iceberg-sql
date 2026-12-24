@@ -14,6 +14,10 @@ interface JoinBudget {
 const scanBudgets = new WeakMap<AbortSignal, ScanBudget>();
 const joinBudgets = new WeakMap<AbortSignal, JoinBudget>();
 
+export function hasJoinBudget(signal?: AbortSignal): boolean {
+  return Boolean(signal && joinBudgets.has(signal));
+}
+
 export function setJoinBudget(signal: AbortSignal, limit: number): void {
   joinBudgets.set(signal, { limit, comparisons: 0 });
 }

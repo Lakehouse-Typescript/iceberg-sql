@@ -16,11 +16,7 @@ import { memoryEstimateBytes } from '../../runtime/memory-estimates.ts';
 import {
   joinSpillLimit, workingMemory,
 } from '../../runtime/working-memory.ts';
-import type { MemoryReservation } from '../../runtime/working-memory.ts';
-import {
-  cooperativeYield,
-  cooperativeYieldDue,
-} from '../../runtime/cooperative.ts';
+import { addJoinedCount, countJoinColumns } from 'spark-typescript/execution';
 
 function safeCountCondition(
   expression: Expr,
@@ -53,30 +49,6 @@ function reserveJoinCountMemory(signal?: AbortSignal) {
       }
     },
   };
-}
-
-function addJoinedCount(
-  counts: Map<HashKey, number | bigint>,
-  key: HashKey,
-  amount: number,
-  memory: MemoryReservation | undefined,
-): void {
-  const previous = counts.get(key) ?? 0;
-  if (!counts.has(key)) {
-    memory?.value(key, memoryEstimateBytes.hashEntryKey);
-    memory?.adjust(memoryEstimateBytes.hashEntryValue);
-  }
-  if (typeof previous === 'bigint') {
-    counts.set(key, previous + BigInt(amount));
-    return;
-  }
-  const total = previous + amount;
-  counts.set(
-    key,
-    Number.isSafeInteger(total)
-      ? total
-      : BigInt(previous) + BigInt(amount),
-  );
 }
 
 function countedRows(
@@ -140,29 +112,20 @@ async function countLeftJoinFromColumns(
         maxStringLength,
       }),
     );
-    const counts = new Map<HashKey, number | bigint>();
-    memory?.adjust(memoryEstimateBytes.container);
-    let work = 0;
-    for await (const { rowCount, vectors } of input) {
-      const key = requireValue(vectors[rightKey], 'Missing join key vector');
-      const value = requireValue(
-        vectors[column - left.columns.length],
-        'Missing count value vector',
-      );
-      const cursor = { vectors, index: 0 };
-      for (let index = 0; index < rowCount; index++) {
-        if (cooperativeYieldDue(signal, ++work)) {
-          await cooperativeYield(signal);
-        }
-        cursor.index = index;
-        if (
-          key.get(index) === null || value.get(index) === null ||
-          !tests.every((test) => truth(test(cursor)) === true)
-        ) {
-          continue;
-        }
-        addJoinedCount(counts, hashKey(key.get(index)), 1, memory);
-      }
+    const counts = await countJoinColumns(
+      input, rightKey, column - left.columns.length, hashKey,
+      ({ vectors }) => {
+        const cursor = { vectors, index: 0 };
+        return (index) => {
+          cursor.index = index;
+          return tests.every((test) => truth(test(cursor)) === true);
+        };
+      },
+      requireValue, { signal, memory },
+    );
+    if (!counts) {
+      release();
+      return;
     }
     return countedRows(left, leftKey, counts, signal, release);
   } catch (error) {

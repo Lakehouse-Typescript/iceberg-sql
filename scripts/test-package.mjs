@@ -86,12 +86,15 @@ try {
     npm, 'install', '--prefer-offline', '--ignore-scripts', '--engine-strict',
     '--no-audit', '--no-fund', '--no-package-lock',
     candidate ? resolve(candidate) : join(consumer, archive.filename),
+    ...(process.env.SPARK_TARBALL ? [resolve(process.env.SPARK_TARBALL)] : []),
   ];
   execFileSync(process.execPath, installArgs, options);
   const modules = join(consumer, 'node_modules');
   const entries = await readdir(modules);
   const installed = entries.filter((name) => !name.startsWith('.'));
-  assert.deepEqual(installed.sort(), ['@noble', 'iceberg-sql']);
+  assert.deepEqual(installed.sort(), [
+    '@noble', 'iceberg-sql', 'spark-typescript',
+  ]);
   const directory = join(modules, 'iceberg-sql');
   await checkDocumentation(directory, paths);
   assert.equal(
@@ -103,6 +106,7 @@ try {
   const metadata = await readFile(manifestPath, 'utf8');
   const manifest = JSON.parse(metadata);
   assert.deepEqual(manifest.dependencies ?? {}, {
+    'spark-typescript': '>=0.1.1',
     '@noble/hashes': '>=2.4.0',
   });
   assert.deepEqual(manifest.optionalDependencies ?? {}, {});
@@ -114,6 +118,36 @@ try {
   ];
   execFileSync(process.execPath, typeArgs, options);
   execFileSync(process.execPath, ['query.mjs'], options);
+  execFileSync(process.execPath, ['--input-type=module', '-e', `
+    import assert from 'node:assert/strict';
+    import { SqlSession, SqlError, memorySource } from 'iceberg-sql';
+    import { SqlError as PublicError } from 'iceberg-sql/errors';
+    assert.equal(SqlError, PublicError);
+    const jobs = [];
+    const db = new SqlSession({ limits: { maxWorkingMemoryBytes: null } });
+    db.register('items', {
+      ...memorySource(
+        [{ name: 'id', type: 'integer', icebergType: 'int', distinctValues: 2 }],
+        [[1], [1], [2]],
+      ),
+      exposesDecimalCoefficients: true,
+      async runColumnPartitions(request, url, input) {
+        jobs.push(url.pathname.split('/').pop());
+        const { run } = await import(url);
+        async function* batches() {
+          yield { rowCount: 3, columns: { id: [1, 1, 2] } };
+        }
+        return [await run(batches(), input)];
+      },
+    });
+    const top = await db.query(
+      'SELECT id + 1 FROM items ORDER BY id DESC LIMIT 1',
+    );
+    assert.deepEqual(top.rows, [[3]]);
+    const counts = await db.query('SELECT id, COUNT(*) FROM items GROUP BY id');
+    assert.deepEqual(counts.rows, [[1, 2n], [2, 1n]]);
+    assert.deepEqual(jobs, ['top-n-partition.js', 'column-partition.js']);
+  `], options);
   await writeFile(join(consumer, 'stack.mjs'), `
     import { SqlSession } from 'iceberg-sql';
     try {

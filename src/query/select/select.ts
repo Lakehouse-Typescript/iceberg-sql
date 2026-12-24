@@ -1,47 +1,115 @@
+import {
+  borrowedColumnProjections, computedColumnBatches, projectedRowBatches,
+  flattenBatches, pageColumnBatches,
+} from 'spark-typescript/execution';
+import { compileColumnExpression } from '../../expression/expression.ts';
 import type { Expr, SelectFromStatement } from '../../parser/ast.ts';
-import type { SubqueryExpression } from '../../expression/expression.ts';
+import type {
+  ColumnCursor, SubqueryExpression,
+} from '../../expression/expression.ts';
 import type { ReadCount, Relation } from '../../query-plan/plan.ts';
-import type { SqlColumnBatch } from '../../table-source/source.ts';
-import type { SqlRow } from '../../values/values.ts';
-import { measureColumnBatches, profiled } from '../../runtime/profile.ts';
+import { truth, type SqlRow } from '../../values/values.ts';
+import {
+  measureBatches, measureColumnBatches, measureRows, profiled,
+} from '../../runtime/profile.ts';
 import { estimateSqlFilterRows } from '../../query-plan/filter-estimate.ts';
 import { lowerDirectProjection } from './select-projection.ts';
 import type { SelectInput, PreparedSelect } from './select-planner.ts';
 import { prepareSelect, selectStages } from './select-planner.ts';
 import { selectRuntime } from './select-runtime.ts';
+import {
+  bindWhere, distinctProjection, filterColumnBatches, paginate,
+} from './select-stream.ts';
 import { estimatePageRows } from './select-shaping.ts';
+import { sortRows } from '../../runtime/ordering.ts';
+import { workingMemory } from '../../runtime/working-memory.ts';
 
-function projectedColumnBatches(
-  source: Relation,
+function computedProjection(
+  selection: PreparedSelect,
   read: NonNullable<Relation['columnBatches']>,
-  projections: PreparedSelect['projections'],
-  projectStep: NonNullable<ReturnType<typeof selectStages>['projectStep']>,
+  stages: ReturnType<typeof selectStages>,
 ) {
-  const readBatches = read.bind(source);
-  return (
-    signal?: AbortSignal,
-  ): AsyncIterable<SqlColumnBatch, unknown, unknown> => {
-    async function* project(): AsyncGenerator<SqlColumnBatch, void, unknown> {
-      for await (const { rowCount, vectors } of readBatches(signal)) {
-        const cache: (SqlRow | undefined)[] = new Array(rowCount);
-        const at = (index: number) => {
-          let values = cache[index];
-          if (!values) {
-            const row = vectors.map((vector) => vector.get(index));
-            values = projections.map(({ evaluate }) => evaluate(row));
-            cache[index] = values;
-          }
-          return values;
-        };
-        yield {
-          rowCount,
-          vectors: projections.map((_, slot) => ({
-            get: (index) => at(index)[slot] ?? null,
-          })),
-        };
-      }
+  const { items, source, resultContext, residual, context } = selection;
+  const { filterStep, projectStep, limitStep } = stages;
+  const { offset, limit } = selection;
+  const expressions = items.map(({ expr, sourceSlot }) => {
+    if (sourceSlot !== undefined) {
+      return (cursor: ColumnCursor) =>
+        cursor.vectors[sourceSlot]?.get(cursor.index) ?? null;
     }
-    return measureColumnBatches(projectStep, project(), signal);
+    return compileColumnExpression(expr, resultContext);
+  });
+  const predicate = bindWhere(residual, term => compileColumnExpression(term, context));
+  const { distinctStep } = stages;
+  if (distinctStep) {
+    const keep = predicate
+      ? (cursor: ColumnCursor) => truth(predicate(cursor)) === true
+      : undefined;
+    return {
+      async *rows(signal?: AbortSignal) {
+        if (!limit) {return;}
+        const projected = borrowedColumnProjections(
+          read.call(source, signal), expressions, keep, signal,
+        );
+        const selected = filterStep
+          ? measureBatches(filterStep, projected, signal)
+          : projected;
+        const batches = measureBatches(projectStep, selected, signal);
+        const unique = measureRows(
+          distinctStep, distinctProjection(batches, signal), signal,
+        );
+        const { order, capacity, distinctSlots } = selection;
+        const sorted = stages.sortStep
+          ? measureRows(stages.sortStep, sortRows(
+            unique,
+            (row: SqlRow) => ({ row, keys: distinctSlots.map(slot => row[slot] ?? null) }),
+            order, capacity, signal,
+          ), signal)
+          : unique;
+        yield* limitStep
+          ? measureRows(limitStep, paginate(sorted, offset, limit), signal)
+          : sorted;
+      },
+    };
+  }
+  async function* filtered(signal?: AbortSignal) {
+    if (!limit) {return;}
+    const batches = read.call(source, signal);
+    const selected = predicate
+      ? filterColumnBatches(batches, predicate, signal, offset + limit)
+      : batches;
+    yield* measureColumnBatches(filterStep, selected, signal);
+  }
+  const input = (signal?: AbortSignal) => {
+    const selected = filtered(signal);
+    if (!limitStep) {return selected;}
+    // OFFSET discards projected rows, so skipped expressions can still fail.
+    return pageColumnBatches(selected, offset, limit, signal, (vectors, index) => {
+      const cursor = { vectors, index };
+      for (const evaluate of expressions) {evaluate(cursor);}
+    });
+  };
+  const batches = (signal?: AbortSignal) => {
+    const projected = measureBatches(
+      projectStep, projectedRowBatches(input(signal), expressions, signal), signal,
+    );
+    return limitStep ? measureBatches(limitStep, projected, signal) : projected;
+  };
+  return {
+    batches,
+    rows: (signal?: AbortSignal) => flattenBatches(batches(signal), signal),
+    columnBatches: (
+      signal?: AbortSignal,
+      _filters?: unknown,
+      _topN?: unknown,
+      access?: 'random' | 'sequential',
+    ) =>
+      measureColumnBatches(limitStep, measureColumnBatches(
+        projectStep, computedColumnBatches(
+          input(signal), expressions, signal, access, workingMemory(signal),
+        ),
+        signal,
+      ), signal),
   };
 }
 
@@ -183,20 +251,13 @@ export function selectRelation(
     readColumnBatches &&
     !aggregation &&
     !windows &&
-    !distinct &&
-    !order.length &&
-    limit === Infinity &&
-    offset === 0 &&
-    !residual.length &&
+    (!order.length || distinct) &&
     !subqueries.size
   ) {
-    const columnBatches = projectedColumnBatches(
-      source,
-      readColumnBatches,
-      projections,
-      stages.projectStep,
-    );
-    return { ...relation, columnBatches };
+    return {
+      ...relation,
+      ...computedProjection(selection, readColumnBatches, stages),
+    };
   }
   return relation;
 }

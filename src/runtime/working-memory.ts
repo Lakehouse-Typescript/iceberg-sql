@@ -1,3 +1,6 @@
+import {
+  WorkingMemory, type MemoryReservation as Reservation,
+} from 'spark-typescript/execution';
 import { SqlLimitError } from './limits.ts';
 import type { ResolvedSqlLimits } from './limits.ts';
 import { setJoinBudget, setScanBudget } from './query-limits.ts';
@@ -9,7 +12,7 @@ import {
 import { linkAbortSignal } from '../shared/linked-abort-signal.ts';
 import { inheritCooperativeYields } from './cooperative.ts';
 
-const budgets = new WeakMap<AbortSignal, WorkingMemory>();
+const budgets = new WeakMap<AbortSignal, WorkingMemory<SqlValue>>();
 const explicitBudgets = new WeakSet<AbortSignal>();
 const implicitExecutionSignals = new WeakSet<AbortSignal>();
 const aggregateSpillLimits = new WeakMap<AbortSignal, number>();
@@ -98,7 +101,7 @@ export function executionSignal(
     sortSpillLimits.set(scoped, maxSortSpillBytes);
   }
   if (maxWorkingMemoryBytes !== undefined) {
-    budgets.set(scoped, new WorkingMemory(maxWorkingMemoryBytes));
+    budgets.set(scoped, new WorkingMemory(maxWorkingMemoryBytes, accounting));
     if (hasExplicitWorkingMemoryLimit) {
       explicitBudgets.add(scoped);
     }
@@ -173,69 +176,20 @@ export function scopeSubqueryMemory(signal: AbortSignal): () => void {
   };
 }
 
-class WorkingMemory {
-  readonly #limit: number;
-  #bytes = 0;
-  #peakBytes = 0;
+export type MemoryReservation = Reservation<SqlValue>;
 
-  constructor(limit: number) {
-    this.#limit = limit;
-  }
-
-  get peakBytes(): number {
-    return this.#peakBytes;
-  }
-
-  get availableBytes(): number {
-    return this.#limit - this.#bytes;
-  }
-
-  adjust(bytes: number, operator: string): void {
-    const actual = this.#bytes + bytes;
-    if (actual > this.#limit) {
-      throw new SqlLimitError(
-        'maxWorkingMemoryBytes', this.#limit, actual,
-        `${operator} needs ${actual} bytes of estimated working memory ` +
-          `with a limit of ${this.#limit} bytes`,
-        operator,
-      );
-    }
-    this.#bytes = actual;
-    this.#peakBytes = Math.max(this.#peakBytes, actual);
-  }
-
-  reserve(operator: string): MemoryReservation {
-    return new MemoryReservation(this, operator);
-  }
-}
-
-export class MemoryReservation {
-  readonly #budget: WorkingMemory;
-  readonly #operator: string;
-  #bytes = 0;
-
-  constructor(budget: WorkingMemory, operator: string) {
-    this.#budget = budget;
-    this.#operator = operator;
-  }
-
-  adjust(bytes: number): void {
-    this.#budget.adjust(bytes, this.#operator);
-    this.#bytes += bytes;
-  }
-
-  row(row: SqlRow, overhead: number): void {
-    this.adjust(rowBytes(row) + overhead);
-  }
-
-  value(value: SqlValue, overhead: number): void {
-    this.adjust(valueBytes(value) + overhead);
-  }
-
-  release(): void {
-    this.adjust(-this.#bytes);
-  }
-}
+const accounting = {
+  rowBytes,
+  valueBytes,
+  exceeded(limit: number, actual: number, operator: string) {
+    return new SqlLimitError(
+      'maxWorkingMemoryBytes', limit, actual,
+      `${operator} needs ${actual} bytes of estimated working memory ` +
+        `with a limit of ${limit} bytes`,
+      operator,
+    );
+  },
+};
 
 export function addMemoryTrackedSetValue<Value extends SqlValue>(
   values: Set<Value>,

@@ -62,6 +62,7 @@ try {
     npm, 'install', '--strict-peer-deps', '--ignore-scripts', '--no-audit',
     '--no-fund', '--no-package-lock', '--prefer-offline',
     resolve(upstream), sql, 'pg@8.23.1', '@types/pg@8.23.1',
+    ...(process.env.SPARK_TARBALL ? [resolve(process.env.SPARK_TARBALL)] : []),
   ]);
 
   const { exports } = JSON.parse(await readFile(

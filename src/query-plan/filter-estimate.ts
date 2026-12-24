@@ -1,4 +1,9 @@
 import {
+  combineFilterDomains as combine, distinctValueCount as distinctCount,
+  estimateFilteredRows as filteredRows, filterSelectivity,
+  type FilterPointDomain as PointDomain,
+} from 'spark-typescript/execution';
+import {
   compileExpression, findColumnIndex,
 } from '../expression/expression.ts';
 import type { ScopeColumn } from '../expression/expression.ts';
@@ -8,97 +13,6 @@ import type { Expr } from '../parser/ast.ts';
 import { maximumDecimalPrecision } from '../values/constants.ts';
 import { isDecimal, keyPart } from '../values/values.ts';
 import type { SqlRow } from '../values/values.ts';
-import { requireValue } from '../shared/require-value.ts';
-
-const filterSelectivity = Object.freeze({
-  unknownPredicate: 0.25,
-  likePredicate: 0.1,
-  noHeuristic: 1,
-});
-
-interface PointDomain {
-  readonly slot: number;
-  readonly values: Set<string>;
-}
-
-function mergeValues(
-  left: Set<string>,
-  right: Set<string>,
-  union: boolean,
-): Set<string> {
-  const [smaller, larger] =
-    left.size <= right.size ? [left, right] : [right, left];
-  if (union) {
-    for (const value of smaller) {
-      larger.add(value);
-    }
-    return larger;
-  }
-  for (const value of smaller) {
-    if (!larger.has(value)) {
-      smaller.delete(value);
-    }
-  }
-  return smaller;
-}
-
-function combine(
-  left: PointDomain | undefined,
-  right: PointDomain | undefined,
-  union: boolean,
-): PointDomain | undefined {
-  if (!left || !right || left.slot !== right.slot) {
-    return;
-  }
-  return {
-    slot: left.slot,
-    values: mergeValues(left.values, right.values, union),
-  };
-}
-
-function distinctCount(column?: Column): number | undefined {
-  const count = column?.distinctValues;
-  return count !== undefined && Number.isFinite(count) && count >= 0
-    ? count
-    : undefined;
-}
-
-function filteredRows(
-  rows: number,
-  columns: readonly Column[],
-  estimates: Iterable<PointDomain | number, unknown, unknown>,
-): number {
-  let matchingFraction = 1;
-  const valuesByColumn = new Map<number, Set<string>>();
-  for (const estimate of estimates) {
-    if (typeof estimate === 'number') {
-      matchingFraction *= estimate;
-    } else {
-      const { slot, values } = estimate;
-      const existingValues = valuesByColumn.get(slot);
-      valuesByColumn.set(
-        slot,
-        existingValues ? mergeValues(existingValues, values, false) : values,
-      );
-    }
-  }
-  for (const [slot, values] of valuesByColumn) {
-    if (!values.size) {
-      return 0;
-    }
-    const distinctValueCount = requireValue(
-      distinctCount(columns[slot]),
-      'Missing distinct count for filter domain',
-    );
-    if (distinctValueCount === 0) {
-      return 0;
-    }
-    matchingFraction *= Math.min(1, values.size / distinctValueCount);
-  }
-  return matchingFraction === 1
-    ? rows
-    : Math.min(rows, Math.max(1, rows * matchingFraction));
-}
 
 export function estimateScanFilterRows(
   rows: number | undefined,

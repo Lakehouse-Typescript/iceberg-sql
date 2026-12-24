@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { SqlSession } from '../../../src/session/session.ts';
 import {
   icebergWriteRows,
   writableIcebergSource,
@@ -802,4 +803,175 @@ test('returns exact mutation counts and committed Iceberg snapshot IDs', async (
     snapshotId: 4n,
     metadataLocation: 'metadata-v4',
   });
+});
+
+test('INSERT preserves special column names as own properties', async () => {
+  const rows = icebergWriteRows(inputRows([[1n, 'a'], [2n, 'b']]), [
+    { name: '__proto__', type: 'long' },
+    { name: 'constructor', type: 'string' },
+  ]);
+  assert.deepEqual(await Array.fromAsync(rows), [
+    { ['__proto__']: 1n, constructor: 'a' },
+    { ['__proto__']: 2n, constructor: 'b' },
+  ]);
+  assert.equal(rows.count, 2n);
+});
+
+test('skip mutation counts and preserve native writes', async () => {
+  const { table, calls } = fixture();
+  const { mutate } = writableIcebergSource(table, {
+    countMutationRows: false,
+  });
+  assert(mutate);
+  const where: ScanPredicate = { op: 'eq', column: ['id'], value: 42n };
+  const updated = await mutate({
+    type: 'update', where, update: () => ({ label: 'new' }),
+  });
+  const deleted = await mutate({ type: 'delete', where });
+  assert.equal('rowsAffected' in updated, false);
+  assert.equal('rowsAffected' in deleted, false);
+  assert.equal(deleted.metadataLocation, table.metadataLocation);
+  assert.deepEqual(calls.map(([kind]) => kind), ['update', 'delete']);
+});
+
+test('native DELETE receives only caller cancellation signals', async () => {
+  const { table, calls } = fixture();
+  const db = new SqlSession().register('items', writableIcebergSource(table));
+  const sql = 'DELETE FROM items WHERE id = 42';
+  await db.execute(sql);
+  assert.deepEqual(calls.at(-1)?.[2], { signal: undefined });
+  const controller = new AbortController();
+  let observed = false;
+  table.deleteWhere = async (_, options) => {
+    const signal = options?.signal;
+    assert(signal);
+    controller.abort();
+    observed = signal.aborted;
+    signal.throwIfAborted();
+    return table;
+  };
+  await assert.rejects(db.execute(sql, { signal: controller.signal }), {
+    name: 'AbortError',
+  });
+  assert(observed);
+});
+
+test('DELETE delegates nullable comparisons and timestamp day bounds to Iceberg', async () => {
+  const { table, calls } = fixture();
+  const events = {
+    ...table,
+    schema: { ...table.schema, fields: [
+      ...fields,
+      { id: 3, name: 'ts', type: 'timestamp' as const },
+    ] },
+  };
+  const column = ['label'];
+  const unequal = { op: 'and', predicates: [
+    { op: 'not-null', column }, { op: 'neq', column, value: 'JP' },
+  ] };
+  const cases = [
+    ["label <> 'JP'", unequal],
+    ["NOT (label = 'JP')", unequal],
+    ['label IS NULL', { op: 'is-null', column }],
+    ["label IN ('JP', NULL)", { op: 'in', column, values: ['JP'] }],
+    ["CAST(ts AS DATE) = DATE '1969-12-31'", { op: 'and', predicates: [
+      { op: 'gte', column: ['ts'], value: -86_400_000_000n },
+      { op: 'lt', column: ['ts'], value: 0n },
+    ] }],
+  ] as const;
+  for (const [condition, expected] of cases) {
+    calls.length = 0;
+    const session = new SqlSession().register('events', writableIcebergSource(events));
+    await session.execute('DELETE FROM events WHERE ' + condition);
+    assert.deepEqual(calls.filter(([op]) => op === 'delete').map(call => call[1]), [expected], condition);
+    const counts = calls.filter(([op]) => op === 'count');
+    assert.equal(counts.length, 1);
+    assert.deepEqual((counts[0]?.[1] as IcebergScanOptions).where, expected);
+    assert.equal(calls.some(([op]) => op === 'scan'), false);
+  }
+});
+
+test('native counted DELETE returns the committed count without a pre-scan', async () => {
+  const { table, calls } = fixture();
+  const counted = {
+    ...table,
+    async deleteWhereWithCount(where: unknown, options?: { branch?: string }) {
+      calls.push(['counted', where, options?.branch]);
+      return { table, rowsAffected: 7n };
+    },
+  };
+  const where: ScanPredicate = { op: 'eq', column: ['id'], value: 42n };
+  const { mutate } = writableIcebergSource(counted);
+  assert(mutate);
+  const result = await mutate({ type: 'delete', where, branch: 'draft' });
+  assert.equal(result.rowsAffected, 7n);
+  assert.deepEqual(calls, [['counted', where, 'draft']]);
+  const direct = writableIcebergSource(counted, { countMutationRows: false });
+  assert(direct.mutate);
+  await direct.mutate({ type: 'delete', where });
+  assert.deepEqual(calls.map(([op]) => op), ['counted', 'delete']);
+});
+
+test('counted-only writers expose DELETE and preserve zero affected rows', async () => {
+  const { table, calls } = fixture();
+  delete table.deleteWhere;
+  delete table.updateWhere;
+  table.deleteWhereWithCount = async () => {
+    calls.push(['counted']);
+    return { table, rowsAffected: 0n };
+  };
+  const session = new SqlSession().register('events', writableIcebergSource(table));
+  const result = await session.execute('DELETE FROM events WHERE id = 42');
+  assert.equal('rowsAffected' in result && result.rowsAffected, 0n);
+  assert.deepEqual(calls, [['counted']]);
+});
+
+test('bound UPDATE values skip target decoding and remain scoped to each execution', async () => {
+  const { table } = fixture();
+  const values: unknown[] = [];
+  table.updateWhere = async (_where, update) => {
+    const row = { get id(): never { throw new Error('Decoded unused target'); } };
+    const first = update(row);
+    values.push(first.label);
+    first.label = 'writer mutation';
+    values.push(update(row).label);
+    return table;
+  };
+  const session = new SqlSession().register('events', writableIcebergSource(table));
+  for (const label of ['first', 'second']) {
+    await session.execute('UPDATE events SET label = $1 WHERE id = 42', {
+      parameters: [label],
+    });
+  }
+  assert.deepEqual(values, ['first', 'first', 'second', 'second']);
+});
+
+test('INSERT SELECT reads projected vectors only as the writer consumes rows', async () => {
+  const { table } = fixture();
+  let reads = 0;
+  let scans = 0;
+  const written: IcebergRow[] = [];
+  table.append = async (rows) => {
+    for await (const row of rows) {
+      written.push(row);
+      assert.equal(reads, written.length);
+    }
+    return table;
+  };
+  const session = new SqlSession().register('events', writableIcebergSource(table))
+    .register('incoming', {
+      columns: [{ name: 'id', type: 'bigint' }],
+      async *scan() {
+        scans++;
+        for (const start of [0, 3]) {
+          yield {
+            rowCount: 3,
+            vectors: [{ get(index) { reads++; return BigInt(start + index); } }],
+          };
+        }
+      },
+    });
+  await session.execute('INSERT INTO events (id) SELECT id FROM incoming');
+  assert.equal(scans, 1);
+  assert.deepEqual(written, Array.from({ length: 6 }, (_, i) => ({ id: BigInt(i) })));
 });

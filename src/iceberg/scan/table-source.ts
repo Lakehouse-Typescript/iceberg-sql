@@ -1,3 +1,4 @@
+import { decimalTypeMetadata } from 'spark-typescript/execution';
 import { metadataScanTable } from './metadata-table-source.ts';
 import type { IcebergMetadataTable } from './metadata-table-source.ts';
 import {
@@ -133,12 +134,9 @@ function decimalScalesFor(
   fields: readonly IcebergField[],
 ): ReadonlyMap<string, number> {
   const scales = new Map<string, number>();
-  const decimalType = /^decimal\(\s*(\d+)\s*,\s*(\d+)\s*\)$/;
   for (const { name, type } of fields) {
-    const declared = typeof type === 'string' && decimalType.exec(type);
-    if (declared) {
-      scales.set(name, Number(declared[2]));
-    }
+    const declared = typeof type === 'string' ? decimalTypeMetadata(type) : undefined;
+    if (declared) scales.set(name, declared.scale);
   }
   return scales;
 }
@@ -149,6 +147,26 @@ interface IcebergProjection {
   readonly fieldTypes: ReadonlyMap<string, IcebergFieldType>;
   readonly distinct: ReadonlyMap<string, number>;
   readonly decimalScales: ReadonlyMap<string, number>;
+}
+
+/** Estimate retained SQL values for fixed-width Iceberg fields. */
+function fixedColumnBytes(
+  columns: readonly IcebergColumn[], rows: number | undefined,
+): readonly (number | undefined)[] | undefined {
+  if (rows === undefined || !Number.isSafeInteger(rows) || rows < 0) return;
+  return columns.map(({ type }) => {
+    if (!rows) return 0;
+    let value: number;
+    switch (type) {
+      case 'boolean': value = 0; break;
+      case 'integer':
+      case 'double': value = memoryEstimateBytes.number; break;
+      case 'bigint': value = memoryEstimateBytes.bigintBase + 8; break;
+      case 'date': value = memoryEstimateBytes.container; break;
+      default: return undefined;
+    }
+    return rows * (memoryEstimateBytes.valueSlot + value);
+  });
 }
 
 function scanOptions(
@@ -437,6 +455,7 @@ export function icebergSource(
   return {
     columns,
     estimatedRows,
+    estimatedColumnBytes: fixedColumnBytes(columns, estimatedRows),
     supportsPredicatePushdown: true,
     exactColumnPredicates: table.exactColumnPredicates,
     exposesDecimalCoefficients:

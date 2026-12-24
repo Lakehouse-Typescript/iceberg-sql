@@ -1,3 +1,4 @@
+import { icebergStorageColumnType, icebergTimestampUnit } from 'spark-typescript/execution';
 import { SqlError } from '../../shared/errors.ts';
 import {
   maximumDecimalPrecision, nanosecondsPerMicrosecond,
@@ -29,10 +30,6 @@ import {
 
 const decimalVectorCacheCapacity = 128;
 const decimalVectorCacheHitLimit = 128;
-function isBinaryIcebergType(type: string): boolean {
-  return /^fixed\[\s*[1-9]\d*\s*\]$/.test(type);
-}
-
 type IcebergFileValue = Record<
   string,
   string | bigint | Uint8Array | null
@@ -72,54 +69,15 @@ function icebergColumnType(declared: IcebergFieldType): SqlType {
 function nonSpatialColumnType(
   declared: IcebergFieldType, type: string,
 ): SqlType {
-  if (type.startsWith('decimal(')) {
-    return 'decimal';
+  const mapped = icebergStorageColumnType(type);
+  if (!mapped) {
+    throw new SqlError('UNSUPPORTED_FEATURE', `Unsupported Iceberg SQL type: ${type}`);
   }
-  if (isBinaryIcebergType(type)) {
-    return 'binary';
+  if ((mapped === 'struct' || mapped === 'list' || mapped === 'map') &&
+      !icebergNestedType(declared)) {
+    throw new SqlError('INVALID_RESPONSE', `Missing Iceberg ${type} field definition`);
   }
-  switch (type) {
-    case 'int':
-      return 'integer';
-    case 'long':
-      return 'bigint';
-    case 'timestamp_ns':
-      return 'timestamp';
-    case 'timestamptz_ns':
-      return 'timestamptz';
-    case 'timestamp':
-    case 'timestamptz':
-      return type;
-    case 'float':
-    case 'double':
-      return 'double';
-    case 'date':
-    case 'time':
-    case 'binary':
-    case 'variant':
-    case 'unknown':
-    case 'file':
-    case 'boolean':
-    case 'string':
-      return type;
-    case 'uuid':
-      return 'string';
-    case 'struct':
-    case 'list':
-    case 'map':
-      if (icebergNestedType(declared)) {
-        return type;
-      }
-      throw new SqlError(
-        'INVALID_RESPONSE',
-        `Missing Iceberg ${type} field definition`,
-      );
-    default:
-      throw new SqlError(
-        'UNSUPPORTED_FEATURE',
-        `Unsupported Iceberg SQL type: ${type}`,
-      );
-  }
+  return mapped;
 }
 
 export function icebergColumn({
@@ -219,7 +177,7 @@ export function convertIcebergField(
     name,
     icebergColumnType(type),
     value,
-    native.endsWith('_ns'),
+    icebergTimestampUnit(native) === 'ns',
     native,
   );
 }

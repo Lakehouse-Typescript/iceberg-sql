@@ -15,6 +15,7 @@ import { truth } from '../../values/values.ts';
 import type { SqlRow } from '../../values/values.ts';
 import { requireValue } from '../../shared/require-value.ts';
 import { sameIdentifier } from '../../parser/identifiers.ts';
+import { workingMemory } from '../../runtime/working-memory.ts';
 import {
   isLeftOnlyJoin,
   nullExtendsLeftInput,
@@ -274,6 +275,8 @@ export function localFilters(
           batches.call(relation, signal, runtimeFilters),
           (batch) => filterBatch(batch, passes, signal),
           signal,
+          true,
+          workingMemory(signal),
         ),
     }),
     async *rows(signal, runtimeFilters) {

@@ -138,3 +138,15 @@ test('declines grouped counts when the key map reaches its limit', async () => {
   }), input());
   assert.equal(result, undefined);
 });
+
+test('declines worker counts when distinct keys would wrap to the same long', async () => {
+  const result = await run(batches({
+    rowCount: 2,
+    columns: {
+      group_id: [0n, 1n << 64n],
+      amount: [1n, 1n],
+      active: [true, true],
+    },
+  }), input());
+  assert.equal(result, undefined);
+});

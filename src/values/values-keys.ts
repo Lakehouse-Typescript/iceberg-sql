@@ -1,3 +1,4 @@
+import { canonicalScaledInteger } from 'spark-typescript/execution';
 import { invalidArgument } from '../shared/errors.ts';
 import { bytesToHex } from '../shared/bytes.ts';
 import { hasKind } from './value-kind.ts';
@@ -5,7 +6,6 @@ import { toCalendarInterval } from './interval.ts';
 import type { SqlValue, SqlRow } from './values-core.ts';
 import {
   decimal,
-  formatDecimal,
   isDecimal,
   isDate,
   isTimestamp,
@@ -36,6 +36,9 @@ export function keyPart(value: SqlValue): string {
   }
   if (typeof value === 'boolean') {
     return value ? 'true' : 'false';
+  }
+  if (isDecimal(value)) {
+    return 'n' + canonicalScaledInteger(value.coefficient, value.scale);
   }
   if (typeof value === 'object') {
     switch (value.kind) {
@@ -87,19 +90,10 @@ export function keyPart(value: SqlValue): string {
   ) {
     return `n${BigInt(value)}`;
   }
-  if (
-    isDecimal(value) ||
-    (typeof value === 'number' &&
-      Number.isFinite(value) &&
-      /e/i.test(String(value)))
-  ) {
-    const exact = isDecimal(value) ? value : decimal(String(value));
-    return (
-      'n' +
-      formatDecimal(exact)
-        .replace(/(\.\d*?)0+$/, '$1')
-        .replace(/\.$/, '')
-    );
+  if (typeof value === 'number' && Number.isFinite(value) &&
+      /e/i.test(String(value))) {
+    const exact = decimal(String(value));
+    return 'n' + canonicalScaledInteger(exact.coefficient, exact.scale);
   }
   return `n${String(value)}`;
 }

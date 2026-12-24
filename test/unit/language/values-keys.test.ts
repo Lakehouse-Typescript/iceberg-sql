@@ -117,3 +117,14 @@ test('hashes exact numbers and packs only bounded numeric pairs', () => {
   assert.equal(pairHashKey('left', 1), rowKey(['left', 1]));
   assert.equal(rowKey([]), '');
 });
+
+test('keeps decimal keys canonical across scales and signs', () => {
+  for (const [literal, expected] of [
+    ['0.000', 'n0'], ['-0.0100', 'n-0.01'], ['100.00', 'n100'],
+    ['1.2300', 'n1.23'], ['-12345678901234567890.00100', 'n-12345678901234567890.001'],
+  ]) {
+    assert.equal(keyPart(decimal(literal!)), expected);
+  }
+  assert.equal(hashKey(decimal('1.000')), hashKey(1n));
+  assert.equal(rowKey([decimal('1.2500'), 2n]), rowKey([1.25, 2]));
+});

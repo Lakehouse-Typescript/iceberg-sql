@@ -1,3 +1,6 @@
+import {
+  isWindowRanking, windowNtile, windowRanking, type WindowReader,
+} from 'spark-typescript/execution';
 import { invalidArgument, SqlError } from '../../shared/errors.ts';
 import {
   prepareFrameAggregate,
@@ -31,11 +34,7 @@ export type FrameBounds = (
   peers: readonly [number, number],
 ) => readonly [number, number];
 
-type PartitionReader = (
-  position: number,
-  peers: readonly [number, number],
-  denseRank: number,
-) => SqlValue | Promise<SqlValue>;
+type PartitionReader = WindowReader<SqlValue>;
 
 export type WindowOperation = (
   rows: readonly SqlRow[],
@@ -54,35 +53,6 @@ function validateArity(
       `Invalid arguments for ${call.function.name.toUpperCase()}`,
     );
   }
-}
-
-function ranking(name: string): WindowOperation {
-  return (rows) =>
-    (position, [first, end], dense) => {
-      switch (name) {
-        case 'row_number':
-          return position + 1;
-        case 'rank':
-          return first + 1;
-        case 'dense_rank':
-          return dense;
-        case 'percent_rank':
-          return rows.length < 2 ? 0 : first / (rows.length - 1);
-        default:
-          return end / rows.length;
-      }
-    };
-}
-
-function ntile(groups: number): WindowOperation {
-  return (rows) => {
-    const size = Math.floor(rows.length / groups);
-    const larger = rows.length % groups;
-    const boundary = larger * (size + 1);
-    return (position) => position < boundary
-      ? Math.floor(position / (size + 1)) + 1
-      : larger + Math.floor((position - boundary) / size) + 1;
-  };
 }
 
 function firstNonNull(
@@ -258,14 +228,6 @@ function nthValue(
   };
 }
 
-const rankingNames = new Set([
-  'row_number',
-  'rank',
-  'dense_rank',
-  'percent_rank',
-  'cume_dist',
-]);
-
 const orderedWindowFunctions = new Set(['lag', 'lead', 'nth_value']);
 
 function requireOrdinaryNulls(call: WindowCall): void {
@@ -283,7 +245,7 @@ function validateWindowFrame(
 ): void {
   if (
     !ordered &&
-    (rankingNames.has(name) || name === 'ntile' ||
+    (isWindowRanking(name) || name === 'ntile' ||
       orderedWindowFunctions.has(name))
   ) {
     throw invalidArgument(`${name.toUpperCase()} requires window ORDER BY`);
@@ -294,7 +256,7 @@ function validateWindowFrame(
         `${name.toUpperCase()} does not allow a window frame`,
       );
     }
-    if (rankingNames.has(name) || name === 'ntile') {
+    if (isWindowRanking(name) || name === 'ntile') {
       const unit = name === 'cume_dist' ? 'range' : 'rows';
       if (
         frame.unit !== unit ||
@@ -342,24 +304,18 @@ export function operation(
       ? frame.start.type === 'unbounded-preceding' &&
         frame.end.type === 'current'
       : ordered;
-    const trailingCountFrame =
-      name === 'count' &&
-      frame?.unit === 'rows' &&
-      frame.start.type === 'preceding' &&
-      frame.end.type === 'current';
     const prefixAggregate = prefixFrame && [
       'count', 'sum', 'avg', 'min', 'max', 'first_value', 'last_value',
     ].includes(name);
     const aggregate = prepareFrameAggregate(
       call,
       context,
-      prefixAggregate || trailingCountFrame,
-      trailingCountFrame,
+      prefixAggregate,
+      name === 'count' && !prefixAggregate,
     );
     return async (rows, frame, signal, memory) => {
       const evaluate = await aggregate(rows, signal, memory);
-      return async (position, peers) =>
-        await evaluate(...frame(position, peers));
+      return (position, peers) => evaluate(...frame(position, peers));
     };
   }
   if (call.filter || call.distinct) {
@@ -367,15 +323,16 @@ export function operation(
       'FILTER and DISTINCT require an aggregate window function',
     );
   }
-  if (rankingNames.has(name)) {
+  if (isWindowRanking(name)) {
     validateArity(call, 0);
     requireOrdinaryNulls(call);
-    return ranking(name);
+    return (rows) => windowRanking(name, rows.length);
   }
   if (name === 'ntile') {
     validateArity(call, 1);
     requireOrdinaryNulls(call);
-    return ntile(positiveOffset(call, context, 0));
+    const groups = positiveOffset(call, context, 0);
+    return (rows) => windowNtile(groups, rows.length);
   }
   if (name === 'lead' || name === 'lag') {
     return navigation(call, context, name);

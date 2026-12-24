@@ -3,13 +3,14 @@ import { test } from 'node:test';
 import type { Expr } from '../../../src/parser/ast.ts';
 import type { Relation } from '../../../src/query-plan/plan.ts';
 import {
+  compileJoinColumnKey,
   estimateJoin,
   filterForKeys,
   joinKey,
   joinKeyGroups,
   keysFor,
 } from '../../../src/query/join/join-keys.ts';
-import { rowKey } from '../../../src/values/values.ts';
+import { decimal, rowKey } from '../../../src/values/values.ts';
 
 test('builds composite join keys after type coercion', () => {
   assert.equal(
@@ -57,8 +58,8 @@ test('recognizes reversed join keys and ignores unknown key types', () => {
 
 test('avoids join estimates and runtime filters for unsupported key shapes', () => {
   assert.equal(joinKeyGroups(
-    { name: 'left', type: 'integer', distinctValues: 0 },
-    { name: 'right', type: 'integer', distinctValues: 1 },
+    { distinctValues: 0 },
+    { distinctValues: 1 },
     10,
     10,
   ), 0);
@@ -69,4 +70,31 @@ test('avoids join estimates and runtime filters for unsupported key shapes', () 
     async *rows() {},
   };
   assert.equal(filterForKeys(probe, 0, new Set([1])), undefined);
+});
+
+test('compiled composite keys match row keys without boxing decimals', () => {
+  const input: Relation = {
+    columns: [
+      { name: 'id', type: 'bigint' },
+      { name: 'amount', type: 'decimal', icebergType: 'decimal(24,3)' },
+      { name: 'country', type: 'string' },
+    ],
+    exposesDecimalCoefficients: true,
+    plan: { operator: 'Scan' },
+    async *rows() { throw new Error('Unexpected row scan'); },
+  };
+  const read = compileJoinColumnKey(input, [2, 1, 0]);
+  const vectors = [
+    { get: () => 7n },
+    {
+      get: (): never => { throw new Error('Unexpected decimal object'); },
+      decimalCoefficient: (i: number) => i === 0 ? -12300n : null,
+    },
+    { get: () => 'A:λ' },
+  ];
+  assert.equal(read(vectors, 0), rowKey(['A:λ', decimal('-12.30'), 7n]));
+  assert.equal(read(vectors, 1), null);
+  const safe = compileJoinColumnKey(input, [2, 1, 0], undefined, [false, true, false]);
+  assert.equal(safe([vectors[0]!, { get: () => null }, vectors[2]!], 1),
+    rowKey(['A:λ', null, 7n]));
 });

@@ -113,7 +113,7 @@ function bindSource(
   const namespace =
     from.name.alias === undefined ? from.name.schema : undefined;
   const common =
-    from.name.schema === undefined
+    !from.name.rangeArgs && from.name.schema === undefined
       ? tables.get(identifierKey(from.name.name))
       : undefined;
   if (common) {

@@ -1,3 +1,4 @@
+import { isConstantAssignment } from 'spark-typescript/execution';
 import { invalidArgument, SqlError } from '../shared/errors.ts';
 import { hasDuplicateIdentifiers } from '../parser/identifiers.ts';
 import {
@@ -429,11 +430,8 @@ export function mutationRequest(
   return {
     type: 'update',
     update: assignments(statement.assignments, target, context),
-    ...(statement.assignments.every(({ value }) =>
-      value.type === 'null' || value.type === 'boolean' ||
-      value.type === 'integer' || value.type === 'numeric' ||
-      value.type === 'double' || value.type === 'string'
-    ) && { constant: true }),
+    ...(statement.assignments.every(({ value }) => isConstantAssignment(value)) &&
+      { constant: true }),
     where,
     ...(bind && { bind }),
     signal,

@@ -1136,3 +1136,42 @@ test('uses distinct statistics only for eligible aggregate selections', () => {
   };
   assert.equal(puffinDistinctAggregateRow(nested), undefined);
 });
+
+test('automatically spills column aggregates after the memory budget fills', async () => {
+  const columns: readonly ScopeColumn[] = [
+    { name: 'k', type: 'integer' },
+    { name: 'v', type: 'integer' },
+    { name: 'flag', type: 'boolean' },
+  ];
+  const size = 1000;
+  const source = relation(columns, {
+    rows() { throw new Error('Unexpected row scan'); },
+    async *columnBatches() {
+      yield columnBatch([
+        Array.from({ length: size }, (_, i) => i),
+        Array.from({ length: size }, (_, i) => i * 2),
+        Array.from({ length: size }, (_, i) => i % 2 === 0),
+      ]);
+    },
+  });
+  for (const key of ['k', 'k + 1']) {
+    const prepared = prepare(
+      `SELECT ${key}, COUNT(*), SUM(v) FILTER (WHERE flag) FROM t GROUP BY ${key}`,
+      source,
+    );
+    assert(prepared.execute);
+    assert(prepared.selected.aggregation?.executeAutomaticColumns);
+    const signal = executionSignal(undefined, {
+      ...resolveLimits({ maxWorkingMemoryBytes: 32_768, maxAggregateSpillBytes: 8_388_608 }),
+      automaticAggregateSpill: true,
+    });
+    const rows = await Array.fromAsync(prepared.execute(rowStream(), signal));
+    assert.equal(rows.length, size);
+    for (const row of rows) {
+      const key = row[0];
+      assert(typeof key === 'number');
+      assert.equal(row[3], 1n);
+      assert.equal(row[4], key % 2 === 0 ? BigInt(key * 2) : null);
+    }
+  }
+});

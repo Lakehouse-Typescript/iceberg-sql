@@ -1,3 +1,4 @@
+import { kernels } from './expression-kernels.ts';
 import { invalidArgument, SqlError } from '../shared/errors.ts';
 import {
   microsecondPrecision, millisecondsPerDay, nanosecondsPerMicrosecond,
@@ -9,11 +10,9 @@ import {
   arithmetic,
   checkComparable,
   comparisonCoercion,
-  compare,
   decimal,
   decimalAtScale,
   dateParts,
-  equal,
   isDate,
   isInterval,
   isTimestamp,
@@ -157,30 +156,9 @@ export function bindTernary<Input>(
   checkComparable(type, highType);
   const lowTarget = comparisonCoercion([type, lowType]);
   const highTarget = comparisonCoercion([type, highType]);
-  const negate = expression.op === 'NOT BETWEEN';
-  return (row) => {
-    const item = value(row);
-    const low = lower(row);
-    const high = upper(row);
-    if (item === null) {
-      return null;
-    }
-    if (
-      (low !== null &&
-        compare(
-          lowTarget ? promoteValue(item, lowTarget) : item,
-          lowTarget ? promoteValue(low, lowTarget) : low,
-        ) < 0) ||
-      (high !== null &&
-        compare(
-          highTarget ? promoteValue(item, highTarget) : item,
-          highTarget ? promoteValue(high, highTarget) : high,
-        ) > 0)
-    ) {
-      return negate;
-    }
-    return low === null || high === null ? null : !negate;
-  };
+  return kernels.between(
+    value, lower, upper, expression.op === 'NOT BETWEEN', lowTarget, highTarget,
+  );
 }
 
 export function bindCase<Input>(
@@ -205,22 +183,7 @@ export function bindCase<Input>(
     return { when: compile(when), value: compile(value), target };
   });
   const otherwise = expression.else ? compile(expression.else) : () => null;
-  return (row) => {
-    const key = base?.(row) ?? null;
-    for (const { when, value, target } of choices) {
-      const test = when(row);
-      const matches = base
-        ? equal(
-            target ? promoteValue(key, target) : key,
-            target ? promoteValue(test, target) : test,
-          )
-        : truth(test);
-      if (matches === true) {
-        return convert(value(row));
-      }
-    }
-    return convert(otherwise(row));
-  };
+  return kernels.choose(base, choices, otherwise, convert);
 }
 
 export function bindExtract<Input>(

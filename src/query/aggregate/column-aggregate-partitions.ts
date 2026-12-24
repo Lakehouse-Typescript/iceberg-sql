@@ -231,7 +231,8 @@ export function prepareOrderedGroups(
               return;
             }
             previous = next;
-            advance(vectors.map((vector) => vector.get(row)));
+            const example = vectors.map((vector) => vector.get(row));
+            advance(example);
             if (passed.length > maxOrderedGroupsForPartitionResult) {
               return;
             }

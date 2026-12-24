@@ -1,6 +1,6 @@
+import { addJoinFilter, propagateJoinFilters } from 'spark-typescript/execution';
 import type {
   Relation,
-  RuntimeFilter,
   RuntimeFilters,
 } from '../../query-plan/plan.ts';
 import type { HashKey } from '../../values/values.ts';
@@ -25,18 +25,6 @@ import {
 import type { MemoryReservation } from '../../runtime/working-memory.ts';
 import { memoryEstimateBytes } from '../../runtime/memory-estimates.ts';
 
-function addFilter(filters: RuntimeFilter[], filter: RuntimeFilter): void {
-  const position = filters.findIndex(
-    ({ column }) => column === filter.column,
-  );
-  const previous = filters[position];
-  if (!previous) {
-    filters.push(filter);
-  } else if (filter.values.length < previous.values.length) {
-    filters[position] = filter;
-  }
-}
-
 export function propagatedFilters(
   left: Relation,
   right: Relation,
@@ -44,31 +32,10 @@ export function propagatedFilters(
   kept: readonly number[] | undefined,
   filters: RuntimeFilters | undefined,
 ) {
-  const leftFilters: RuntimeFilter[] = [];
-  const rightFilters: RuntimeFilter[] = [];
-  const leftWidth = left.columns.length;
-  for (const filter of filters ?? []) {
-    const slot = kept?.[filter.column] ?? filter.column;
-    const leftSide = slot < leftWidth;
-    const position = leftSide ? slot : slot - leftWidth;
-    const pair = keys.find((key) => key[leftSide ? 0 : 1] === position);
-    const shared =
-      pair &&
-      joinColumn(left.columns, pair[0]).type ===
-        joinColumn(right.columns, pair[1]).type;
-    if (leftSide) {
-      addFilter(leftFilters, { ...filter, column: position });
-      if (pair && shared) {
-        addFilter(rightFilters, { ...filter, column: pair[1] });
-      }
-    } else {
-      addFilter(rightFilters, { ...filter, column: position });
-      if (pair && shared) {
-        addFilter(leftFilters, { ...filter, column: pair[0] });
-      }
-    }
-  }
-  return { leftFilters, rightFilters };
+  return propagateJoinFilters(
+    left.columns.length, keys, kept, filters,
+    (l, r) => joinColumn(left.columns, l).type === joinColumn(right.columns, r).type,
+  );
 }
 
 export function filteredSize(
@@ -131,6 +98,7 @@ function keyMembers(
       for (const entry of bucket) {
         const key = hashKey(joinValue(entry.row, slot));
         addMemoryTrackedSetValue(members, key, memory);
+        if (members.size > maximum) return members;
       }
     } else {
       const key = hashKey(joinValue(bucket.row, slot));
@@ -175,7 +143,7 @@ export function addBuildFilters(
         memoryEstimateBytes.container +
           candidate.values.length * memoryEstimateBytes.hashEntryKey,
       );
-      addFilter(probeFilters, candidate);
+      addJoinFilter(probeFilters, candidate);
     }
   }
 }

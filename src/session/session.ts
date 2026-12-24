@@ -26,17 +26,17 @@ import { resolveProcedure } from '../iceberg/write/table-command.ts';
 import { analyzePlan, analyzeRelation } from '../runtime/profile.ts';
 import type { AnalyzedPlanStep } from '../runtime/profile.ts';
 import type { SqlRow } from '../values/values.ts';
-import { abortableRows } from './session-relations.ts';
+import {
+  batchStream, openResult, releaseExecutionSignalOnCompletion,
+} from './session-stream.ts';
+import type {
+  OpenedQueryStream, QueryBatchOptions, QueryBatchStream,
+} from './session-stream.ts';
 import { memoryEstimateBytes } from '../runtime/memory-estimates.ts';
 import type { CatalogBinding, TableRegistry } from './session-catalogs.ts';
 import {
-  resolveTables,
-  showCatalog,
-  createCatalogObject,
-  dropCatalogTable,
+  resolveTables, showCatalog, createCatalogObject, dropCatalogTable,
 } from './session-catalogs.ts';
-import { mutateRows, insertRows } from './session-writes.ts';
-import { registerCatalogTable } from './session-register-table.ts';
 import type { RegisterTableResult } from './session-register-table.ts';
 import { SessionPlanner } from './session-plan.ts';
 import { resolveLimits } from '../runtime/limits.ts';
@@ -81,11 +81,6 @@ export interface QueryStream {
   readonly rows: AsyncGenerator<SqlRow, void, unknown>;
 }
 
-interface OpenedQueryStream {
-  readonly columns: readonly IcebergColumn[];
-  rows(signal?: AbortSignal): AsyncIterable<SqlRow, unknown, unknown>;
-}
-
 type DdlCommand =
   | 'create-namespace'
   | 'create-table'
@@ -94,21 +89,6 @@ type DdlCommand =
   | 'create-or-replace-table-as'
   | 'drop-table'
   | 'alter-table';
-
-async function* releaseExecutionSignalOnCompletion(
-  rows: OpenedQueryStream['rows'],
-  parentSignal: AbortSignal | undefined,
-  limits: ResolvedSqlLimits,
-): AsyncGenerator<SqlRow, void, unknown> {
-  const signal = executionSignal(parentSignal, limits);
-  try {
-    for await (const row of rows(signal)) {
-      yield row;
-    }
-  } finally {
-    disposeLinkedAbortSignal(signal);
-  }
-}
 
 export type DdlResult = {
   readonly kind: 'ddl';
@@ -295,6 +275,16 @@ export class SqlSession {
     };
   }
 
+  async streamBatches(
+    sql: string,
+    options: QueryBatchOptions = {},
+  ): Promise<QueryBatchStream> {
+    const stream = await this.#openStream(
+      sql, options.parameters ?? [], options.signal, options.maxResultRows,
+    );
+    return batchStream(stream, options, this.#limits);
+  }
+
   async #openStream(
     sql: string,
     parameters: SqlRow,
@@ -319,15 +309,7 @@ export class SqlSession {
       tables, statement, parameters, planningStarted,
       resultLimit,
     );
-    return {
-      columns: relation.columns,
-      rows: (rowSignal) => {
-        const rows = relation.rows(rowSignal);
-        return rowSignal || resultLimit !== undefined
-          ? abortableRows(rows, rowSignal, resultLimit)
-          : rows;
-      },
-    };
+    return openResult(relation, resultLimit);
   }
 
   async query(
@@ -422,6 +404,8 @@ export class SqlSession {
       );
       const target = resolvedTable(tables, statement.target);
       const planner = new SessionPlanner(tables, this.#limits);
+      const { mutateRows, insertRows } = await import('./session-writes.ts');
+      signal?.throwIfAborted();
       return statement.type === 'insert'
         ? await insertRows(statement, target, planner, parameters, signal)
         : await mutateRows(
@@ -445,6 +429,10 @@ export class SqlSession {
     const { target, action } = statement.type === 'alter-table' ? statement
       : resolveProcedure(statement, parameters, this.#catalogs);
     if (action.type === 'register-table') {
+      const { registerCatalogTable } = await import(
+        './session-register-table.ts'
+      );
+      signal?.throwIfAborted();
       return registerCatalogTable(
         this.#catalogs, target, action.metadataLocation, signal,
       );

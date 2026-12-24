@@ -15,7 +15,7 @@ import { projectResult } from './select-sort.ts';
 import { aggregateExecutor } from './select-aggregate.ts';
 import { hasSubqueryExpression } from '../subquery/subquery-evaluate.ts';
 import {
-  aggregateSpillLimit, automaticAggregateSpill,
+  aggregateSpillLimit, automaticAggregateSpill, workingMemory,
 } from '../../runtime/working-memory.ts';
 import { requireValue } from '../../shared/require-value.ts';
 import { puffinDistinctAggregateRow } from './select-runtime-distinct.ts';
@@ -52,6 +52,7 @@ function filteredInputBatches(
     ),
     signal,
     coalesce,
+    workingMemory(signal),
   );
   const filtered = predicate
     ? transformBatches(
@@ -63,6 +64,7 @@ function filteredInputBatches(
       ),
       signal,
       coalesce,
+      workingMemory(signal),
     )
     : preparedWhere;
   const measured = filterStep
@@ -93,6 +95,7 @@ function preparedInputBatches(
     ),
     signal,
     coalesce,
+    workingMemory(signal),
   );
 }
 
@@ -116,6 +119,8 @@ function preparedAggregateBatches(
       signal,
     ),
     signal,
+    true,
+    workingMemory(signal),
   );
 }
 
@@ -135,6 +140,8 @@ function preparedWindowBatches(
       batch, selection.windowInputs, selection.aggregateContext, signal,
     ),
     signal,
+    true,
+    workingMemory(signal),
   );
 }
 
@@ -176,6 +183,7 @@ function directBatches(
       (batch) => mapBatch(batch, project, signal),
       signal,
       coalesce,
+      workingMemory(signal),
     );
     const measured = measureBatches(projectStep, projected, signal);
     if (!limitStep) {
@@ -317,10 +325,14 @@ function selectRows(
     if (projectBatches) {
       return flattenBatches(projectBatches(signal), signal);
     }
-    const sourceRows =
-      selection.maximumInputRank && source.rowNumber
-        ? source.rowNumber.rows(selection.maximumInputRank, signal)
-        : source.rows(signal);
+    const sourceRows: SqlRows = {
+      [Symbol.asyncIterator]() {
+        const rows = selection.maximumInputRank && source.rowNumber
+          ? source.rowNumber.rows(selection.maximumInputRank, signal)
+          : source.rows(signal);
+        return rows[Symbol.asyncIterator]();
+      },
+    };
     const statisticsRow = puffinDistinctAggregateRow(selection);
     let input = statisticsRow
       ? (async function* () {

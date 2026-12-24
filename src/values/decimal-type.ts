@@ -1,3 +1,4 @@
+import { decimalTypeMetadata } from 'spark-typescript/execution';
 import { SqlError } from '../shared/errors.ts';
 import {
   maximumDecimalPrecision,
@@ -38,10 +39,7 @@ export function integralLiteral(text: string): number | bigint | Decimal {
 export function decimalType(
   type: string | undefined,
 ): DecimalType | undefined {
-  const match = /^decimal\(\s*(\d+)\s*,\s*(\d+)\s*\)$/i.exec(type ?? '');
-  if (match) {
-    return { precision: Number(match[1]), scale: Number(match[2]) };
-  }
+  return decimalTypeMetadata(type);
 }
 
 export function decimalTypeName({ precision, scale }: DecimalType): string {

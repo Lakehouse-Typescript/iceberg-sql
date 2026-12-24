@@ -1,3 +1,4 @@
+import { widenIcebergPartitionType } from 'spark-typescript/execution';
 import type {
   IcebergField,
   IcebergFieldType,
@@ -73,36 +74,6 @@ function partitionOutputType(
   }
 }
 
-function widenPartitionType(
-  previous: string | undefined,
-  next: string | undefined,
-): string | undefined {
-  if (next === undefined || next === 'unknown') {
-    return previous;
-  }
-  if (previous === undefined || previous === 'unknown' || previous === next) {
-    return next;
-  }
-  if ((previous === 'int' && next === 'long') ||
-    (previous === 'long' && next === 'int')) {
-    return 'long';
-  }
-  if ((previous === 'float' && next === 'double') ||
-    (previous === 'double' && next === 'float')) {
-    return 'double';
-  }
-  const oldDecimal = /^decimal\((\d+),(\d+)\)$/.exec(previous);
-  const newDecimal = /^decimal\((\d+),(\d+)\)$/.exec(next);
-  if (
-    oldDecimal?.[1] !== undefined && oldDecimal[2] !== undefined &&
-    newDecimal?.[1] !== undefined && newDecimal[2] !== undefined &&
-    oldDecimal[2] === newDecimal[2]
-  ) {
-    return `decimal(${Math.max(Number(oldDecimal[1]), Number(newDecimal[1]))},${
-      oldDecimal[2]})`;
-  }
-  return previous;
-}
 
 interface ProjectedPartitionField {
   readonly id?: number | undefined;
@@ -143,7 +114,7 @@ function partitionFields(table: IcebergScanTable): IcebergField[] {
       if (field.transform === 'void') {
         continue;
       }
-      target.type = widenPartitionType(target.type, valueType);
+      target.type = widenIcebergPartitionType(target.type, valueType);
     }
   }
   const names = new Set<string>();

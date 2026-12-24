@@ -1,8 +1,10 @@
-import { sortRows } from '../../runtime/ordering.ts';
+import { orderedColumnBatches, rankColumnPartition } from 'spark-typescript/execution';
+import { compileColumnExpression, type ColumnCursor } from '../../expression/expression.ts';
+import { rankingHeap, sortRows } from '../../runtime/ordering.ts';
 import type { OrderedRow } from '../../runtime/ordering.ts';
 import type { RowBatch } from '../../query-plan/plan.ts';
 import { mapBatch, transformBatches } from '../../query-plan/plan.ts';
-import type { SqlRow } from '../../values/values.ts';
+import type { SqlRow, SqlValue } from '../../values/values.ts';
 import {
   measureBatches, measureColumnBatches, measureRows,
 } from '../../runtime/profile.ts';
@@ -12,7 +14,7 @@ import {
 } from '../../runtime/working-memory.ts';
 import { cooperativeYieldsDisabled } from '../../runtime/cooperative.ts';
 import {
-  canonicalDistinctRow, distinctRows, projectRows,
+  bindWhere, canonicalDistinctRow, distinctRows, filterColumnBatches, projectRows,
 } from './select-stream.ts';
 import type { SqlRows } from './select-stream.ts';
 import type { PreparedSelect, SelectStages } from './select-planner.ts';
@@ -119,15 +121,25 @@ async function* orderedResult(
     }
   }
   if (columnSort && source.columnBatches) {
-    const rank = prepareColumnTopN(selection);
-    if (rank) {
+    const prepared = prepareColumnTopN(selection);
+    if (prepared) {
+      const { rank, partitionTopN } = prepared;
       const scanned = measureColumnBatches(
-        filterStep || undefined, source.columnBatches(signal), signal,
+        filterStep || undefined,
+        source.columnBatches(signal, undefined, partitionTopN), signal,
       );
       const projected = measureColumnBatches(projectStep, scanned, signal);
       yield* await rank(projected, signal);
       return;
     }
+  }
+  if (
+    source.columnBatches && !selection.aggregation && !selection.windows &&
+    !selection.distinct && !selection.subqueries.size &&
+    !(selection.maximumInputRank && source.rowNumber)
+  ) {
+    yield* sortColumns(selection, { filterStep, projectStep }, signal);
+    return;
   }
   const ordered = (row: SqlRow, input: SqlRow): OrderedRow => ({
     row,
@@ -148,6 +160,8 @@ async function* orderedResult(
         signal,
       ),
       signal,
+      true,
+      workingMemory(signal),
     );
     yield* sortRows(
       undefined,
@@ -161,4 +175,55 @@ async function* orderedResult(
     yield* sortRows(projected, ({ row, input }) => ordered(row, input),
       order, capacity, signal);
   }
+}
+
+async function* sortColumns(
+  selection: PreparedSelect,
+  { filterStep, projectStep }: Pick<SelectStages, 'filterStep' | 'projectStep'>,
+  signal?: AbortSignal,
+): AsyncGenerator<SqlRow, void, unknown> {
+  const { source, order, orderItems, orderSlots, capacity, resultContext } = selection;
+  const predicate = bindWhere(selection.residual, term =>
+    compileColumnExpression(term, selection.context),
+  );
+  const projections = selection.items.map(({ expr }, index) => {
+    const slot = selection.projections[index]?.slot;
+    return slot === undefined
+      ? { read: compileColumnExpression(expr, resultContext), defer: false }
+      : {
+          read: (cursor: ColumnCursor) => cursor.vectors[slot]?.get(cursor.index) ?? null,
+          defer: true,
+        };
+  });
+  const keys = orderItems.map(({ by }, index) => {
+    const slot = orderSlots[index];
+    return slot !== undefined && slot >= 0
+      ? { slot } : { read: compileColumnExpression(by, resultContext) };
+  });
+  const scanned = source.columnBatches!(
+    signal, undefined, undefined, predicate ? 'random' : 'sequential',
+  );
+  const filtered = predicate ? filterColumnBatches(scanned, predicate, signal) : scanned;
+  const input = measureColumnBatches(filterStep, filtered, signal);
+  if (capacity !== Infinity) {
+    const memory = workingMemory(signal)?.reserve('TopN');
+    try {
+      const entries = await rankColumnPartition<SqlValue>(
+        measureColumnBatches(projectStep, input, signal),
+        rankingHeap(order, capacity, memory), projections, keys, signal,
+      );
+      for (const entry of entries) {
+        signal?.throwIfAborted();
+        yield entry.row;
+      }
+    } finally {
+      memory?.release();
+    }
+    return;
+  }
+  const records = orderedColumnBatches<SqlValue>(input, projections, keys, signal);
+  yield* sortRows(
+    undefined, (entry: OrderedRow) => entry, order, capacity, signal,
+    measureBatches(projectStep, records, signal),
+  );
 }

@@ -178,3 +178,81 @@ test('applies LIMIT and OFFSET to count-only scans', async () => {
   assert.deepEqual(await Array.fromAsync(offsetRows.rows()), []);
   assert.equal(countCalls, 1);
 });
+
+test('filtered top-N reads only admitted payloads and reuses computed aliases', async () => {
+  const query = statement(
+    'SELECT payload, id + 1 AS k FROM t WHERE flag = 1 ORDER BY k LIMIT 2',
+  );
+  assert(query.where);
+  const reads: number[] = [];
+  const keys: number[] = [];
+  const input = relation({
+    columns: [
+      { name: 'id', type: 'integer' },
+      { name: 'payload', type: 'string' },
+      { name: 'flag', type: 'integer' },
+    ],
+    rows() { throw new Error('Unexpected row scan'); },
+    async *columnBatches(_signal, _filters, topN) {
+      assert.equal(topN, undefined);
+      yield {
+        rowCount: 5,
+        vectors: [
+          { get(i) { keys.push(i); return i; } },
+          { get(i) { reads.push(i); return 'p' + i; } },
+          { get: i => i === 0 ? 0 : 1 },
+        ],
+      };
+    },
+  });
+  const result = selectRelation(
+    query, { source: input, residual: [query.where] }, [], new Map(), true, 100_000,
+  );
+  assert.deepEqual(await Array.fromAsync(result.rows()), [['p1', 2], ['p2', 3]]);
+  assert.deepEqual(keys, [1, 2, 3, 4]);
+  assert.deepEqual(reads, [1, 2]);
+});
+
+test('full column sort preserves ties across batches and skips unused fields', async () => {
+  const input = relation({
+    columns: [
+      { name: 'id', type: 'integer' },
+      { name: 'score', type: 'integer' },
+      { name: 'unused', type: 'string' },
+    ],
+    rows() { throw new Error('Unexpected row scan'); },
+    async *columnBatches() {
+      for (const start of [0, 3]) {
+        yield {
+          rowCount: 3,
+          vectors: [
+            { get: i => start + i },
+            { get: i => [3, null, 1][i] ?? null },
+            { get() { throw new Error('Unused vector'); } },
+          ],
+        };
+      }
+    },
+  });
+  const result = select(
+    'SELECT id + 10 FROM t ORDER BY score + 1 ASC NULLS LAST', input,
+  );
+  assert.deepEqual(await Array.fromAsync(result.rows()),
+    [[12], [15], [10], [13], [11], [14]]);
+});
+
+test('column DISTINCT removes duplicates before sorting and paging', async () => {
+  const input = relation({
+    rows() { throw new Error('Unexpected row scan'); },
+    async *columnBatches() {
+      for (const values of [[1, 1, null], [3, 2, 3]]) {
+        yield { rowCount: values.length, vectors: [{ get: i => values[i] ?? null }] };
+      }
+    },
+  });
+  const sql = 'SELECT DISTINCT id + 1 AS k FROM t ORDER BY ';
+  const page = select(sql + 'k DESC NULLS LAST LIMIT 2 OFFSET 1', input);
+  assert.deepEqual(await Array.fromAsync(page.rows()), [[3], [2]]);
+  const full = select(sql + 'id + 1 ASC NULLS LAST', input);
+  assert.deepEqual(await Array.fromAsync(full.rows()), [[2], [3], [4], [null]]);
+});

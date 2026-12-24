@@ -1,3 +1,8 @@
+import {
+  compositeVectorKey, estimatedJoinInputRows, estimateJoinRows, integerJoinFilter, joinKeyGroups,
+  runtimeFilterKeyLimit,
+} from 'spark-typescript/execution';
+import { decimalScale } from '../../query-plan/output-column.ts';
 import type { Expr } from '../../parser/ast.ts';
 import { columnIndex } from '../../expression/expression.ts';
 import type { Evaluate, ScopeColumn } from '../../expression/expression.ts';
@@ -5,24 +10,17 @@ import type { Relation, RuntimeFilter } from '../../query-plan/plan.ts';
 import {
   defaultEstimatedJoinRows,
   maxNarrowScanKeyColumns,
-  narrowScanKeyDivisor,
-  narrowScanRuntimeFilterKeyCap,
-  smallIndexKeyCap,
-  smallIndexKeyDivisor,
-  standardFilterKeyDivisor,
-  standardRuntimeFilterKeyCap,
 } from './join-policy.ts';
 import {
-  maximumSigned32, minimumSigned32, minimumSigned64, signed64Limit,
-} from '../../values/constants.ts';
-import {
-  hashKey, pairHashKey, promoteValue, rowKey,
+  hashKey, keyPart, pairHashKey, promoteValue, rowKey,
 } from '../../values/values.ts';
 import type {
   ComparisonCoercion,
   HashKey,
   SqlRow,
+  SqlValue,
 } from '../../values/values.ts';
+import type { ColumnVector } from '../../table-source/source.ts';
 import { references, usesOnly } from './join-predicates.ts';
 import { requireValue } from '../../shared/require-value.ts';
 
@@ -187,6 +185,71 @@ export function joinKey(
   return hasUnmatchedNull ? null : rowKey(values);
 }
 
+export function compileJoinColumnKey(
+  input: Relation,
+  keys: readonly number[],
+  coercions?: readonly (ComparisonCoercion | undefined)[],
+  nullsMatch?: readonly boolean[],
+) {
+  if (keys.length <= 2 || coercions?.some(Boolean) || nullsMatch?.some(Boolean) ||
+      keys.some(slot => !['integer', 'bigint', 'decimal', 'string'].includes(
+        joinColumn(input.columns, slot).type,
+      ))) {
+    return (vectors: readonly ColumnVector[], row: number) =>
+      joinColumnKey(vectors, row, keys, coercions, nullsMatch);
+  }
+  const scales = keys.map(slot => {
+    const column = joinColumn(input.columns, slot);
+    return input.exposesDecimalCoefficients && column.type === 'decimal'
+      ? decimalScale(column.icebergType) : undefined;
+  });
+  return compositeVectorKey(keys, scales, keyPart);
+}
+
+export function joinColumnKey(
+  vectors: readonly ColumnVector[],
+  row: number,
+  columns: readonly number[],
+  coercions?: readonly (ComparisonCoercion | undefined)[],
+  nullsMatch?: readonly boolean[],
+): HashKey | null {
+  const valueAt = (column: number) =>
+    requireValue(vectors[column], 'Missing join key vector').get(row);
+  const [first, second] = columns;
+  if (first !== undefined && columns.length === 1) {
+    const value = valueAt(first);
+    const type = coercions?.[0];
+    return value === null && !nullsMatch?.[0]
+      ? null
+      : hashKey(value === null || !type ? value : promoteValue(value, type));
+  }
+  if (
+    first !== undefined && second !== undefined && columns.length === 2 &&
+    !coercions
+  ) {
+    const left = valueAt(first);
+    const right = valueAt(second);
+    if (
+      (left === null && !nullsMatch?.[0]) ||
+      (right === null && !nullsMatch?.[1])
+    ) {
+      return null;
+    }
+    return left === null || right === null
+      ? rowKey([left, right])
+      : pairHashKey(left, right);
+  }
+  const values: SqlValue[] = [];
+  for (const [index, column] of columns.entries()) {
+    const value = valueAt(column);
+    const type = coercions?.[index];
+    values.push(value === null || !type ? value : promoteValue(value, type));
+  }
+  return values.some((value, index) =>
+    value === null && !nullsMatch?.[index]
+  ) ? null : rowKey(values);
+}
+
 export function evaluatedJoinKey(
   row: SqlRow,
   evaluators: readonly Evaluate[],
@@ -210,23 +273,10 @@ export function hasHashKeys(
 }
 
 export function rowsFor(relation: Pick<JoinInput, 'estimatedRows'>): number {
-  return relation.estimatedRows ?? defaultEstimatedJoinRows;
+  return estimatedJoinInputRows(relation, defaultEstimatedJoinRows);
 }
 
-export function joinKeyGroups(
-  left: ScopeColumn,
-  right: ScopeColumn,
-  leftRows: number,
-  rightRows: number,
-): number {
-  if (left.distinctValues === 0 || right.distinctValues === 0) {
-    return 0;
-  }
-  return Math.max(
-    Math.min(leftRows, left.distinctValues ?? leftRows),
-    Math.min(rightRows, right.distinctValues ?? rightRows),
-  );
-}
+export { joinKeyGroups };
 
 export function estimateJoin(
   left: JoinInput,
@@ -235,20 +285,10 @@ export function estimateJoin(
 ): number {
   const leftRows = rowsFor(left);
   const rightRows = rowsFor(right);
-  let groups = 1;
-  for (const [a, b] of keys) {
-    const keyGroups = joinKeyGroups(
-      joinColumn(left.columns, a),
-      joinColumn(right.columns, b),
-      leftRows,
-      rightRows,
-    );
-    if (keyGroups === 0) {
-      return 0;
-    }
-    groups = Math.max(groups, keyGroups);
-  }
-  return (leftRows * rightRows) / groups;
+  return estimateJoinRows(
+    leftRows, rightRows,
+    keys.map(([a, b]) => [joinColumn(left.columns, a), joinColumn(right.columns, b)] as const),
+  );
 }
 
 function distinctKeys(probe: Relation, position: number): number {
@@ -262,18 +302,7 @@ export function filterKeyLimit(probe: Relation, position: number): number {
   const narrowScan =
     probe.plan.operator === 'Scan' &&
     probe.columns.length <= maxNarrowScanKeyColumns;
-  return narrowScan
-    ? Math.min(
-        narrowScanRuntimeFilterKeyCap,
-        distinct / narrowScanKeyDivisor,
-      )
-    : Math.max(
-        Math.min(
-          standardRuntimeFilterKeyCap,
-          distinct / standardFilterKeyDivisor,
-        ),
-        Math.min(smallIndexKeyCap, distinct / smallIndexKeyDivisor),
-      );
+  return runtimeFilterKeyLimit(distinct, narrowScan);
 }
 
 export function filterForKeys(
@@ -285,27 +314,5 @@ export function filterForKeys(
   if (column.type !== 'integer' && column.type !== 'bigint') {
     return;
   }
-  if (!keys.size || keys.size > filterKeyLimit(probe, position)) {
-    return;
-  }
-  const values: (number | bigint)[] = [];
-  for (const key of keys.keys()) {
-    if (
-      typeof key === 'string' ||
-      (column.type === 'integer' &&
-        (typeof key !== 'number' ||
-          key < minimumSigned32 ||
-          key > maximumSigned32))
-    ) {
-      return;
-    }
-    if (
-      typeof key === 'bigint' &&
-      (key < minimumSigned64 || key >= signed64Limit)
-    ) {
-      return;
-    }
-    values.push(key);
-  }
-  return { column: position, values };
+  return integerJoinFilter(position, column.type, keys, filterKeyLimit(probe, position));
 }

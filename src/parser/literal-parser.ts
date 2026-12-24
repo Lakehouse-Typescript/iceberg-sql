@@ -27,6 +27,31 @@ import { identifierKey } from './identifiers.ts';
 import { qualified } from './token-parser.ts';
 
 export abstract class LiteralParser extends ExpressionParser {
+  protected rangeArguments(): bigint[] {
+    this.position += 2;
+    const rangeArgs = this.list(() => {
+      const negative = this.take('-');
+      if (!negative) {
+        this.take('+');
+      }
+      const token = this.peek();
+      if (token.kind !== 'number' || !/^\d{1,19}$/.test(token.text)) {
+        this.error('RANGE requires signed 64-bit integer literals');
+      }
+      this.position++;
+      const value = BigInt(token.text) * (negative ? -1n : 1n);
+      if (BigInt.asIntN(64, value) !== value) {
+        this.error('RANGE argument exceeds signed 64-bit bounds');
+      }
+      return value;
+    });
+    if (rangeArgs.length > 3 || rangeArgs[2] === 0n) {
+      this.error('Expected RANGE(end) or RANGE(start, end[, nonzero step])');
+    }
+    this.expect(')');
+    return rangeArgs;
+  }
+
   #intervalValue(offset: number): boolean {
     const { kind } = this.peek(offset);
     return kind === 'number' || kind === 'string';

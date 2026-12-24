@@ -309,3 +309,39 @@ test('bounds composite key collection at the probe filter limit', () => {
   );
   assert.deepEqual(filters, []);
 });
+
+test('propagates to every compatible partner after projection in either direction', () => {
+  const one = relation([{ name: 'id', type: 'integer' }]);
+  const many = relation([
+    { name: 'wide', type: 'bigint' },
+    { name: 'a', type: 'integer' },
+    { name: 'b', type: 'integer' },
+  ]);
+  const filters = [{ column: 0, values: [4] }];
+  const partners = [{ column: 1, values: [4] }, { column: 2, values: [4] }];
+  assert.deepEqual(
+    propagatedFilters(one, many, [[0, 0], [0, 1], [0, 2]], [0], filters),
+    { leftFilters: filters, rightFilters: partners },
+  );
+  assert.deepEqual(
+    propagatedFilters(many, one, [[0, 0], [1, 0], [2, 0]], [3], filters),
+    { leftFilters: partners, rightFilters: filters },
+  );
+});
+
+test('stops collecting over-limit keys inside a duplicate bucket', () => {
+  const table = relation([
+    { name: 'id', type: 'integer', distinctValues: 3 },
+    { name: 'tenant', type: 'integer', distinctValues: 3 },
+  ]);
+  const probeFilters: RuntimeFilter[] = [];
+  const rows = [entry([1, 1]), entry([2, 2]), entry([3, 3])];
+  Object.defineProperty(rows, 2, {
+    get() { throw new Error('Read past filter limit'); },
+  });
+  addBuildFilters(
+    input(table, table, [0, 1], [0, 1], { probeFilters }),
+    new Map([['bucket', rows]]),
+  );
+  assert.deepEqual(probeFilters, []);
+});

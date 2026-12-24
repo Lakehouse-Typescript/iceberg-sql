@@ -1,3 +1,4 @@
+import { rangeSource } from '../table-source/range.ts';
 import { SqlError } from '../shared/errors.ts';
 import type {
   Expr,
@@ -277,7 +278,7 @@ export class SessionPlanner {
       } else {
         const name = tableName(from.name);
         const common =
-          from.name.schema === undefined
+          !from.name.rangeArgs && from.name.schema === undefined
             ? tables.get(identifierKey(from.name.name))
             : undefined;
         if (common && (from.snapshot || from.range)) {
@@ -319,6 +320,15 @@ export class SessionPlanner {
     parameters: SqlRow,
     range?: SnapshotRangeClause,
   ): RuntimeTableProvider {
+    if (name.rangeArgs) {
+      if (this.#restricted) {
+        throw new SqlError(
+          'ACCESS_DENIED',
+          'Restricted sessions read only the registered table view',
+        );
+      }
+      return rangeSource(name.rangeArgs);
+    }
     const registeredSource = resolvedTable(this.#tables, name);
     const registered = registeredSource
       ? this.#snapshotProvider(registeredSource)

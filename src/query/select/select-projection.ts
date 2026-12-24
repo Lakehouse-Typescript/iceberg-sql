@@ -1,23 +1,32 @@
+import {
+  pageColumnBatches,
+  projectColumns, streamColumnRows, estimateProjectionBytes,
+} from 'spark-typescript/execution';
+import { SqlError } from '../../shared/errors.ts';
 import type { PlanStep, Relation } from '../../query-plan/plan.ts';
 import type { Expr } from '../../parser/ast.ts';
 import {
+  compileColumnExpression,
   compileExpression,
   expressionColumnIndices,
 } from '../../expression/expression.ts';
-import type { Evaluate, ScopeColumn } from '../../expression/expression.ts';
+import type {
+  ColumnCursor, Evaluate, ScopeColumn,
+} from '../../expression/expression.ts';
 import {
   flattenBatches,
   materializeColumnBatches,
 } from '../../query-plan/plan.ts';
 import type { SqlRow } from '../../values/values.ts';
 import {
-  measureBatches,
   measureColumnBatches,
   measureRows,
 } from '../../runtime/profile.ts';
 import { requireValue } from '../../shared/require-value.ts';
+import { workingMemory } from '../../runtime/working-memory.ts';
 import {
-  bindWhere, emptyLimitRows, filteredRows, paginate, projectedBatches,
+  bindWhere, emptyLimitRows, filterColumnBatches, filteredRows, paginate,
+  projectedBatches,
   projectRows,
 } from './select-stream.ts';
 
@@ -54,13 +63,15 @@ export function lowerDirectProjection(
     ({ source, slots } = remapped);
     predicate = undefined;
   }
-  predicate ??= bindWhere(residual, (term) =>
-    compileExpression(term, {
-      columns: source.columns,
-      parameters,
-      maxStringLength,
-    }),
-  );
+  const context = {
+    columns: source.columns,
+    parameters,
+    maxStringLength,
+  };
+  predicate ??= bindWhere(residual, (term) => compileExpression(term, context));
+  const columnPredicate = source.columnBatches
+    ? bindWhere(residual, (term) => compileColumnExpression(term, context))
+    : undefined;
   const filterStep = filterPlan && {
     operator: 'Filter',
     detail: filterPlan.detail,
@@ -80,10 +91,14 @@ export function lowerDirectProjection(
         }
       : undefined;
   const project = (row: SqlRow) => slots.map((slot) => row[slot] ?? null);
-  const { readColumns, columnBatches, batches } = projectionReaders({
+  const { columnBatches, batches } = projectionReaders({
     source,
     slots,
     predicate,
+    columnPredicate,
+    maximumMatches: offset + limit,
+    offset,
+    limit,
     filterStep,
     projectStep,
     limitStep,
@@ -93,6 +108,11 @@ export function lowerDirectProjection(
     columns,
     plan: limitStep ?? projectStep,
     estimatedRows,
+    get estimatedBytes() {
+      return estimateProjectionBytes(
+        source, estimatedRows, slots, source.projectSlots?.(slots),
+      );
+    },
     ...(batches && { batches }),
     ...(columnBatches && { columnBatches }),
     exposesDecimalCoefficients: columnBatches
@@ -121,19 +141,11 @@ export function lowerDirectProjection(
       if (!limit) {
         return emptyLimitRows(limitStep, signal);
       }
+      if (columnBatches) {
+        return streamColumnRows(columnBatches(signal), signal);
+      }
       if (batches) {
         return flattenBatches(batches(signal), signal);
-      }
-      if (readColumns) {
-        const page = materializeColumnBatches(
-          readColumns(signal), signal, offset, limit,
-        );
-        const rows = flattenBatches(
-          measureBatches(projectStep, page, signal), signal,
-        );
-        return limitStep
-          ? measureRows(limitStep, rows, signal)
-          : rows;
       }
       const input = filteredRows(
         source.rows(signal), predicate, filterStep, signal,
@@ -177,6 +189,10 @@ interface ProjectionReaders {
   readonly source: Relation;
   readonly slots: readonly number[];
   readonly predicate: Evaluate | undefined;
+  readonly maximumMatches: number;
+  readonly offset: number;
+  readonly limit: number;
+  readonly columnPredicate: Evaluate<ColumnCursor> | undefined;
   readonly filterStep: PlanStep | undefined;
   readonly projectStep: PlanStep;
   readonly limitStep: PlanStep | undefined;
@@ -187,39 +203,52 @@ function projectionReaders({
   source,
   slots,
   predicate,
+  columnPredicate,
+  maximumMatches,
+  offset,
+  limit,
   filterStep,
   projectStep,
   limitStep,
   project,
 }: ProjectionReaders) {
-  const sourceColumns = predicate ? undefined : source.columnBatches;
+  const sourceColumns = predicate && !columnPredicate
+    ? undefined : source.columnBatches;
   const readColumns =
     sourceColumns &&
     async function* (signal?: AbortSignal) {
-      const input = measureColumnBatches(
-        filterStep, sourceColumns(signal), signal,
-      );
-      for await (const { rowCount, vectors } of input) {
-        yield {
-          rowCount,
-          vectors: slots.map((slot) =>
-            requireValue(vectors[slot], 'Expected a vector'),
-          ),
-        };
+      const batches = sourceColumns(signal);
+      const filtered = columnPredicate
+        ? filterColumnBatches(batches, columnPredicate, signal, maximumMatches)
+        : batches;
+      const input = measureColumnBatches(filterStep, filtered, signal);
+      for await (const batch of input) {
+        yield projectColumns(batch, slots, () =>
+          new SqlError('INTERNAL_ERROR', 'Expected a vector'),
+        );
       }
     };
-  const columnBatches =
-    readColumns && !limitStep
-      ? (signal?: AbortSignal) =>
-          measureColumnBatches(projectStep, readColumns(signal), signal)
-      : undefined;
+  const columnBatches = readColumns ? (signal?: AbortSignal) => {
+    const projected = measureColumnBatches(
+      projectStep, readColumns(signal), signal,
+    );
+    return limitStep
+      ? measureColumnBatches(
+          limitStep,
+          pageColumnBatches(projected, offset, limit, signal),
+          signal,
+        )
+      : projected;
+    } : undefined;
   const rowBatches =
     source.batches && !limitStep
       ? projectedBatches(source, project, predicate, projectStep, filterStep)
       : undefined;
   const batches = columnBatches
     ? (signal?: AbortSignal) =>
-        materializeColumnBatches(columnBatches(signal), signal)
+        materializeColumnBatches(
+          columnBatches(signal), signal, 0, Infinity, workingMemory(signal),
+        )
     : rowBatches;
-  return { readColumns, columnBatches, batches };
+  return { columnBatches, batches };
 }

@@ -41,6 +41,7 @@ async function buildConsumer(consumer, source = fixture, conditions = []) {
     assert.ok(inputs.every((path) =>
       path === 'query.mjs' ||
       path.startsWith('node_modules/iceberg-sql/dist/') ||
+      path.startsWith('node_modules/spark-typescript/dist/execution/') ||
       path.startsWith('node_modules/@noble/hashes/')
     ));
   } else {

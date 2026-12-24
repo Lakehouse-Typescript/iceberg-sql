@@ -785,3 +785,19 @@ test('computes multi-row percent ranks and navigation over computed references',
   );
   assert.equal(await reader(0, [0, rows.length], 1), 12);
 });
+
+test('counts bounded rows and range peers including empty and nullable frames', async () => {
+  const sql = new SqlSession();
+  const result = await sql.query(`
+    SELECT id,
+      count(v) OVER (ORDER BY id ROWS BETWEEN 1 FOLLOWING AND 2 FOLLOWING),
+      count(*) OVER (ORDER BY k RANGE BETWEEN CURRENT ROW AND 1 FOLLOWING),
+      count(v) FILTER (WHERE id > 1) OVER
+        (ORDER BY id ROWS BETWEEN 2 PRECEDING AND 1 PRECEDING)
+    FROM VALUES (1, 1, 5), (2, 1, NULL), (3, 2, 6), (4, 5, 7) AS t(id, k, v)
+    ORDER BY id
+  `);
+  assert.deepEqual(result.rows, [
+    [1, 1n, 3n, 0n], [2, 2n, 3n, 0n], [3, 1n, 1n, 0n], [4, 0n, 1n, 1n],
+  ]);
+});

@@ -2,18 +2,21 @@ import { SqlError } from '../../shared/errors.ts';
 import { requireValue } from '../../shared/require-value.ts';
 import type { Expr, ExprCall } from '../../parser/ast.ts';
 import type {
-  Evaluate, ExpressionContext,
+  ColumnCursor, Evaluate, ExpressionContext,
 } from '../../expression/expression.ts';
 import {
   compileExpression,
+  compileColumnExpression,
   expressionChildren,
   expressionType,
   isAggregate,
 } from '../../expression/expression.ts';
 import type { SqlRow, SqlType, SqlValue } from '../../values/values.ts';
+import { decimal, truth, rowKey } from '../../values/values.ts';
 import type { GroupingPlan } from './grouping.ts';
 import type {
   FactorizedAggregateGroup,
+  FactorizedNumericGroup,
   RowBatch,
 } from '../../query-plan/plan.ts';
 import type {
@@ -52,9 +55,8 @@ import { executeAutomaticGroups } from './automatic-aggregate-spill.ts';
 import { groupOperations, stateAt } from './aggregate-group-operations.ts';
 import type { MemoryReservation } from '../../runtime/working-memory.ts';
 import {
-  cooperativeYield,
-  cooperativeYieldDue,
-} from '../../runtime/cooperative.ts';
+  prepareWindowCounts, prepareWindowPrefix, prepareWindowTree,
+} from 'spark-typescript/execution';
 import {
   hasSubqueryExpression,
   prepareAggregateCallSubqueries,
@@ -81,80 +83,6 @@ export function collectAggregates(expressions: readonly Expr[]): ExprCall[] {
   return result;
 }
 
-async function prepareFrameTree(
-  spec: AggregateSpec,
-  empty: Accumulator,
-  rows: readonly SqlRow[],
-  signal: AbortSignal | undefined,
-  memory: MemoryReservation | undefined,
-  prepare: ((row: SqlRow) => Promise<boolean>) | undefined,
-) {
-  let width = 1;
-  while (width < rows.length) {
-    width *= 2;
-  }
-  memory?.adjust(width * 2 * memoryEstimateBytes.aggregateState);
-  const tree: (Accumulator | Error | undefined)[] = new Array(width * 2);
-  const stateAt = (index: number) => {
-    const value = requireValue(tree[index], 'Missing aggregate tree state');
-    if (value instanceof Error) {
-      throw value;
-    }
-    return value;
-  };
-  for (let i = 0; i < width; i++) {
-    if (cooperativeYieldDue(signal, i + 1)) {
-      await cooperativeYield(signal);
-    }
-    const row = rows[i];
-    const state = row ? spec.create() : empty;
-    if (row && (!prepare || await prepare(row))) {
-      spec.add(state, row, memory);
-    }
-    tree[width + i] = state;
-  }
-  for (let i = width - 1; i > 0; i--) {
-    if (cooperativeYieldDue(signal, width - i)) {
-      await cooperativeYield(signal);
-    }
-    try {
-      tree[i] = spec.merge(stateAt(2 * i), stateAt(2 * i + 1));
-    } catch (error) {
-      tree[i] = error instanceof Error
-        ? error
-        : new SqlError('INTERNAL_ERROR', String(error));
-    }
-  }
-  let previousStart = -1,
-    previousEnd = -1;
-  let value: SqlValue = null;
-  return (start: number, end: number): SqlValue => {
-    if (previousStart === start && previousEnd === end) {
-      return value;
-    }
-    let left = empty;
-    let right = empty;
-    for (
-      let leftNodeIndex = start + width,
-        rightNodeIndex = end + width;
-      leftNodeIndex < rightNodeIndex;
-      leftNodeIndex = Math.floor(leftNodeIndex / 2),
-        rightNodeIndex = Math.floor(rightNodeIndex / 2)
-    ) {
-      if (leftNodeIndex % 2) {
-        left = spec.merge(left, stateAt(leftNodeIndex++));
-      }
-      if (rightNodeIndex % 2) {
-        right = spec.merge(stateAt(--rightNodeIndex), right);
-      }
-    }
-    previousStart = start;
-    previousEnd = end;
-    value = spec.finish(spec.merge(left, right));
-    return value;
-  };
-}
-
 export function prepareFrameAggregate(
   call: ExprCall,
   context: ExpressionContext,
@@ -168,7 +96,6 @@ export function prepareFrameAggregate(
     );
   }
   const spec = specification(call, context);
-  const empty = spec.create();
   const prepare = hasSubqueryExpression(call, context)
     ? (row: SqlRow) => prepareAggregateCallSubqueries(call, row, context)
     : undefined;
@@ -177,56 +104,28 @@ export function prepareFrameAggregate(
     signal?: AbortSignal,
     memory?: MemoryReservation,
   ) => {
-    if (prefix) {
-      if (!prefixRange) {
-        const state = spec.create();
-        let cursor = 0;
-        let work = 0;
-        let value = spec.finish(state);
-        return async (_start: number, end: number) => {
-          while (cursor < end) {
-            if (cooperativeYieldDue(signal, ++work)) {
-              await cooperativeYield(signal);
-            }
-            const row = requireValue(
-              rows[cursor],
-              'Missing window aggregate row',
-            );
-            if (!prepare || await prepare(row)) {
-              spec.add(state, row, memory);
-            }
-            cursor++;
-            value = spec.finish(state);
-          }
-          return value;
-        };
-      }
-      const values: SqlValue[] = new Array(rows.length);
-      const state = spec.create();
-      memory?.adjust(rows.length * memoryEstimateBytes.valueSlot);
-      for (let index = 0; index < rows.length; index++) {
-        if (cooperativeYieldDue(signal, index + 1)) {
-          await cooperativeYield(signal);
-        }
-        const row = requireValue(rows[index], 'Missing window aggregate row');
-        if (!prepare || await prepare(row)) {
-          spec.add(state, row, memory);
-        }
-        values[index] = spec.finish(state);
-      }
-      const emptyValue = spec.finish(spec.create());
-      return (start: number, end: number) => {
-        const right = end === 0
-          ? emptyValue
-          : requireValue(values[end - 1], 'Missing trailing COUNT result');
-        const left = start === 0
-          ? emptyValue
-          : requireValue(values[start - 1], 'Missing trailing COUNT result');
-        return requireBigint(right, 'trailing COUNT result') -
-          requireBigint(left, 'trailing COUNT result');
-      };
+    const kernel = {
+      create: spec.create,
+      add: (state: Accumulator, row: SqlRow) => spec.add(state, row, memory),
+      merge: spec.merge,
+      finish: spec.finish,
+    };
+    if (prefixRange) {
+      return prepareWindowCounts(rows, {
+        ...kernel,
+        finish: (state) => requireBigint(spec.finish(state), 'window COUNT result'),
+      }, { signal, prepare, reserveBytes: (bytes) => memory?.adjust(bytes) });
     }
-    return prepareFrameTree(spec, empty, rows, signal, memory, prepare);
+    if (prefix) {
+      return prepareWindowPrefix(rows, kernel, { signal, prepare });
+    }
+    return prepareWindowTree(rows, kernel, {
+      signal,
+      prepare,
+      reserveStates: (slots) =>
+        memory?.adjust(slots * memoryEstimateBytes.aggregateState),
+      wrapError: (error) => new SqlError('INTERNAL_ERROR', String(error)),
+    });
   };
 }
 
@@ -250,7 +149,7 @@ function vectorExecution(
   if (
     indices?.length === 0 &&
     vectors.length &&
-    vectors.every(({ slot }) => slot === 'rows')
+    vectors.every(({ slot, filter }) => slot === 'rows' && !filter)
   ) {
     return async function* (
       input: AsyncIterable<SqlColumnBatch, unknown, unknown>,
@@ -277,13 +176,17 @@ function vectorExecution(
       }
     };
   }
+  const cursor = { vectors: [] as readonly ColumnVector[], index: 0 };
   const add = (
     group: Group,
     columns: readonly ColumnVector[],
     row: number,
     memory?: MemoryReservation,
   ) => {
-    for (const [index, { slot, add }] of vectors.entries()) {
+    cursor.vectors = columns;
+    cursor.index = row;
+    for (const [index, { slot, add, filter }] of vectors.entries()) {
+      if (filter && truth(filter(cursor)) !== true) continue;
       add(
         stateAt(group, index),
         slot === 'rows'
@@ -295,36 +198,36 @@ function vectorExecution(
       );
     }
   };
-  const collect = indices
-    ? (
+  const collectDirect = (
       input: AsyncIterable<SqlColumnBatch, unknown, unknown>,
       signal: AbortSignal | undefined,
       memory: MemoryReservation | undefined,
     ) =>
-      groupColumnBatches(indices, context.columns, initial, add)(
+      groupColumnBatches(
+        indices!, context.columns, initial, add, undefined, undefined, undefined, indices!,
+      )(
         input, signal, Infinity, memory,
       )
-    : (
-      input: AsyncIterable<SqlColumnBatch, unknown, unknown>,
-      signal: AbortSignal | undefined,
-      memory: MemoryReservation | undefined,
-    ) =>
-      groupExpressionColumnBatches(
-        keys,
-        context.columns,
-        initial,
-        add,
-        expressionColumnSlots(grouping.keys, context),
-        keyTypes,
-      )(input, signal, memory);
+  const collectExpressions = (
+    input: AsyncIterable<SqlColumnBatch, unknown, unknown>,
+    signal: AbortSignal | undefined,
+    memory: MemoryReservation | undefined,
+    keep?: (cursor: ColumnCursor) => boolean,
+  ) => groupExpressionColumnBatches(
+    keys, context.columns, initial, add,
+    expressionColumnSlots(grouping.keys, context), keyTypes,
+    grouping.keys.map(expr => compileColumnExpression(expr, context)), keep,
+  )(input, signal, memory);
+  const collect = indices ? collectDirect : collectExpressions;
   return async function* (
     input: AsyncIterable<SqlColumnBatch, unknown, unknown>,
     signal?: AbortSignal,
+    keep?: (cursor: ColumnCursor) => boolean,
   ) {
     const memory = workingMemory(signal)?.reserve('Aggregate');
     try {
       const groups = requireValue(
-        await collect(input, signal, memory),
+        await (keep ? collectExpressions(input, signal, memory, keep) : collect(input, signal, memory)),
         'Aggregate group collection did not complete',
       );
       for (const group of groups) {
@@ -404,6 +307,12 @@ export function prepareAggregation(
   const automaticSpillEligible = Boolean(grouping.keys.length && !sets &&
     calls.length && calls.every((call) =>
       ['count', 'sum', 'avg'].includes(call.function.name) && !call.distinct));
+  const automaticKeys = bindVectors && automaticSpillEligible
+    ? grouping.keys.map(expr => compileColumnExpression(expr, context)) : undefined;
+  const automaticVectors = specs.map(({ vector }) => vector);
+  const automaticColumns = automaticKeys && automaticVectors.every(
+    (vector): vector is VectorAggregate => vector !== undefined,
+  ) ? { keys: automaticKeys, vectors: automaticVectors } : undefined;
   const executeColumns =
     bindVectors && columnInput?.decimalCoefficients
       ? prepareColumnAggregation(grouping.keys, uniqueCalls, context)
@@ -411,9 +320,60 @@ export function prepareAggregation(
   return {
     canAutoSpill: automaticSpillEligible,
     context: { ...context, computed },
+    uniqueCalls,
     groupingOffset,
     emptyRow: () => result(empty()),
     executeColumns,
+    executeAutomaticColumns: automaticColumns
+      ? (
+          input: AsyncIterable<SqlRow, unknown, unknown>,
+          batches: AsyncIterable<SqlColumnBatch, unknown, unknown>,
+          signal?: AbortSignal,
+          keep?: (cursor: ColumnCursor) => boolean,
+        ) => {
+          const cursor = { vectors: [] as readonly ColumnVector[], index: 0 };
+          return executeAutomaticGroups(keys, operations, input, signal, undefined,
+            spillPreparation, {
+              batches,
+              ...(keep && { keep: (vectors: readonly ColumnVector[], index: number) => {
+                cursor.vectors = vectors;
+                cursor.index = index;
+                return keep(cursor);
+              } }),
+              key(vectors, index) {
+                cursor.vectors = vectors;
+                cursor.index = index;
+                return rowKey(automaticColumns.keys.map(evaluate => evaluate(cursor)));
+              },
+              ...(keyTypes.length === 1 && keyTypes[0] === 'bigint' ? {
+                scalarKey(vectors: readonly ColumnVector[], index: number): SqlValue {
+                  cursor.vectors = vectors;
+                  cursor.index = index;
+                  const value = automaticColumns.keys[0]!(cursor);
+                  if (typeof value === 'bigint' || value === null) return value;
+                  if (typeof value === 'number' && Number.isSafeInteger(value)) return BigInt(value);
+                  return rowKey([value]);
+                },
+                serializeScalarKey(value: SqlValue) {
+                  return typeof value === 'string' ? value : rowKey([value]);
+                },
+              } : {}),
+              row(vectors, index) {
+                return vectors.map(vector => vector.get(index));
+              },
+              accumulate(group, vectors, index, memory) {
+                cursor.vectors = vectors;
+                cursor.index = index;
+                for (const [slot, vector] of automaticColumns.vectors.entries()) {
+                  if (vector.filter && truth(vector.filter(cursor)) !== true) continue;
+                  const value = vector.slot === 'rows' ? 1 :
+                    requireValue(vectors[vector.slot], 'Missing aggregate input column').get(index);
+                  vector.add(stateAt(group, slot), value, null, memory);
+                }
+              },
+            });
+        }
+      : undefined,
     executeVectorColumns:
       bindVectors && !executeColumns
         ? vectorExecution(grouping, context, keys, keyTypes, specs, operations)
@@ -449,6 +409,31 @@ export function prepareAggregation(
             spillPreparation,
           );
     },
+    executeJoinTotals(
+      slot: number,
+      totals: { count: bigint; sum: bigint | null },
+      signal?: AbortSignal,
+      decimalScale?: number,
+    ) {
+      const row = new Array<SqlValue>(context.columns.length).fill(null);
+      row[slot] = totals.sum === null || decimalScale === undefined
+        ? totals.sum : decimal(totals.sum, decimalScale);
+      const combined: GroupOperations = {
+        ...operations,
+        initial: () => initial(row),
+        accumulate(group, _row, memory) {
+          for (const [index, spec] of specs.entries()) {
+            if (uniqueCalls[index]?.function.name === 'count') {
+              spec.addWeighted(stateAt(group, index), row, totals.count, memory);
+            } else {
+              spec.add(stateAt(group, index), row, memory);
+            }
+          }
+        },
+      };
+      async function* input() { yield row; }
+      return executeRowAggregates(keys, combined, input(), signal, undefined, keyTypes);
+    },
     executeWeighted(
       input: AsyncIterable<SqlRow, unknown, unknown>,
       weightSlot: number,
@@ -472,6 +457,34 @@ export function prepareAggregation(
         undefined,
         keyTypes,
       );
+    },
+    executeNumericGroups(
+      input: AsyncIterable<FactorizedNumericGroup, unknown, unknown>,
+      slot: number,
+      signal?: AbortSignal,
+    ) {
+      const width = context.columns.length;
+      const combined: GroupOperations = {
+        ...operations,
+        initial: row => initial(row.slice(0, width)),
+        accumulate(group, row, memory) {
+          const count = requireBigint(row[width], 'factorized row count');
+          const sumRow = row.slice(0, width);
+          sumRow[slot] = row[width + 1] ?? null;
+          for (const [index, spec] of specs.entries()) {
+            const state = stateAt(group, index);
+            if (uniqueCalls[index]?.function.name === 'count') {
+              spec.addWeighted(state, row, count, memory);
+            } else {
+              spec.add(state, sumRow, memory);
+            }
+          }
+        },
+      };
+      async function* rows() {
+        for await (const group of input) yield [...group.row, group.rowCount, group.sum];
+      }
+      return executeRowAggregates(keys, combined, rows(), signal, undefined, keyTypes);
     },
     executeFactorized(
       input: AsyncIterable<FactorizedAggregateGroup, unknown, unknown>,

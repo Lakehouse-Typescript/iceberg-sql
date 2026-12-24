@@ -21,6 +21,7 @@ catalog.
 | --- | --- |
 | Return all rows and column names | `await session.query(sql, options)` |
 | Stream rows and get column names | `await session.stream(sql, options)` |
+| Stream column batches | `await session.streamBatches(sql, options)` |
 | See the plan for running the query | `await session.explain(sql, options)` |
 
 Each row is an array. Its values follow the order of the output columns.
@@ -45,6 +46,26 @@ types need an explicit conversion in the query.
 `QueryExecutionOptions`, which adds a per-call `maxResultRows` ceiling.
 `execute()` accepts `ExecuteOptions` with the same read fields and an `update`
 setting for write behavior.
+
+Use `streamBatches()` for single-pass column access. It accepts the same
+query options plus `batchSize` (up to 4,096 rows per batch by default) and
+`copy`. The cursor forwards column views when available and groups row
+results into bounded batches for other plans.
+
+```ts
+const { batches } = await session.streamBatches('SELECT id FROM events', {
+  batchSize: 1024,
+});
+for await (const { rowCount, vectors } of batches) {
+  const ids = vectors[0]!;
+  for (let i = 0; i < rowCount; i++) console.log(ids.get(i));
+}
+```
+
+Read borrowed vectors before advancing the cursor. Set `copy: true` to
+retain independent values after the next read. Breaking out of the loop
+closes the scan. A result ceiling allows the final partial batch through
+and raises `SqlLimitError` on the next read if more rows exist.
 
 Pass a `parameters` array with the query. The first value fills `$1`, the
 second fills `$2`, and so on. Use `decimal('19.95')`, `date('2026-01-01')`,

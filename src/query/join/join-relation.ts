@@ -1,3 +1,4 @@
+import { estimateJoinOutputRows, estimateJoinOutputBytes, estimatedJoinInputBytes, preferRightBuild } from 'spark-typescript/execution';
 import type { Expr, Join, JoinType } from '../../parser/ast.ts';
 import {
   compileExpression,
@@ -26,11 +27,10 @@ import { countLeftJoin } from './join-count.ts';
 import { executeJoin } from './join-execution.ts';
 import {
   isLeftOnlyJoin,
+  joinModes,
   nullExtendsLeftInput,
   nullExtendsRightInput,
 } from './join-type.ts';
-
-const unpreservedJoinBuildCostRatio = 4;
 
 export function explicitJoin(
   left: Relation,
@@ -109,7 +109,8 @@ function joinConditions(
       const [a, b] = pair;
       const type = joinColumn(left.columns, a).type;
       if (
-        (type === 'bigint' || type === 'integer') &&
+        (type === 'bigint' || type === 'integer' ||
+         type === 'string' || type === 'decimal') &&
         type === joinColumn(right.columns, b).type
       ) {
         return [];
@@ -208,21 +209,6 @@ function projection(
   return { kept, leftSlots, rightSlots, visible: nullable, project };
 }
 
-function preferRightBuild(
-  left: number,
-  right: number,
-  preserveLeft: boolean,
-  preserveRight: boolean,
-): boolean {
-  if (preserveLeft && !preserveRight) {
-    return right <= left * unpreservedJoinBuildCostRatio;
-  }
-  if (preserveRight && !preserveLeft) {
-    return right * unpreservedJoinBuildCostRatio < left;
-  }
-  return right <= left;
-}
-
 function supportsRuntimeJoinFilters(
   type: JoinType,
   named: NamedJoinColumns | undefined,
@@ -307,8 +293,8 @@ export function joinRelations(
   const leftSize = rowsFor(left);
   const rightSize = rowsFor(right);
   const defaultBuildRight = leftOnly || preferRightBuild(
-    leftSize,
-    rightSize,
+    estimatedJoinInputBytes(left),
+    estimatedJoinInputBytes(right),
     preserveLeft,
     preserveRight,
   );
@@ -357,16 +343,14 @@ export function joinRelations(
     defaultBuildRight,
     canPropagate,
   });
+  const estimatedRows = estimateJoinOutputRows(
+    joinModes[type], leftSize, rightSize, estimateJoin(left, right, keys),
+  );
   return profiled({
     columns: leftOnly ? visible : named?.columns ?? visible,
     reusableRows,
-    estimatedRows: Math.max(
-      leftOnly
-        ? Math.min(estimateJoin(left, right, keys), leftSize)
-        : estimateJoin(left, right, keys),
-      preserveLeft ? leftSize : 0,
-      preserveRight ? rightSize : 0,
-    ),
+    estimatedRows,
+    estimatedBytes: estimateJoinOutputBytes(joinModes[type], left, right, estimatedRows),
     supportsRuntimeFilter: canPropagate,
     ...(leftJoinCounts && { leftJoinCounts }),
     plan: {

@@ -71,6 +71,7 @@ const id: SqlTableIdentifier = { namespace: ['default'], name: 'items' };
 
 type WritableCatalogTable = SqlCatalogTable & {
   readonly supportsUnmatchedNullMergeKeys?: boolean | undefined;
+  readonly supportsEqualSignedZeroMergeKeys?: boolean | undefined;
   append(
     rows: AsyncIterable<IcebergRow, unknown, unknown>,
     options?: SqlOperationOptions,
@@ -88,6 +89,7 @@ function hasAppend(table: SqlCatalogTable): table is WritableCatalogTable {
 type CatalogTableWithCapabilities = SqlCatalogTable & {
   readonly supportsBranchWrites: boolean;
   readonly supportsUnmatchedNullMergeKeys: boolean;
+  readonly supportsEqualSignedZeroMergeKeys?: boolean | undefined;
 };
 
 function hasCapabilities(
@@ -131,6 +133,7 @@ test('pins REST reads to the metadata returned by a write', async () => {
   let loads = 0;
   const catalog: IcebergRestCatalog = {
     supportsUnmatchedNullMergeKeys: true,
+    supportsEqualSignedZeroMergeKeys: true,
     async *listNamespaces() {
       yield ['default'];
     },
@@ -254,6 +257,7 @@ test('pins REST reads to the metadata returned by a write', async () => {
 
   assert.equal(published.schema.fields[0]?.name, 'published');
   assert.equal(published.supportsUnmatchedNullMergeKeys, true);
+  assert.equal(published.supportsEqualSignedZeroMergeKeys, true);
   for (const method of [
     'replacePartitions',
     'deleteWhere',
@@ -410,6 +414,7 @@ test('prefers writable table handles and uses each committed handle', async () =
   let directWrites = 0;
   let catalogWrites = 0;
   const handle = {
+    supportsEqualSignedZeroMergeKeys: false,
     ...table('committed', 10n, scans, counts),
     async append(rows: AsyncIterable<IcebergRow, unknown, unknown>) {
       directWrites++;
@@ -421,6 +426,7 @@ test('prefers writable table handles and uses each committed handle', async () =
     },
   };
   const catalog: IcebergRestCatalog = {
+    supportsEqualSignedZeroMergeKeys: true,
     listNamespaces: () => [],
     listTables: () => [],
     async loadTable() {
@@ -436,6 +442,7 @@ test('prefers writable table handles and uses each committed handle', async () =
   assert(hasCapabilities(loaded));
   assert.equal(loaded.supportsBranchWrites, true);
   assert.equal(loaded.supportsUnmatchedNullMergeKeys, true);
+  assert.equal(loaded.supportsEqualSignedZeroMergeKeys, false);
 
   const committed = await loaded.append(emptyRows());
   assert.equal(directWrites, 1);
@@ -946,4 +953,34 @@ test('passes options through REST namespace listings', async () => {
     [['default']],
   );
   assert.deepEqual(calls, [[[], { signal }]]);
+});
+
+test('REST DELETE uses the loaded table count and wraps its committed snapshot', async () => {
+  const counts: (number | bigint | undefined)[] = [];
+  const scans: (number | bigint | undefined)[] = [];
+  const updated = {
+    ...table('id', 12n, scans, counts),
+    async append(): Promise<never> { throw new Error('unexpected append'); },
+  };
+  const original = {
+    ...updated,
+    ...table('id', 11n, scans, counts),
+    async deleteWhereWithCount(where: unknown) {
+      assert.equal(this, original);
+      assert.deepEqual(where, { op: 'eq', column: ['id'], value: 4n });
+      return { table: updated, rowsAffected: 3n };
+    },
+    async deleteWhere(): Promise<never> { throw new Error('unexpected fallback'); },
+  };
+  const catalog = icebergRestCatalog({
+    listNamespaces: () => [['default']],
+    listTables: () => [id],
+    async loadTable() { return original; },
+  });
+  const session = new SqlSession().attachCatalog('lake', catalog);
+  const result = await session.execute('DELETE FROM lake.default.items WHERE id = 4');
+  assert.equal('rowsAffected' in result && result.rowsAffected, 3n);
+  assert.equal('snapshotId' in result && result.snapshotId, 12n);
+  assert.deepEqual(counts, []);
+  assert.deepEqual(scans, []);
 });

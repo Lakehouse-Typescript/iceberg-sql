@@ -1,5 +1,8 @@
 export { SqlSession } from './session/session.ts';
 export type {
+  QueryBatchOptions, QueryBatchStream,
+} from './session/session-stream.ts';
+export type {
   DdlResult,
   ExecuteResult,
   ExecuteOptions,

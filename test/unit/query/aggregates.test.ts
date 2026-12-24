@@ -250,7 +250,9 @@ test('binds aggregate filters, vectors, distinct counts, and weighted rows', () 
   const filtered = specification(
     aggregateCall('COUNT(v) FILTER (WHERE v > 0)'), context, true,
   );
-  assert.equal(filtered.vector, undefined);
+  assert(filtered.vector?.filter);
+  assert.equal(filtered.vector.filter({ vectors: [{ get: () => 2 }], index: 0 }), true);
+  assert.equal(filtered.vector.filter({ vectors: [{ get: () => null }], index: 0 }), null);
   const filteredState = filtered.create();
   filtered.add(filteredState, [-1]);
   filtered.add(filteredState, [2]);
@@ -1550,6 +1552,12 @@ test('computes centered statistical moments and regression with pairwise null ex
     )).rows,
     [[null, null, null]],
   );
+  for (const scale of ['1e100', '1e-100']) {
+    const result = await sql.query(
+      `SELECT corr(v, -v) FROM (VALUES (-${scale}), (0e0), (${scale})) t(v)`,
+    );
+    near(result.rows[0]?.[0], -1);
+  }
   await assert.rejects(
     sql.query('SELECT corr(v, 5) FROM (VALUES (1), (2)) t(v)'),
     /Division by zero/,
@@ -1658,4 +1666,59 @@ test('rejects invalid aggregate signatures and window DISTINCT during planning',
     sql.query('SELECT count(DISTINCT v) OVER () FROM (VALUES (1)) t(v)'),
     /non-DISTINCT/,
   );
+});
+
+
+test('evaluates grouped aggregate filters before reading payload vectors', async () => {
+  const columns: readonly IcebergColumn[] = [
+    { name: 'k', type: 'integer' },
+    { name: 'flag', type: 'boolean' },
+    { name: 'v', type: 'integer' },
+  ];
+  const values: Record<string, readonly SqlValue[]> = {
+    k: [1, 1, 2, 2], flag: [false, true, null, true], v: [100, 3, 200, 7],
+  };
+  const reads: number[] = [];
+  const db = new SqlSession({ limits: { maxWorkingMemoryBytes: 1_000_000 } }).register('t', {
+    columns,
+    async *scan({ columns: requested }) {
+      yield {
+        rowCount: 4,
+        vectors: requested.map(({ name }) => ({
+          get(index: number) {
+            if (name === 'v') reads.push(index);
+            return values[name]?.[index] ?? null;
+          },
+        })),
+      };
+    },
+  });
+  const result = await db.query(
+    'SELECT k, COUNT(*) FILTER (WHERE flag), SUM(v) FILTER (WHERE flag) ' +
+    'FROM t GROUP BY k ORDER BY k',
+  );
+  assert.deepEqual(result.rows, [[1, 1n, 3n], [2, 1n, 7n]]);
+  assert.deepEqual(reads, [1, 3]);
+});
+
+test('evaluates computed grouping keys from shared column reads', async () => {
+  const reads: number[] = [];
+  const db = new SqlSession({ limits: { maxWorkingMemoryBytes: 1_000_000 } })
+    .register('t', {
+      columns: [{ name: 'id', type: 'integer' }],
+      async *scan() {
+        yield {
+          rowCount: 8,
+          vectors: [{ get(index: number) { reads.push(index); return index; } }],
+        };
+      },
+    });
+  const result = await db.query(
+    'SELECT id % 3 AS a, id % 2 AS b, count(*) FROM t ' +
+    'GROUP BY id % 3, id % 2 ORDER BY a, b',
+  );
+  assert.deepEqual(result.rows, [
+    [0, 0, 2n], [0, 1, 1n], [1, 0, 1n], [1, 1, 2n], [2, 0, 1n], [2, 1, 1n],
+  ]);
+  assert.deepEqual(reads, [0, 1, 2, 3, 4, 5, 6, 7]);
 });

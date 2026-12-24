@@ -135,6 +135,10 @@ function relabel(
     estimatedRows: relation.estimatedRows,
     plan: relation.plan,
     rows: relation.rows,
+    ...(relation.joinInput && { joinInput: relation.joinInput }),
+    ...(relation.aggregatePartitions && {
+      aggregatePartitions: relation.aggregatePartitions,
+    }),
     ...(relation.batches && { batches: relation.batches }),
     ...(relation.columnBatches && { columnBatches: relation.columnBatches }),
     ...(projectSlots && {
@@ -157,6 +161,7 @@ function relabel(
       leftJoinCounts: relation.leftJoinCounts,
     }),
     supportsRuntimeFilter: relation.supportsRuntimeFilter,
+    supportsPartitionFilter: relation.supportsPartitionFilter,
     ...(relation.emptyAggregate && {
       emptyAggregate: relation.emptyAggregate,
     }),

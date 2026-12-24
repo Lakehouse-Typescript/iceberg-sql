@@ -52,7 +52,7 @@
   },
   "scripts": {
     "test:readme-installs": "node scripts/check-readme-installs.mjs",
-    "build": "tsc -p tsconfig.json",
+    "build": "tsc -p tsconfig.json --emitDeclarationOnly && node scripts/bundle.mjs",
     "lint": "npm run lint:code && npm run lint:lines && npm run lint:checks",
     "lint:checks": "npm run lint:names && npm run lint:errors",
     "lint:errors": "node scripts/check-error-contracts.mjs",
@@ -100,6 +100,7 @@
     "workerd": ">=1.20260730.1"
   },
   "dependencies": {
+    "spark-typescript": ">=0.1.1",
     "@noble/hashes": ">=2.4.0"
   },
   "overrides": {

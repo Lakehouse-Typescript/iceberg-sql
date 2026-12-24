@@ -6,7 +6,7 @@ import type {
   ScanTelemetry,
 } from '../table-source/source.ts';
 import type { ScopeColumn } from '../expression/expression.ts';
-import type { SqlRow } from '../values/values.ts';
+import type { SqlRow, SqlValue } from '../values/values.ts';
 import { explainPredicate } from '../table-source/scan-predicate.ts';
 import type { ScanPredicate } from '../table-source/scan-predicate.ts';
 import {
@@ -19,31 +19,37 @@ import {
 import { estimateScanFilterRows } from './filter-estimate.ts';
 import { requireBigint, requireValue } from '../shared/require-value.ts';
 import { isAsyncIterable } from '../shared/async-iterable.ts';
-import { workingMemory } from '../runtime/working-memory.ts';
 import {
-  batchValues,
-  materializeColumnRow,
-  visitBatch,
-} from './batch-iteration.ts';
-import { validateScanBatches } from './scan-batches.ts';
+  hasExplicitWorkingMemoryLimit, workingMemory,
+} from '../runtime/working-memory.ts';
 import {
-  cooperativeYield,
-  cooperativeYieldInterval,
-  cooperativeYieldsEnabled,
-} from '../runtime/cooperative.ts';
+  flattenBatches,
+  materializeColumnBatches, streamColumnRows, scaleInputBytes,
+  type PartitionJoinInput,
+  type PartitionAggregation, type PartitionGroup, type PartitionTopN,
+  type PlanStep,
+  type RowBatch as Batch,
+} from 'spark-typescript/execution';
 
+export {
+  filterBatch, forEachRow, mapBatch, transformBatches,
+  flattenBatches, materializeColumnBatches, type PlanStep,
+} from 'spark-typescript/execution';
+import { validateScanBatches } from './scan-batches.ts';
 export { isAsyncIterable };
 
-export interface PlanStep {
-  readonly operator: string;
-  readonly detail?: string | undefined;
-  readonly inputs?: readonly PlanStep[];
-}
-
 export interface Relation {
+  readonly supportsPartitionFilter?: boolean | undefined;
+  joinInput?(
+    keys: readonly number[], signal?: AbortSignal,
+  ): PartitionJoinInput | undefined;
+  aggregatePartitions?(
+    plan: PartitionAggregation, signal?: AbortSignal,
+  ): AsyncIterable<PartitionGroup> | undefined;
   readonly columns: readonly ScopeColumn[];
   readonly reusableRows?: boolean | undefined;
   readonly estimatedRows?: number | undefined;
+  readonly estimatedBytes?: number | undefined;
   readonly plan: PlanStep;
   readonly supportsRuntimeFilter?: boolean | undefined;
   readonly exposesDecimalCoefficients?: boolean | undefined;
@@ -59,6 +65,8 @@ export interface Relation {
   columnBatches?(
     signal?: AbortSignal,
     runtimeFilters?: RuntimeFilters,
+    partitionTopN?: PartitionTopN,
+    access?: 'random' | 'sequential',
   ): AsyncIterable<SqlColumnBatch, unknown, unknown>;
   /** Selects output positions while preserving rows and their order. */
   projectSlots?(slots: readonly number[]): Relation;
@@ -90,12 +98,26 @@ export interface Relation {
     >;
   };
   /** Builds weighted input rows for eligible grouped inner joins. */
+  readonly numericJoinTotals?: (slot: number, signal?: AbortSignal, decimal?: {
+    scale: number; maxAbsoluteSum: bigint;
+  }) =>
+    Promise<{ count: bigint; sum: bigint | null } | undefined>;
   readonly factorizedAggregateRows?: (
     groupingSlots: readonly number[],
     distinctSlot: number,
     signal?: AbortSignal,
   ) => AsyncIterable<SqlRow, unknown, unknown> | undefined;
   /** Computes grouped COUNT(*) and COUNT(DISTINCT ...) join summaries. */
+  readonly factorizedNumericGroups?: (
+    groupingSlots: readonly number[], valueSlot: number,
+    decimal: { scale: number; maxAbsoluteSum: bigint } | undefined,
+    signal?: AbortSignal,
+  ) => AsyncIterable<FactorizedNumericGroup, unknown, unknown> | undefined;
+  /** Computes grouped COUNT(*) over an equijoin from input summaries. */
+  readonly factorizedCountGroups?: (
+    groupingSlots: readonly number[],
+    signal?: AbortSignal,
+  ) => AsyncIterable<FactorizedAggregateGroup, unknown, unknown> | undefined;
   readonly factorizedAggregateGroups?: (
     groupingSlots: readonly number[],
     distinctSlot: number,
@@ -104,15 +126,19 @@ export interface Relation {
   emptyAggregate?(groupKeys?: SqlRow): SqlRow;
 }
 
+export interface FactorizedNumericGroup {
+  readonly row: SqlRow;
+  readonly rowCount: bigint;
+  readonly sum: SqlValue;
+}
+
 export interface FactorizedAggregateGroup {
   readonly row: SqlRow;
   readonly rowCount: bigint;
   readonly distinctCount: bigint;
 }
 
-export type RowBatch<Input = SqlRow> =
-  | Iterable<Input, unknown, unknown>
-  | AsyncIterable<Input, unknown, unknown>;
+export type RowBatch<Input = SqlRow> = Batch<Input>;
 export interface CountedRow {
   readonly row: SqlRow;
   readonly count: bigint;
@@ -130,180 +156,6 @@ export function batchesFor(
   runtimeFilters?: RuntimeFilters,
 ): AsyncIterable<RowBatch, unknown, unknown> | undefined {
   return relation.batches?.(signal, runtimeFilters);
-}
-
-export function mapBatch<Input, Output>(
-  batch: RowBatch<Input>,
-  map: (row: Input) => Output,
-  signal?: AbortSignal,
-): RowBatch<Output> {
-  if (isAsyncIterable(batch)) {
-    return (async function* () {
-      for await (const row of batch) {
-        signal?.throwIfAborted();
-        yield map(row);
-      }
-    })();
-  }
-  return (function* () {
-    for (const row of batch) {
-      signal?.throwIfAborted();
-      yield map(row);
-    }
-  })();
-}
-
-export function filterBatch<Input>(
-  batch: RowBatch<Input>,
-  keep: (row: Input) => boolean,
-  signal?: AbortSignal,
-): RowBatch<Input> {
-  if (isAsyncIterable(batch)) {
-    return (async function* () {
-      for await (const row of batch) {
-        signal?.throwIfAborted();
-        if (keep(row)) {
-          yield row;
-        }
-      }
-    })();
-  }
-  return (function* () {
-    for (const row of batch) {
-      signal?.throwIfAborted();
-      if (keep(row)) {
-        yield row;
-      }
-    }
-  })();
-}
-
-export async function forEachRow<Input>(
-  rows: () => AsyncIterable<Input, unknown, unknown>,
-  batches: AsyncIterable<RowBatch<Input>, unknown, unknown> | undefined,
-  visit: (row: Input) => void,
-  signal?: AbortSignal,
-): Promise<void> {
-  let count = 0;
-  if (batches) {
-    for await (const batch of batches) {
-      count = await visitBatch(batch, visit, signal, count);
-    }
-  } else {
-    for await (const row of rows()) {
-      visit(row);
-      if (
-        signal &&
-        ++count % cooperativeYieldInterval === 0 &&
-        cooperativeYieldsEnabled(signal)
-      ) {
-        await cooperativeYield(signal);
-      }
-    }
-  }
-}
-
-export async function* flattenBatches(
-  batches: AsyncIterable<RowBatch, unknown, unknown>,
-  signal?: AbortSignal,
-): AsyncGenerator<SqlRow, void, unknown> {
-  let count = 0;
-  for await (const batch of batches) {
-    if (isAsyncIterable(batch)) {
-      for await (const row of batch) {
-        if (
-          signal &&
-          ++count % cooperativeYieldInterval === 0 &&
-          cooperativeYieldsEnabled(signal)
-        ) {
-          await cooperativeYield(signal);
-        }
-        yield row;
-      }
-    } else {
-      for (const row of batch) {
-        if (
-          signal &&
-          ++count % cooperativeYieldInterval === 0 &&
-          cooperativeYieldsEnabled(signal)
-        ) {
-          await cooperativeYield(signal);
-        }
-        yield row;
-      }
-    }
-  }
-}
-
-export async function* transformBatches<Input, Output>(
-  batches: AsyncIterable<RowBatch<Input>, unknown, unknown>,
-  transform: (batch: RowBatch<Input>) => RowBatch<Output>,
-  signal?: AbortSignal,
-  coalesce = true,
-): AsyncGenerator<RowBatch<Output>, void, unknown> {
-  for await (const batch of batches) {
-    signal?.throwIfAborted();
-    const transformed = transform(batch);
-    if (!signal || !coalesce) {
-      yield transformed;
-      continue;
-    }
-    let chunk: Output[] = [];
-    for await (const value of batchValues(transformed)) {
-      signal.throwIfAborted();
-      chunk.push(value);
-      const full = chunk.length === cooperativeYieldInterval;
-      if (full) {
-        yield chunk;
-        chunk = [];
-      }
-      if (full && cooperativeYieldsEnabled(signal)) {
-        await cooperativeYield(signal);
-      }
-    }
-    if (chunk.length) {
-      yield chunk;
-    }
-  }
-}
-
-export async function* materializeColumnBatches(
-  input: AsyncIterable<SqlColumnBatch, unknown, unknown>,
-  signal?: AbortSignal,
-  offset = 0,
-  limit = Infinity,
-): AsyncGenerator<RowBatch, void, unknown> {
-  if (!limit) {
-    return;
-  }
-  for await (const { rowCount, vectors } of input) {
-    signal?.throwIfAborted();
-    if (rowCount <= offset) {
-      offset -= rowCount;
-      continue;
-    }
-    const start = offset;
-    const end = Math.min(rowCount, start + limit);
-    let chunkStart = start;
-    while (chunkStart < end) {
-      const chunkEnd = Math.min(end, chunkStart + cooperativeYieldInterval);
-      const rows: SqlRow[] = [];
-      for (let index = chunkStart; index < chunkEnd; index++) {
-        signal?.throwIfAborted();
-        rows.push(materializeColumnRow(vectors, index));
-      }
-      yield rows;
-      chunkStart = chunkEnd;
-      if (signal && chunkStart < end && cooperativeYieldsEnabled(signal)) {
-        await cooperativeYield(signal);
-      }
-    }
-    limit -= end - start;
-    if (!limit) {
-      return;
-    }
-    offset = 0;
-  }
 }
 
 export type ReadCount = (signal?: AbortSignal) => Promise<bigint>;
@@ -325,6 +177,33 @@ export interface ScanPlan {
   readonly filter: ScanFilter;
   readonly collectPartitions?: () => boolean;
   readonly scanRowsLimited?: boolean;
+}
+
+function withScanBytes(
+  relation: Relation, provider: RuntimeTableProvider, columns: readonly Column[],
+  rows: number | undefined,
+): Relation {
+  return Object.defineProperty(relation, 'estimatedBytes', {
+    enumerable: true,
+    get: () => estimateScanBytes(provider, columns, rows),
+  });
+}
+
+function estimateScanBytes(
+  provider: RuntimeTableProvider, columns: readonly Column[], rows: number | undefined,
+): number | undefined {
+  const sizes = provider.estimatedColumnBytes;
+  const total = provider.estimatedRows;
+  if (!sizes || rows === undefined || total === undefined || !Number.isFinite(total) || total < 0) return;
+  const positions = new Map(provider.columns.map((column, index) => [column.name, index]));
+  let bytes = total * 32;
+  for (const column of columns) {
+    const index = positions.get(column.name);
+    const size = index === undefined ? undefined : sizes[index];
+    if (size === undefined || !Number.isFinite(size) || size < 0) return;
+    bytes += size;
+  }
+  return scaleInputBytes({ estimatedRows: total, estimatedBytes: bytes }, rows);
 }
 
 function estimateScan(
@@ -413,6 +292,24 @@ function countScan(
   };
 }
 
+function joinReader(
+  provider: RuntimeTableProvider, columns: readonly Column[], plan: PlanStep,
+): NonNullable<Relation['joinInput']> {
+  return (keys, signal) =>
+    scanTelemetry(plan, signal) || hasExplicitWorkingMemoryLimit(signal)
+      ? undefined
+      : provider.joinInput?.({ columns, signal }, keys);
+}
+
+function partitionReader(
+  provider: RuntimeTableProvider, columns: readonly Column[], plan: PlanStep,
+): NonNullable<Relation['aggregatePartitions']> {
+  return (aggregation, signal) =>
+    scanTelemetry(plan, signal) || hasExplicitWorkingMemoryLimit(signal)
+      ? undefined
+      : provider.aggregatePartitions?.({ columns, signal }, aggregation);
+}
+
 export function lowerScan({
   provider,
   tableName,
@@ -437,6 +334,7 @@ export function lowerScan({
     async function* columnBatches(
       signal?: AbortSignal,
       runtimeFilters?: RuntimeFilters,
+      partitionTopN?: PartitionTopN,
     ): AsyncGenerator<SqlColumnBatch, void, unknown> {
       const telemetry = scanTelemetry(plan, signal);
       const predicate = scanPredicate(
@@ -446,6 +344,9 @@ export function lowerScan({
       );
       const request = {
         columns: requested,
+        ...(partitionTopN && provider.supportsPartitionTopN &&
+          !predicate && !scanRowsLimited && !telemetry &&
+          !hasExplicitWorkingMemoryLimit(signal) && { partitionTopN }),
         ...(predicate && { where: predicate }),
         signal,
         ...(telemetry && { telemetry }),
@@ -461,19 +362,29 @@ export function lowerScan({
       });
     }
     const batches = (signal?: AbortSignal, runtimeFilters?: RuntimeFilters) =>
-      materializeColumnBatches(columnBatches(signal, runtimeFilters), signal);
-    return profiled({
+      materializeColumnBatches(
+        columnBatches(signal, runtimeFilters), signal, 0, Infinity,
+        workingMemory(signal),
+      );
+    return withScanBytes(profiled({
+      ...(!where && !scanRowsLimited && provider.joinInput && {
+        joinInput: joinReader(provider, requested, plan),
+      }),
+      ...(!where && !scanRowsLimited && provider.aggregatePartitions && {
+        aggregatePartitions: partitionReader(provider, requested, plan),
+      }),
+      supportsPartitionFilter: provider.supportsPartitionFilter,
       columns: requested.map((column) => ({ ...column, qualifier })),
       estimatedRows,
       supportsRuntimeFilter: provider.supportsPredicatePushdown,
       exposesDecimalCoefficients: provider.exposesDecimalCoefficients,
       plan,
       rows: (signal, runtimeFilters) =>
-        flattenBatches(batches(signal, runtimeFilters), signal),
+        streamColumnRows(columnBatches(signal, runtimeFilters), signal),
       batches,
-      columnBatches: (signal, runtimeFilters) =>
+      columnBatches: (signal, runtimeFilters, partitionTopN) =>
         measureColumnBatches(
-          plan, columnBatches(signal, runtimeFilters), signal,
+          plan, columnBatches(signal, runtimeFilters, partitionTopN), signal,
         ),
       projectSlots: (slots) =>
         scan(
@@ -512,7 +423,7 @@ export function lowerScan({
             );
           },
         }),
-    });
+    }), provider, requested, estimatedRows);
   }
   const relation = scan(columns);
   if (scanRowsLimited || filter.kind === 'partial' || !provider.countRows) {

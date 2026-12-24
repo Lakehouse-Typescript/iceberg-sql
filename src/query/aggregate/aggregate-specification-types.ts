@@ -1,5 +1,6 @@
 import type { AggregateKernel } from './aggregate-functions.ts';
 import type { HashKey, SqlRow } from '../../values/values.ts';
+import type { Evaluate, ColumnCursor } from '../../expression/expression.ts';
 import type { MemoryReservation } from '../../runtime/working-memory.ts';
 
 export type Accumulator = object & {
@@ -10,6 +11,7 @@ export type Accumulator = object & {
 
 export interface VectorAggregate {
   readonly slot: number | 'rows';
+  readonly filter?: Evaluate<ColumnCursor>;
   readonly add: AggregateKernel<object>['add'];
 }
 

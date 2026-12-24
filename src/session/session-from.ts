@@ -418,18 +418,28 @@ function joinInOrder(
     const join = requireValue(sources[index], 'Expected a join source').join;
     const next = requireValue(inputs[index], 'Expected a join input');
     if (join) {
-      const required =
-        (join.type === 'INNER JOIN' || join.type === 'CROSS JOIN') &&
-        !join.using &&
-        !join.natural
-          ? requiredJoinColumns(
-              statement,
-              [...group.columns, ...next.columns],
-              sources,
-              inputs,
-              index,
-            )
-          : undefined;
+      let required: ReadonlySet<ScopeColumn> | undefined;
+      if (!join.using && !join.natural && (
+        join.type === 'INNER JOIN' || join.type === 'CROSS JOIN' ||
+        join.type === 'LEFT JOIN' || join.type === 'RIGHT JOIN'
+      )) {
+        required = requiredJoinColumns(
+          statement,
+          [...group.columns, ...next.columns],
+          sources,
+          inputs,
+          index,
+        );
+        if (required && (join.type === 'LEFT JOIN' ||
+                         join.type === 'RIGHT JOIN')) {
+          // Preserve slot positions used by the left-join count shortcut.
+          const left = join.type === 'LEFT JOIN';
+          const optional = left ? next : group;
+          required = optional.columns.some(column => required?.has(column))
+            ? undefined
+            : new Set((left ? group : next).columns);
+        }
+      }
       group = explicitJoin(
         group, next, join, parameters, required, maxStringLength,
       );

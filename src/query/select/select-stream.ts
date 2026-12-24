@@ -1,3 +1,6 @@
+import {
+  filterColumnBatches as selectColumns,
+} from 'spark-typescript/execution';
 import type { Expr } from '../../parser/ast.ts';
 import type { ColumnCursor, Evaluate } from '../../expression/expression.ts';
 import {
@@ -5,12 +8,12 @@ import {
 } from '../../values/values.ts';
 import type { SqlValue,SqlRow } from '../../values/values.ts';
 import type {
-  ColumnVector, SqlColumnBatch,
+  SqlColumnBatch,
 } from '../../table-source/source.ts';
 import {
-  batchesFor, filterBatch, mapBatch, transformBatches,
+  batchesFor, filterBatch, flattenBatches, mapBatch, transformBatches,
 } from '../../query-plan/plan.ts';
-import type { PlanStep, Relation } from '../../query-plan/plan.ts';
+import type { PlanStep, Relation, RowBatch } from '../../query-plan/plan.ts';
 import { measureBatches, measureRows } from '../../runtime/profile.ts';
 import { requireValue } from '../../shared/require-value.ts';
 import {
@@ -78,6 +81,7 @@ export function filteredBatches(
         ),
         signal,
         coalesce,
+        workingMemory(signal),
       )
     : batches;
   return filtered && filterStep
@@ -101,6 +105,8 @@ export function projectedBatches(
       input,
       (batch) => mapBatch(batch, project, signal),
       signal,
+      true,
+      workingMemory(signal),
     );
     return measureBatches(projectStep, projected, signal);
   };
@@ -121,41 +127,36 @@ export function bindWhere<Input>(
     predicates.every((predicate) => truth(predicate(input)) === true);
 }
 
-export async function* filterColumnBatches(
+export function filterColumnBatches(
   input: AsyncIterable<SqlColumnBatch, unknown, unknown>,
   predicate: Evaluate<ColumnCursor>,
   signal?: AbortSignal,
+  maximumMatches = Infinity,
 ): AsyncGenerator<SqlColumnBatch, void, unknown> {
-  let count = 0;
-  for await (const batch of input) {
-    const { rowCount, vectors } = batch;
-    const cursor = { vectors, index: 0 };
-    let selected: number[] | undefined;
-    for (let index = 0; index < rowCount; index++) {
-      if (
-        signal && ++count % cooperativeYieldInterval === 0 &&
-          cooperativeYieldsEnabled(signal)
-      ) {
-        await cooperativeYield(signal);
-      } else {
-        signal?.throwIfAborted();
-      }
-      cursor.index = index;
-      if (truth(predicate(cursor)) === true) {
-        selected?.push(index);
-      } else {
-        selected ??= Array.from({ length: index }, (_, previous) => previous);
-      }
-    }
-    if (!selected) {
-      yield batch;
-    } else if (selected.length) {
-      const indices = selected;
-      yield {
-        rowCount: indices.length,
-        vectors: vectors.map((vector) => remapVector(vector, indices)),
-      };
-    }
+  return selectColumns(
+    input, (cursor) => truth(predicate(cursor)) === true, signal,
+    maximumMatches, workingMemory(signal),
+  );
+}
+
+/** Consume borrowed projections synchronously and copy only new distinct values. */
+export async function* distinctProjection(
+  input: AsyncIterable<RowBatch, unknown, unknown>,
+  signal?: AbortSignal,
+): AsyncGenerator<SqlRow, void, unknown> {
+  const seen = new Set<string>();
+  const memory = workingMemory(signal)?.reserve('Distinct');
+  try {
+    const keep = (row: SqlRow) => addMemoryTrackedSetValue(seen, rowKey(row), memory);
+    const batches = transformBatches(
+      input,
+      batch => mapBatch(filterBatch(batch, keep, signal), canonicalDistinctRow, signal),
+      signal,
+      false,
+    );
+    yield* flattenBatches(batches, signal);
+  } finally {
+    memory?.release();
   }
 }
 
@@ -236,22 +237,6 @@ export async function* paginate(
       return;
     }
   }
-}
-
-function remapVector(
-  vector: ColumnVector,
-  indices: readonly number[],
-): ColumnVector {
-  const position = (index: number) =>
-    requireValue(indices[index], 'Expected a selected row index');
-  const decimal = vector.decimalCoefficient;
-  return {
-    get: (index) => vector.get(position(index)),
-    ...(decimal && {
-      decimalCoefficient: (index: number) =>
-        decimal.call(vector, position(index)),
-    }),
-  };
 }
 
 export type SqlRows = AsyncIterable<SqlRow, unknown, unknown>;

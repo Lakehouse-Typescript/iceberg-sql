@@ -75,6 +75,8 @@ async function* scalarBatches(input: Relation, signal?: AbortSignal) {
       signal,
     ),
     signal,
+    true,
+    workingMemory(signal),
   );
 }
 

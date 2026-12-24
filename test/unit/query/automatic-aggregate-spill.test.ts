@@ -12,7 +12,7 @@ import type { SqlRow } from '../../../src/values/values.ts';
 
 function signal(diskBytes = 8 * 1024 * 1024) {
   return executionSignal(undefined, {
-    ...resolveLimits(), maxWorkingMemoryBytes: 64 * 1024,
+    ...resolveLimits(undefined), maxWorkingMemoryBytes: 64 * 1024,
     maxAggregateSpillBytes: diskBytes,
   });
 }
@@ -25,15 +25,16 @@ async function* rows(size: number): AsyncGenerator<SqlRow> {
   }
 }
 
+const initial = (row: SqlRow) => ({ row, accumulators: [{ count: 0n }] });
 const operations = {
-  initial: (row: SqlRow) => ({ row, accumulators: [{ count: 0n }] }),
+  initial,
   empty: () => ({ row: [], accumulators: [{ count: 0n }] }),
-  accumulate(group: ReturnType<typeof operations.initial>) {
+  accumulate(group: ReturnType<typeof initial>) {
     const state = group.accumulators[0];
     assert(state);
     state.count++;
   },
-  result(group: ReturnType<typeof operations.initial>): SqlRow {
+  result(group: ReturnType<typeof initial>): SqlRow {
     return [group.row[0] ?? null, group.accumulators[0]?.count ?? 0n];
   },
 };

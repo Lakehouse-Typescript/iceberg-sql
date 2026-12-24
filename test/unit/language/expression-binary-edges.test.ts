@@ -98,6 +98,18 @@ test('caches decimal arithmetic results with literals on either side', () => {
   assert.deepEqual(subtract([decimal('0.25')]), decimal('0.75'));
 });
 
+test('evaluates bigint remainder with integer literals', () => {
+  const columns: readonly ScopeColumn[] = [{ name: 'value', type: 'bigint' }];
+  const remainder = evaluate('value % 4', columns);
+  assert.equal(remainder([9n]), 1n);
+  assert.equal(remainder([-9n]), -1n);
+  assert.equal(remainder([null]), null);
+  assert.equal(remainder([9]), 1n);
+  const zero = evaluate('value % 0', columns);
+  assert.equal(zero([null]), null);
+  assert.throws(() => zero([1n]), { sqlCode: 'DIVISION_BY_ZERO' });
+});
+
 test('preserves membership fallback errors and validates dynamic LIKE escapes', () => {
   const outOfRange = evaluate(
     '1 IN (CAST(999999999999999999999999999999 AS INT))',

@@ -1,4 +1,14 @@
-import { invalidArgument } from '../shared/errors.ts';
+import type {
+  PartitionAggregation, PartitionGroup, PartitionTopN, ScanTelemetry,
+  PartitionJoinInput,
+} from 'spark-typescript/execution';
+import {
+  columnVector as vector,
+  type ColumnVector as Vector,
+  type ColumnarBatch,
+} from 'spark-typescript/columnar';
+export type { ScanTelemetry } from 'spark-typescript/execution';
+import { invalidArgument, SqlError } from '../shared/errors.ts';
 import type { SqlRow, SqlType, SqlValue } from '../values/values.ts';
 import type { IcebergPredicate, ScanPredicate } from './scan-predicate.ts';
 import type {
@@ -11,6 +21,8 @@ import type { MutationRequest } from '../session/mutation.ts';
 import type { TableAction } from '../table-action.ts';
 import { bindStructOrder } from '../values/struct-order.ts';
 import { requireValue } from '../shared/require-value.ts';
+import { valueBytes } from '../runtime/working-memory.ts';
+import { memoryEstimateBytes } from '../runtime/memory-estimates.ts';
 
 const defaultMemoryTableBatchSize = 4_096;
 
@@ -33,33 +45,17 @@ export interface IcebergColumn extends Column {
 export type EngineColumn = Column &
   Pick<IcebergColumn, 'hasWriteDefault' | 'icebergType' | 'icebergFieldType'>;
 
-export interface ColumnVector {
-  get(index: number): SqlValue;
-  decimalCoefficient?(index: number): bigint | null;
-}
-
-export interface SqlColumnBatch {
-  readonly rowCount: number;
-  readonly vectors: readonly ColumnVector[];
-}
+export type ColumnVector = Vector<SqlValue>;
+export type SqlColumnBatch = ColumnarBatch<SqlValue>;
 
 export interface ScanRequest {
+  /** Stable partition candidates for a final global ranking on the driver. */
+  readonly partitionTopN?: PartitionTopN;
   readonly columns: readonly Column[];
   readonly where?: ScanPredicate | undefined;
   readonly signal?: AbortSignal | undefined;
   readonly telemetry?: ScanTelemetry | undefined;
   readonly collectPartitions?: boolean;
-}
-
-export interface ScanTelemetry {
-  readonly readObserver: (path: string, bytes: number) => void;
-  readonly dataFileObserver: (path: string) => void;
-  readonly metricsReporter: (report: {
-    skippedDataFiles: number;
-    skippedDataFilesInManifests?: number;
-    unknownPrunedDataFiles?: true;
-  }) => void;
-  readonly partitionRows?: (rows: bigint) => void;
 }
 
 /** Minimum contract for a table that can be registered with a SQL session. */
@@ -70,7 +66,18 @@ export interface TableProvider {
 
 /** Optional capabilities that help the query planner run scans efficiently. */
 export interface TableProviderOptimizationCapabilities {
+  joinInput?(
+    request: ScanRequest, keys: readonly number[],
+  ): PartitionJoinInput | undefined;
+  aggregatePartitions?(
+    request: ScanRequest, plan: PartitionAggregation,
+  ): AsyncIterable<PartitionGroup> | undefined;
+  readonly supportsPartitionTopN?: boolean | undefined;
+  readonly supportsPartitionFilter?: boolean | undefined;
   readonly estimatedRows?: number | undefined;
+  /** Retained bytes per column across the unfiltered table, in schema order.
+   * An undefined entry means the size of that column is unknown. */
+  readonly estimatedColumnBytes?: readonly (number | undefined)[] | undefined;
   readonly supportsPredicatePushdown?: boolean | undefined;
   readonly exactColumnPredicates?: boolean | undefined;
   readonly exposesDecimalCoefficients?: boolean | undefined;
@@ -173,9 +180,9 @@ export interface TableCommandResult {
 }
 
 export function columnVector(values: ArrayLike<SqlValue>): ColumnVector {
-  return {
-    get: (index) => requireValue(values[index], 'Missing column value'),
-  };
+  return vector(values, () =>
+    new SqlError('INTERNAL_ERROR', 'Missing column value'),
+  );
 }
 
 export function memorySource(
@@ -185,6 +192,7 @@ export function memorySource(
 ): TableProvider & {
   readonly columns: readonly IcebergColumn[];
   readonly estimatedRows: number;
+  readonly estimatedColumnBytes: readonly number[];
 } {
   if (!Number.isSafeInteger(batchSize) || batchSize < 1) {
     throw invalidArgument('Batch size must be a positive integer');
@@ -199,9 +207,22 @@ export function memorySource(
   const orders = columns.map(({ icebergFieldType }) =>
     bindStructOrder(icebergFieldType),
   );
+  let columnBytes: readonly number[] | undefined;
   return {
     columns,
     estimatedRows: rows.length,
+    get estimatedColumnBytes() {
+      if (!columnBytes) {
+        const sizes = columns.map(() => 0);
+        for (const row of rows) {
+          for (let index = 0; index < row.length; index++) {
+            sizes[index]! += memoryEstimateBytes.valueSlot + valueBytes(row[index]!);
+          }
+        }
+        columnBytes = sizes;
+      }
+      return columnBytes;
+    },
     async *scan({ columns: requested, signal }) {
       const projection = requested.map(({ name }) =>
         requireValue(positions.get(name), `Unknown column ${name}`),

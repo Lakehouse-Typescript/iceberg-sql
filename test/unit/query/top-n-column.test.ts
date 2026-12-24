@@ -123,3 +123,27 @@ test('column top-N preserves duplicate names expanded by star', async () => {
   );
   assert.deepEqual(actual, expected);
 });
+
+test('column top-N reads the projected payload only for admitted rows', async () => {
+  const reads: number[] = [];
+  const input: Relation = {
+    columns: [
+      { name: 'id', qualifier: 't', type: 'integer' },
+      { name: 'label', qualifier: 't', type: 'string' },
+    ],
+    plan: { operator: 'Scan' },
+    rows() { throw new Error('Unexpected row scan'); },
+    async *columnBatches() {
+      yield {
+        rowCount: 5,
+        vectors: [
+          { get: (index: number) => index },
+          { get(index: number) { reads.push(index); return String(index); } },
+        ],
+      };
+    },
+  };
+  const result = query('SELECT label FROM t ORDER BY id LIMIT 2', input);
+  assert.deepEqual(await Array.fromAsync(result.rows()), [['0'], ['1']]);
+  assert.deepEqual(reads, [0, 1]);
+});

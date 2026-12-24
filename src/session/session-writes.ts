@@ -1,3 +1,4 @@
+import { writeInput } from 'spark-typescript/execution';
 import { invalidArgument, SqlError } from '../shared/errors.ts';
 import type {
   EngineColumn,
@@ -142,14 +143,6 @@ function staticPartitionFilter(
     : { op: 'and', predicates };
 }
 
-async function* appendStaticPartitionValues(
-  rows: AsyncIterable<SqlRow, unknown, unknown>,
-  assignments: readonly StaticPartitionValue[],
-): AsyncGenerator<SqlRow, void, unknown> {
-  for await (const row of rows) {
-    yield [...row, ...assignments.map(({ value }) => value)];
-  }
-}
 
 export async function mutateRows(
   statement: MutationStatement,
@@ -371,9 +364,12 @@ export async function insertRows(
     ...source.columns,
     ...staticPartitions.map(({ column }) => column),
   ];
-  const rows = staticPartitions.length
-    ? appendStaticPartitionValues(source.rows(signal), staticPartitions)
-    : source.rows(signal);
+  const read = source.columnBatches;
+  const rows = writeInput<SqlValue>(
+    () => source.rows(signal),
+    read && (() => read.call(source, signal, undefined, undefined, 'sequential')),
+    staticPartitions.map(({ value }) => value),
+  );
   signal?.throwIfAborted();
   const result = await write.call(target, {
     columns: outputColumns,

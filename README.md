@@ -107,6 +107,30 @@ To query a REST catalog from a browser, use the browser storage adapter from
 - Check the installed package and read the same tables with Java. See
   [Package checks](./docs/package-interop.md).
 
+Choose `iceberg-sql` for embedded Iceberg queries, table maintenance and
+snapshot operations. Choose `spark-sql` for Spark SQL syntax, Substrait plans
+and remote Spark sessions. Both support local queries against Iceberg.
+
+For DELETE, `writableIcebergSource(table)` uses `deleteWhereWithCount` when available.
+This reports visible matches from the successful native plan. For UPDATE
+and tables with only `deleteWhere`, the adapter counts matching rows
+before the write. Use
+`writableIcebergSource(table, { countMutationRows: false })`
+when you need commit metadata alone. This skips the counting pass and omits
+`rowsAffected` from these results.
+
+## Generate a sequence
+
+```sql
+SELECT id, id % 4 AS bucket FROM range(1000000) LIMIT 10
+```
+
+Use `range(end)` or `range(start, end, step)` in a full-access session.
+The default start is zero and the default step is one. The end is exclusive.
+Arguments are signed 64-bit integer literals. A negative step generates a
+descending sequence. The engine generates the `BIGINT` column `id` in batches
+and can stop early for a limit.
+
 ## Development
 
 In a local copy of the repository, run `npm ci` to install dependencies and

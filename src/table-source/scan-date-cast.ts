@@ -1,6 +1,4 @@
-import {
-  microsecondsPerDay, minimumSigned64, nanosecondsPerDay, signed64Limit,
-} from '../values/constants.ts';
+import { timestampDayRange } from 'spark-typescript/execution';
 import { castDate, isDate } from '../values/values.ts';
 import type { SqlValue } from '../values/values.ts';
 import type { ScopeColumn } from '../expression/expression.ts';
@@ -25,32 +23,7 @@ export function dateCastComparison(
   if (!isDate(day)) {
     return;
   }
-  const unitsPerDay = scope.icebergType?.endsWith('_ns')
-    ? nanosecondsPerDay
-    : microsecondsPerDay;
-  const start = BigInt(day.day) * unitsPerDay;
-  const end = start + unitsPerDay;
-  if (start < minimumSigned64 || end >= signed64Limit) {
-    return;
-  }
-  const column: [string] = [scope.name];
-  switch (op) {
-    case 'eq':
-      return { op: 'and', predicates: [
-        { op: 'gte', column, value: start },
-        { op: 'lt', column, value: end },
-      ] };
-    case 'neq':
-      return { op: 'or', predicates: [
-        { op: 'lt', column, value: start },
-        { op: 'gte', column, value: end },
-      ] };
-    case 'lt':
-    case 'gte':
-      return { op, column, value: start };
-    case 'lte':
-      return { op: 'lt', column, value: end };
-    case 'gt':
-      return { op: 'gte', column, value: end };
-  }
+  return timestampDayRange(
+    scope.name, day.day, scope.icebergType?.endsWith('_ns') ? 'ns' : 'us', op,
+  );
 }

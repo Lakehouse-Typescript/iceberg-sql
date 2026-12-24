@@ -165,3 +165,47 @@ test('releases source memory when cancelled', async () => {
   }
   assert.equal(budget.availableBytes, 64 * 1024);
 });
+
+test('spilled keys retain exact matches on collisions', async () => {
+  const { createDiskMergeSourceIndex } = await import(
+    'spark-typescript/execution/spill'
+  );
+  const controller = new AbortController();
+  const limit = 128 * 1024 * 1024;
+  const signal = executionSignal(controller.signal, resolveLimits({
+    maxWorkingMemoryBytes: limit,
+  }));
+  const budget = workingMemory(signal);
+  assert(budget);
+  const source = createDiskMergeSourceIndex(budget, signal);
+  assert(source?.matches);
+  const matches = source.matches;
+  try {
+    const keys = [
+      0n, -1n, 1n << 24n, (1n << 63n) - 1n, -(1n << 63n),
+      0, -1, Number.MAX_SAFE_INTEGER, 0.5, '1', null, true,
+    ];
+    for (const [i, key] of keys.entries()) {
+      source.add(key, entry(i));
+    }
+    source.add(0n, entry(100));
+    source.add(31n, entry(101, false));
+    source.finishInput?.();
+    assert.ok(budget.peakBytes >= 2 * 1024 * 1024);
+    assert.ok(budget.peakBytes < 3 * 1024 * 1024);
+    for (const [i, key] of keys.entries()) {
+      const ids = i === 0 ? [0, 100] : [i];
+      assert.deepEqual(source.get(key)?.map(item => item.row.id), ids);
+      assert.deepEqual(Array.from(matches(key), item => item.row.id), ids);
+    }
+    for (const key of [31n, 31, 2n << 24n, 2 ** 24, -10n]) {
+      assert.equal(source.get(key), undefined);
+      assert.deepEqual([...source.matches(key)], []);
+    }
+    controller.abort();
+    assert.throws(() => [...matches(31n)], { name: 'AbortError' });
+  } finally {
+    source.close();
+    assert.equal(budget.availableBytes, limit);
+  }
+});

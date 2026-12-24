@@ -1,3 +1,5 @@
+import { rankColumnBatches } from 'spark-typescript/execution';
+import { SqlError } from '../../shared/errors.ts';
 import { findColumnAccess } from '../../expression/expression.ts';
 import type {
   SqlColumnBatch, ColumnVector,
@@ -5,9 +7,6 @@ import type {
 import type { SqlRow, SqlValue } from '../../values/values.ts';
 import { rankingHeap } from '../../runtime/ordering.ts';
 import { workingMemory } from '../../runtime/working-memory.ts';
-import {
-  cooperativeYield, cooperativeYieldInterval, cooperativeYieldsEnabled,
-} from '../../runtime/cooperative.ts';
 import { requireValue } from '../../shared/require-value.ts';
 import type { PreparedSelect } from './select-planner.ts';
 
@@ -35,50 +34,37 @@ export function prepareColumnTopN(selection: PreparedSelect) {
     return;
   }
   const keySlots = keys.map((item) => requireValue(item, 'Missing top-N key'));
-  return async (
+  const rank = async (
     batches: AsyncIterable<SqlColumnBatch, unknown, unknown>,
     signal?: AbortSignal,
   ): Promise<SqlRow[]> => {
     const memory = workingMemory(signal)?.reserve('TopN');
     const ranked = rankingHeap(order, capacity, memory);
-    const values = new Array<SqlValue>(keySlots.length);
-    let position = 0;
     try {
-      signal?.throwIfAborted();
-      for await (const { rowCount, vectors } of batches) {
-        signal?.throwIfAborted();
-        const projections = projectionSlots.map((slot) =>
-          requireValue(vectors[slot], 'Missing top-N projection vector'),
-        );
-        const readers = keySlots.map(({ index, coefficient }) =>
+      return await rankColumnBatches<SqlValue>(
+        batches, ranked, projectionSlots,
+        (vectors) => keySlots.map(({ index, coefficient }) =>
           keyReader(
             requireValue(vectors[index], 'Missing top-N key vector'),
             coefficient ?? false,
           ),
-        );
-        for (let row = 0; row < rowCount; row++, position++) {
-          if (position % cooperativeYieldInterval === 0) {
-            signal?.throwIfAborted();
-          }
-          if (position % cooperativeYieldInterval === 0 &&
-            cooperativeYieldsEnabled(signal)) {
-            await cooperativeYield(signal);
-          }
-          for (let key = 0; key < readers.length; key++) {
-            const read = requireValue(readers[key], 'Missing top-N reader');
-            values[key] = read(row);
-          }
-          ranked.addLazy(values, position, () =>
-            projections.map((vector) => vector.get(row)),
-          );
-        }
-      }
-      signal?.throwIfAborted();
-      return (await ranked.sorted(signal)).map(({ row }) => row);
+        ),
+        signal,
+        () => new SqlError('INTERNAL_ERROR', 'Missing top-N projection vector'),
+      );
     } finally {
       memory?.release();
     }
   };
+  const partitionTopN = {
+    capacity,
+    keys: keySlots.map(({ index }, i) => {
+      const { direction, nullsFirst } =
+        requireValue(order[i], 'Missing top-N order');
+      return { slot: index, direction, nullsFirst };
+    }),
+  };
+  return { rank, partitionTopN };
 }
 
 function keyReader(vector: ColumnVector, coefficient: boolean) {

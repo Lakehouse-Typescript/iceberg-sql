@@ -1,3 +1,4 @@
+import { planSelect } from 'spark-typescript/execution';
 import { invalidArgument } from '../../shared/errors.ts';
 import type { Expr, SelectFromStatement } from '../../parser/ast.ts';
 import {
@@ -15,7 +16,7 @@ import { findColumnAccess } from '../../expression/expression-columns.ts';
 import type {
   ExpressionContext, ScopeColumn, SubqueryExpression,
 } from '../../expression/expression.ts';
-import type { PlanStep, ReadCount, Relation } from '../../query-plan/plan.ts';
+import type { ReadCount, Relation } from '../../query-plan/plan.ts';
 import { orderCapacity, orderKeys } from '../../runtime/ordering.ts';
 import {
   prepareWindows, windowCalls, windowsByName,
@@ -38,7 +39,6 @@ import {
 import { bindWhere } from './select-stream.ts';
 import { hasSubqueryExpression } from '../subquery/subquery-evaluate.ts';
 
-const maxPartitionedTopNCapacity = 4_096;
 
 function windowInputs(
   calls: readonly WindowCall[],
@@ -63,28 +63,28 @@ export interface SelectInput {
   readonly countRows?: ReadCount | undefined;
 }
 
-function validateDistinctOrder(
+function distinctOrderSlots(
   distinct: boolean,
   items: readonly { readonly expr: Expr }[],
   orderItems: readonly { readonly by: Expr }[],
   columns: readonly ScopeColumn[],
-): void {
-  if (!distinct || !orderItems.length) {
-    return;
-  }
-  const selected = new Set(
-    items.map(({ expr }) => expressionKey(expr, columns)),
-  );
-  if (
-    orderItems.some(({ by }) =>
-      !selected.has(expressionKey(by, columns)),
-    )
-  ) {
-    throw invalidArgument(
-      'ORDER BY expressions must appear in the SELECT list ' +
-        'when DISTINCT is used',
-    );
-  }
+) {
+  if (!distinct || !orderItems.length) {return [];}
+  const selected = new Map<string, number>();
+  items.forEach(({ expr }, slot) => {
+    const key = expressionKey(expr, columns);
+    if (!selected.has(key)) {selected.set(key, slot);}
+  });
+  return orderItems.map(({ by }) => {
+    const slot = selected.get(expressionKey(by, columns));
+    if (slot === undefined) {
+      throw invalidArgument(
+        'ORDER BY expressions must appear in the SELECT list ' +
+          'when DISTINCT is used',
+      );
+    }
+    return slot;
+  });
 }
 
 function prepareInput(
@@ -123,7 +123,7 @@ function prepareInput(
     ? resolveHavingAliasReferences(statement.having, items)
     : undefined;
   const distinct = statement.distinct === 'distinct';
-  validateDistinctOrder(distinct, items, orderItems, source.columns);
+  const distinctSlots = distinctOrderSlots(distinct, items, orderItems, source.columns);
   const resultExpressions = [
     ...items.map(({ expr }) => expr),
     ...orderItems.map(({ by }) => by),
@@ -183,6 +183,7 @@ function prepareInput(
     context,
     grouping,
     orderItems,
+    distinctSlots,
     havingExpression,
     distinct,
     windowOperations,
@@ -337,71 +338,39 @@ export function selectStages(selection: PreparedSelect, input: SelectInput) {
     limit,
     offset,
   } = selection;
-  const { wholeWherePushed } = input;
-  let plan: PlanStep = source.plan;
-  const wrap = (operator: string, detail?: string) =>
-    (plan = { operator, detail, inputs: [plan] });
-  const filterStep =
-    statement.where &&
-    wrap('Filter', wholeWherePushed ? 'scan predicate' : undefined);
-  const levels = grouping.sets
-    ? `, ${grouping.sets.count} grouping sets`
-    : '';
-  const aggregateDetail =
-    `${grouping.keys.length} keys, ${calls.length}` +
-    ` aggregate expressions${levels}`;
-  const aggregateStep =
-    aggregation && wrap('Aggregate', aggregateDetail);
-  const havingStep = having && wrap('Having');
-  const windowStep =
-    windows && wrap('Window', `${windowOperations.length} window functions`);
-  const projectStep = wrap(
-    'Project',
-    columns.map(({ name }) => name).join(', '),
-  );
-  const distinctStep = distinct && wrap('Distinct');
-  const sortStep = order.length
-    ? wrap(
-        capacity === Infinity ? 'Sort' : 'TopN',
-        capacity === Infinity ? undefined : `retain ${capacity}`,
-      )
+  const stages = planSelect({
+    source: source.plan,
+    filter: Boolean(statement.where),
+    pushed: Boolean(input.wholeWherePushed),
+    aggregate: Boolean(aggregation),
+    keyCount: grouping.keys.length,
+    aggregateCount: calls.length,
+    groupingSets: grouping.sets?.count,
+    having: Boolean(having),
+    windows: Boolean(windows),
+    windowCount: windowOperations.length,
+    columns: columns.map(({ name }) => name),
+    distinct,
+    ordered: order.length > 0,
+    capacity,
+    residual: Boolean(predicate),
+    subqueries: subqueries.size > 0,
+    partitions: Boolean(source.runColumnPartitions),
+    columnar: Boolean(source.columnBatches),
+    limit,
+    offset,
+  });
+  const partitionSort: TopNPartitionInput | undefined = stages.partitionTopN
+    ? {
+        columns: source.columns,
+        parameters,
+        projections: items.map(({ expr }) => expr),
+        orderItems,
+        orderSlots,
+        capacity,
+      }
     : undefined;
-  const boundedSort: TopNPartitionInput | undefined =
-    sortStep &&
-    capacity <= maxPartitionedTopNCapacity &&
-    !aggregation &&
-    !windows &&
-    !distinct &&
-    !predicate &&
-    !subqueries.size
-      ? {
-          columns: source.columns,
-          parameters,
-          projections: items.map(({ expr }) => expr),
-          orderItems,
-          orderSlots,
-          capacity,
-        }
-      : undefined;
-  const partitionSort = source.runColumnPartitions ? boundedSort : undefined;
-  const columnSort = Boolean(source.columnBatches && boundedSort);
-  const limitStep =
-    limit !== Infinity || offset
-      ? wrap('Limit', `${limit}, offset ${offset}`)
-      : undefined;
-  return {
-    plan,
-    filterStep,
-    aggregateStep,
-    havingStep,
-    windowStep,
-    projectStep,
-    distinctStep,
-    sortStep,
-    partitionSort,
-    columnSort,
-    limitStep,
-  };
+  return { ...stages, partitionSort };
 }
 
 export type SelectStages = ReturnType<typeof selectStages>;

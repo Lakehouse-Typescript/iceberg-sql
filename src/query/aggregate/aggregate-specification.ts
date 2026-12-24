@@ -8,6 +8,7 @@ import type {
 import {
   columnAccess,
   compileExpression,
+  compileColumnExpression,
   decimalExpressionType,
   expressionType,
   isConstant,
@@ -435,16 +436,19 @@ function aggregateVector(
   kernel: AggregateKernel<Accumulator>,
 ): VectorAggregate | undefined {
   if (
-    !bindVectors || (distinct && !distinctCount) || filter || read.length !== 1
+    !bindVectors || (distinct && !distinctCount) || read.length !== 1
   ) {
     return;
   }
-  return bindVector(
+  const vector = bindVector(
     star,
     call.args[0],
     context,
     distinctCount ? addCount : kernel.add,
   );
+  return vector && filter && call.filter
+    ? { ...vector, filter: compileColumnExpression(call.filter, context) }
+    : vector;
 }
 
 export function specification(

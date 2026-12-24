@@ -393,6 +393,15 @@ export abstract class QueryParser extends LiteralParser {
     if (lateral) {
       this.error('Expected UNNEST after LATERAL');
     }
+    if (this.has('range') && this.has('(', 1)) {
+      const rangeArgs = this.rangeArguments();
+      const alias = this.sourceAlias()?.name;
+      const columnNames = alias ? this.columnNames() : undefined;
+      return {
+        type: 'table',
+        name: { name: 'range', rangeArgs, alias, columnNames },
+      };
+    }
     return this.#tableSource();
   }
 

@@ -6,6 +6,7 @@ export interface Name {
 }
 
 export interface QName extends Name {
+  rangeArgs?: readonly bigint[];
   schema?: string | undefined;
   path?: readonly string[];
   branchFallback?: {

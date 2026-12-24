@@ -165,8 +165,9 @@ function visitTableReferences(
     } else if (source.type === 'unnest') {
       expression(source.value, common, placement);
     } else if (
-      source.name.schema !== undefined ||
-      !common.has(identifierKey(source.name.name))
+      !source.name.rangeArgs &&
+      (source.name.schema !== undefined ||
+        !common.has(identifierKey(source.name.name)))
     ) {
       reference(source, placement);
     }

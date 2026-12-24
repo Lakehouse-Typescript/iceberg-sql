@@ -1,19 +1,12 @@
+import {
+  probeColumns, probeRows, probeColumnKeys, type JoinProbe,
+} from 'spark-typescript/execution';
+import { SqlError } from '../../shared/errors.ts';
 import type {
   SqlColumnBatch,
   ColumnVector,
 } from '../../table-source/source.ts';
-import {
-  isAsyncIterable,
-} from '../../query-plan/plan.ts';
-import type {
-  Relation,
-  RowBatch,
-} from '../../query-plan/plan.ts';
-import {
-  cooperativeYield,
-  cooperativeYieldInterval,
-  cooperativeYieldsDisabled,
-} from '../../runtime/cooperative.ts';
+import type { Relation, RowBatch } from '../../query-plan/plan.ts';
 import { recordJoinComparison } from '../../runtime/query-limits.ts';
 import { requireValue } from '../../shared/require-value.ts';
 import {
@@ -21,8 +14,7 @@ import {
   type SqlRow,
   type SqlValue,
 } from '../../values/values.ts';
-import { evaluatedJoinKey, joinKey } from './join-keys.ts';
-import { isLeftOnlyJoin } from './join-type.ts';
+import { compileJoinColumnKey, evaluatedJoinKey, joinKey } from './join-keys.ts';
 import type {
   BuildIndex,
   JoinEntry,
@@ -98,104 +90,79 @@ export function columnMatcher(
   };
 }
 
-type Candidates = JoinEntry | JoinEntry[] | undefined;
-
-interface MatchVisitState {
-  visited: number;
-}
-
-function visitWorkDue(
-  signal: AbortSignal | undefined,
-  state: MatchVisitState,
-): boolean {
-  if (!signal || ++state.visited % cooperativeYieldInterval !== 0) {
-    return false;
-  }
-  signal.throwIfAborted();
-  return !cooperativeYieldsDisabled(signal);
-}
-
-function* syncLeftOnlyRow(
-  plan: JoinExecutionPlan,
-  row: SqlRow,
-  candidates: Candidates,
-  match: JoinMatch,
-  reusableProbe: boolean | undefined,
-  project: (row: SqlRow) => SqlRow,
-): Generator<SqlRow, void, unknown> {
-  let matched: SqlRow | undefined;
-  if (Array.isArray(candidates)) {
-    for (const entry of candidates) {
-      matched = match(row, entry);
-      if (matched) {
-        break;
+/** Project direct equijoins from probe vectors and the retained build row. */
+export function directColumnJoin(
+  plan: JoinExecutionPlan, inputs: JoinInputPlan, batch: SqlColumnBatch,
+  index: BuildIndex, signal?: AbortSignal,
+): RowBatch {
+  const { buildRight, probeKeys, keepProbe, keepBuild } = inputs;
+  const leftWidth = plan.left.columns.length;
+  const probeWidth = inputs.probe.columns.length;
+  const offset = buildRight ? 0 : leftWidth;
+  const slots = plan.kept ?? Array.from(
+    { length: leftWidth + plan.right.columns.length }, (_, i) => i,
+  );
+  const projection = slots.map(slot => {
+    const probeSlot = slot - offset;
+    return probeSlot >= 0 && probeSlot < probeWidth
+      ? { probe: true, slot: probeSlot }
+      : { probe: false, slot: buildRight ? slot - leftWidth : slot };
+  });
+  return probeColumnKeys(
+    batch, index,
+    compileJoinColumnKey(inputs.probe, probeKeys, plan.coercions),
+    (vectors, row, entry) => {
+      const result = new Array<SqlValue>(projection.length);
+      for (let i = 0; i < projection.length; i++) {
+        const { probe, slot } = projection[i]!;
+        result[i] = probe
+          ? requireValue(vectors[slot], 'Missing projected join vector').get(row)
+          : entry?.row[slot] ?? null;
       }
-    }
-  } else if (candidates) {
-    matched = match(row, candidates, reusableProbe);
-  }
-  if (plan.type === 'SEMI JOIN' ? matched : !matched) {
-    yield matched ?? project(row);
-  }
+      return result;
+    },
+    keepProbe, keepBuild, signal, recordJoinComparison,
+  );
 }
 
-async function* asyncLeftOnlyRow(
-  plan: JoinExecutionPlan,
-  row: SqlRow,
-  candidates: Candidates,
-  match: JoinMatch,
-  reusableProbe: boolean | undefined,
-  project: (row: SqlRow) => SqlRow,
-  signal: AbortSignal | undefined,
-  state: MatchVisitState,
-): AsyncGenerator<SqlRow, void, unknown> {
-  let matched: SqlRow | undefined;
-  if (Array.isArray(candidates)) {
-    for (const entry of candidates) {
-      if (visitWorkDue(signal, state)) {
-        await cooperativeYield(signal);
-      }
-      recordJoinComparison(signal);
-      matched = match(row, entry);
-      if (matched) {
-        break;
-      }
-    }
-  } else if (candidates) {
-    if (visitWorkDue(signal, state)) {
-      await cooperativeYield(signal);
-    }
-    recordJoinComparison(signal);
-    matched = match(row, candidates, reusableProbe);
-  }
-  if (plan.type === 'SEMI JOIN' ? matched : !matched) {
-    yield matched ?? project(row);
-  }
+export function buildKey(
+  plan: JoinExecutionPlan, inputs: JoinInputPlan, row: SqlRow,
+) {
+  return inputs.buildKeyExpressions
+    ? evaluatedJoinKey(
+        row, inputs.buildKeyExpressions,
+        plan.expressionCoercions, plan.keyNullsMatch,
+      )
+    : joinKey(row, inputs.buildKeys, plan.coercions);
 }
 
-function* syncRows(
-  rows: Iterable<SqlRow, unknown, unknown>,
-  matchRow: (row: SqlRow) => Iterable<SqlRow, unknown, unknown>,
-): Generator<SqlRow, void, unknown> {
-  for (const row of rows) {
-    yield* matchRow(row);
-  }
+export function probeKey(
+  plan: JoinExecutionPlan, inputs: JoinInputPlan, row: SqlRow,
+) {
+  return inputs.probeKeyExpressions
+    ? evaluatedJoinKey(
+        row, inputs.probeKeyExpressions,
+        plan.expressionCoercions, plan.keyNullsMatch,
+      )
+    : joinKey(row, inputs.probeKeys, plan.coercions);
 }
 
-async function* asyncRows(
-  rows: RowBatch,
-  matchRow: (row: SqlRow) => AsyncIterable<SqlRow, unknown, unknown>,
-  signal: AbortSignal | undefined,
-  state: MatchVisitState,
-): AsyncGenerator<SqlRow, void, unknown> {
-  signal?.throwIfAborted();
-  for await (const row of rows) {
-    if (visitWorkDue(signal, state)) {
-      await cooperativeYield(signal);
-    }
-    yield* matchRow(row);
-  }
-  signal?.throwIfAborted();
+export function probeOptions(
+  plan: JoinExecutionPlan, inputs: JoinInputPlan, match: JoinMatch,
+): JoinProbe<SqlValue> {
+  const nullBuild = inputs.build.columns.map(() => null);
+  let mode: JoinProbe<SqlValue>['mode'] = 'pairs';
+  if (plan.type === 'SEMI JOIN') {mode = 'semi';}
+  if (plan.type === 'ANTI JOIN') {mode = 'anti';}
+  return {
+    mode,
+    project: plan.project,
+    match,
+    comparison: recordJoinComparison,
+    unmatchedProbe: (row) => inputs.keepProbe
+      ? plan.project(inputs.combine(row, nullBuild))
+      : undefined,
+  };
 }
 
 export function matchesRows(
@@ -206,108 +173,17 @@ export function matchesRows(
   match: JoinMatch,
   signal?: AbortSignal,
 ) {
-  const {
-    probe, probeKeys, probeKeyExpressions, keepProbe, combine, build,
-  } = inputs;
-  const { project, keys, coercions } = plan;
-  const nullBuild = build.columns.map(() => null);
-  const leftOnly = isLeftOnlyJoin(plan.type);
-  const lookup = (row: SqlRow) => {
-    if (probeKeyExpressions) {
-      const key = evaluatedJoinKey(
-        row,
-        probeKeyExpressions,
-        plan.expressionCoercions,
-        plan.keyNullsMatch,
-      );
+  const nested = !inputs.probeKeyExpressions && !plan.keys.length;
+  return probeRows<SqlValue>(
+    probeOptions(plan, inputs, match),
+    (row) => {
+      if (nested) {return all;}
+      const key = probeKey(plan, inputs, row);
       return key === null ? undefined : index.get(key);
-    }
-    if (!keys.length) {
-      return all;
-    }
-    const key = joinKey(row, probeKeys, coercions);
-    return key === null ? undefined : index.get(key);
-  };
-  const state: MatchVisitState = { visited: 0 };
-  function* syncMatchedRow(row: SqlRow): Generator<SqlRow, void, unknown> {
-    const candidates = lookup(row);
-    if (leftOnly) {
-      yield* syncLeftOnlyRow(
-        plan, row, candidates, match, probe.reusableRows, project,
-      );
-      return;
-    }
-    let matched = false;
-    if (Array.isArray(candidates)) {
-      for (const entry of candidates) {
-        const output = match(row, entry);
-        if (output) {
-          matched = true;
-          yield output;
-        }
-      }
-    } else if (candidates) {
-      const output = match(row, candidates, probe.reusableRows);
-      if (output) {
-        matched = true;
-        yield output;
-      }
-    }
-    if (!matched && keepProbe) {
-      yield project(combine(row, nullBuild));
-    }
-  }
-  async function* matchedRow(
-    row: SqlRow,
-  ): AsyncGenerator<SqlRow, void, unknown> {
-    const candidates = lookup(row);
-    if (leftOnly) {
-      yield* asyncLeftOnlyRow(
-        plan,
-        row,
-        candidates,
-        match,
-        probe.reusableRows,
-        project,
-        signal,
-        state,
-      );
-      return;
-    }
-    let matched = false;
-    if (Array.isArray(candidates)) {
-      for (const entry of candidates) {
-        if (visitWorkDue(signal, state)) {
-          await cooperativeYield(signal);
-        }
-        recordJoinComparison(signal);
-        const output = match(row, entry);
-        if (output) {
-          matched = true;
-          yield output;
-        }
-      }
-    } else if (candidates) {
-      if (visitWorkDue(signal, state)) {
-        await cooperativeYield(signal);
-      }
-      recordJoinComparison(signal);
-      const output = match(row, candidates, probe.reusableRows);
-      if (output) {
-        matched = true;
-        yield output;
-      }
-    }
-    if (!matched && keepProbe) {
-      yield project(combine(row, nullBuild));
-    }
-  }
-  return (rows: RowBatch): RowBatch => {
-    if (signal || isAsyncIterable(rows)) {
-      return asyncRows(rows, matchedRow, signal, state);
-    }
-    return syncRows(rows, syncMatchedRow);
-  };
+    },
+    inputs.probe.reusableRows,
+    signal,
+  );
 }
 
 export function matchColumns(
@@ -318,113 +194,9 @@ export function matchColumns(
   signal?: AbortSignal,
   columnMatch?: ColumnJoinMatch,
 ): RowBatch {
-  return signal
-    ? asyncMatchColumns(slot, batch, index, match, signal, columnMatch)
-    : syncMatchColumns(slot, batch, index, match, columnMatch);
-}
-
-function* syncMatchColumns(
-  slot: number,
-  { rowCount, vectors }: SqlColumnBatch,
-  index: BuildIndex,
-  match: JoinMatch,
-  columnMatch?: ColumnJoinMatch,
-): Generator<SqlRow, void, unknown> {
-  const key = requireValue(vectors[slot], 'Missing join probe key vector');
-  for (let row = 0; row < rowCount; row++) {
-    const value = key.get(row);
-    if (value === null) {
-      continue;
-    }
-    const candidates = index.get(hashKey(value));
-    if (!candidates) {
-      continue;
-    }
-    if (Array.isArray(candidates)) {
-      for (const entry of candidates) {
-        const output = columnMatch
-          ? columnMatch(vectors, row, value, entry)
-          : match(
-              vectors.map((vector, position) =>
-                position === slot ? value : vector.get(row),
-              ),
-              entry,
-            );
-        if (output) {
-          yield output;
-        }
-      }
-    } else {
-      const output = columnMatch
-        ? columnMatch(vectors, row, value, candidates)
-        : match(
-            vectors.map((vector, position) =>
-              position === slot ? value : vector.get(row),
-            ),
-            candidates,
-          );
-      if (output) {
-        yield output;
-      }
-    }
-  }
-}
-
-async function* asyncMatchColumns(
-  slot: number,
-  { rowCount, vectors }: SqlColumnBatch,
-  index: BuildIndex,
-  match: JoinMatch,
-  signal: AbortSignal,
-  columnMatch?: ColumnJoinMatch,
-): AsyncGenerator<SqlRow, void, unknown> {
-  const key = requireValue(vectors[slot], 'Missing join probe key vector');
-  const state: MatchVisitState = { visited: 0 };
-  signal.throwIfAborted();
-  for (let row = 0; row < rowCount; row++) {
-    if (visitWorkDue(signal, state)) {
-      await cooperativeYield(signal);
-    }
-    const value = key.get(row);
-    if (value === null) {
-      continue;
-    }
-    const candidates = index.get(hashKey(value));
-    if (!candidates) {
-      continue;
-    }
-    if (Array.isArray(candidates)) {
-      for (const entry of candidates) {
-        if (visitWorkDue(signal, state)) {
-          await cooperativeYield(signal);
-        }
-        recordJoinComparison(signal);
-        const output = columnMatch
-          ? columnMatch(vectors, row, value, entry)
-          : match(
-              vectors.map((vector, position) =>
-                position === slot ? value : vector.get(row),
-              ),
-              entry,
-            );
-        if (output) {
-          yield output;
-        }
-      }
-    } else {
-      recordJoinComparison(signal);
-      const output = columnMatch
-        ? columnMatch(vectors, row, value, candidates)
-        : match(
-            vectors.map((vector, position) =>
-              position === slot ? value : vector.get(row),
-            ),
-            candidates,
-          );
-      if (output) {
-        yield output;
-      }
-    }
-  }
-  signal.throwIfAborted();
+  return probeColumns<SqlValue>(
+    slot, batch, index, hashKey, match, signal,
+    columnMatch, recordJoinComparison,
+    () => new SqlError('INTERNAL_ERROR', 'Missing join probe key vector'),
+  );
 }

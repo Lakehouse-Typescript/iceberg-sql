@@ -1,3 +1,4 @@
+import { constantUpdate } from 'spark-typescript/execution';
 import {
   invalidArgument, isInvalidValueError, SqlError,
 } from '../../shared/errors.ts';
@@ -20,7 +21,9 @@ import { requireValue } from '../../shared/require-value.ts';
 import { countMutationRows } from './row-mutation-count.ts';
 import { convertIcebergField, icebergColumn } from '../scan/read-values.ts';
 import { memoryEstimateBytes } from '../../runtime/memory-estimates.ts';
-import { workingMemory } from '../../runtime/working-memory.ts';
+import {
+  isImplicitExecutionSignal, workingMemory,
+} from '../../runtime/working-memory.ts';
 import {
   cooperativeYield, cooperativeYieldDue,
 } from '../../runtime/cooperative.ts';
@@ -71,6 +74,10 @@ export interface IcebergMutationTable extends IcebergAppendTable {
     where: IcebergPredicate,
     options?: SqlWriteOptions,
   ): Promise<IcebergMutationTable>;
+  deleteWhereWithCount?(
+    where: IcebergPredicate,
+    options?: SqlWriteOptions,
+  ): Promise<{ table: IcebergMutationTable; rowsAffected: bigint }>;
   deletePositions?(
     positions: Iterable<NativePositionDelete, unknown, unknown>,
     options?: SqlWriteOptions,
@@ -194,30 +201,30 @@ async function deleteMutation(
   readOptions: Pick<IcebergScanOptions, 'signal' | 'ref'>,
   onRowsAffected?: (count: bigint) => void,
 ): Promise<IcebergMutationTable> {
-  if (table.deleteWhere) {
-    const whereAfterBind = request.whereAfterBind?.();
-    if (whereAfterBind) {
-      return table.deleteWhere(
-        requireIcebergPredicate(whereAfterBind), writeOptions,
-      );
-    }
+  const where = request.whereAfterBind?.() ?? request.where;
+  const nativeWhere: IcebergPredicate | undefined = where.op !== 'runtime'
+    ? requireIcebergPredicate(where)
+    : !request.prepare
+      ? { op: 'runtime', evaluate: (row) => where.evaluate(sql(row)) }
+      : undefined;
+  if (nativeWhere && table.deleteWhereWithCount &&
+      (onRowsAffected || !table.deleteWhere)) {
+    const result = await table.deleteWhereWithCount(nativeWhere, writeOptions);
+    onRowsAffected?.(result.rowsAffected);
+    return result.table;
   }
-  const where = request.where;
-  if (where.op === 'runtime' && !request.prepare && table.deleteWhere) {
-    return table.deleteWhere(
-      { op: 'runtime', evaluate: (row) => where.evaluate(sql(row)) },
-      writeOptions,
+  if (nativeWhere && table.deleteWhere) {
+    const count = onRowsAffected && await countMutationRows(
+      table, request, sql, fields, readOptions,
     );
+    const updated = await table.deleteWhere(nativeWhere, writeOptions);
+    if (count !== undefined) onRowsAffected?.(count);
+    return updated;
   }
   if (request.where.op !== 'runtime') {
-    if (!table.deleteWhere) {
-      throw new SqlError(
-        'UNSUPPORTED_FEATURE',
-        'This Iceberg table does not support DELETE',
-      );
-    }
-    return table.deleteWhere(
-      requireIcebergPredicate(request.where), writeOptions,
+    throw new SqlError(
+      'UNSUPPORTED_FEATURE',
+      'This Iceberg table does not support DELETE',
     );
   }
   const deletePositions = table.deletePositions;
@@ -305,20 +312,8 @@ function updateMutation(
     );
   }
   const where = request.where;
-  let fixed: IcebergRow | undefined;
   const update: NativeUpdate = request.constant
-    ? () => {
-        if (!fixed) {
-          const patch = nativePatch(request.update([]), native);
-          if (Object.values(patch).every((value) =>
-            value === null || typeof value !== 'object'
-          )) {
-            fixed = patch;
-          }
-          return { ...patch };
-        }
-        return { ...fixed };
-      }
+    ? constantUpdate(() => nativePatch(request.update([]), native))
     : (row) => nativePatch(request.update(sql(row)), native);
   return table.updateWhere(
     where.op === 'runtime'
@@ -454,8 +449,12 @@ export async function applyMutation(
   onRowsAffected?: (count: bigint) => void,
 ): Promise<IcebergMutationTable> {
   const { branch, signal } = request;
+  // The SQL budget signal has no caller to cancel it. Keep it on SQL
+  // operators while allowing native deletes to use their direct scan path.
   const writeOptions: SqlWriteOptions = {
-    signal,
+    signal: request.type === 'delete' && signal &&
+      isImplicitExecutionSignal(signal)
+      ? undefined : signal,
     ...(branch !== undefined && { branch }),
   };
   const readOptions: Pick<IcebergScanOptions, 'signal' | 'ref'> = {
@@ -465,20 +464,8 @@ export async function applyMutation(
   signal?.throwIfAborted();
   if (request.type === 'delete') {
     await request.bind?.(signal);
-    const count = onRowsAffected && await countMutationRows(
-      table, request, sql, fields, readOptions,
-    );
-    if (count !== undefined) {
-      onRowsAffected?.(count);
-    }
     return deleteMutation(
-      table,
-      request,
-      sql,
-      fields,
-      writeOptions,
-      readOptions,
-      count === undefined ? onRowsAffected : undefined,
+      table, request, sql, fields, writeOptions, readOptions, onRowsAffected,
     );
   }
   if (request.type === 'update') {

@@ -60,7 +60,7 @@ test('supports multiple fractions and validates percentile arguments', async () 
     'SELECT percentile_approx(x, x) FROM items',
     'SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY x, g) FROM items',
   ]) {
-    await assert.rejects(sql.query(query), undefined, query);
+    await assert.rejects(sql.query(query), Error, query);
   }
 });
 

@@ -1,3 +1,6 @@
+import {
+  collectWindowPartitions, evaluateWindowPartition, type WindowParticipant,
+} from 'spark-typescript/execution';
 import { invalidArgument } from '../../shared/errors.ts';
 import {
   compileExpression, expressionChildren,
@@ -24,7 +27,7 @@ import { hashKey, rowKey } from '../../values/values.ts';
 import type { HashKey, SqlRow, SqlValue } from '../../values/values.ts';
 import { requireValue } from '../../shared/require-value.ts';
 import { compileFrame, frameEdge } from './window-frame.ts';
-import type { Frame, Position } from './window-frame.ts';
+import type { Frame } from './window-frame.ts';
 import { operation } from './window-operation.ts';
 import type {
   FrameBounds,
@@ -205,60 +208,7 @@ interface WindowRow {
   readonly values: SqlValue[];
 }
 
-interface PartitionRow extends Position {
-  readonly output: WindowRow;
-  readonly position: number;
-}
-
-async function collectPartitions(
-  rows: readonly WindowRow[],
-  { partition, order }: WindowSpec,
-  signal?: AbortSignal,
-  memory?: MemoryReservation,
-): Promise<Map<HashKey, PartitionRow[]>> {
-  const groups = new Map<HashKey, PartitionRow[]>();
-  let work = 0;
-  for (const [position, output] of rows.entries()) {
-    if (cooperativeYieldDue(signal, ++work)) {
-      await cooperativeYield(signal);
-    }
-    const { row } = output;
-    const key = partitionKey(partition, row);
-    const participant = {
-      output,
-      position,
-      order: order.map((item) => item.evaluate(row)),
-    };
-    const group = groups.get(key);
-    memory?.row(participant.order, memoryEstimateBytes.windowOrderRow);
-    if (group) {
-      group.push(participant);
-    } else {
-      memory?.value(key, memoryEstimateBytes.windowValueKey);
-      groups.set(key, [participant]);
-    }
-  }
-  return groups;
-}
-
-async function peerEnd(
-  start: number,
-  group: readonly PartitionRow[],
-  first: PartitionRow,
-  order: readonly OrderKey[],
-  signal?: AbortSignal,
-): Promise<number> {
-  let end = start + 1;
-  for (let next = group[end]; next; next = group[++end]) {
-    if (cooperativeYieldDue(signal, end - start)) {
-      await cooperativeYield(signal);
-    }
-    if (compareOrder(first.order, next.order, order) !== 0) {
-      break;
-    }
-  }
-  return end;
-}
+type PartitionRow = WindowParticipant<WindowRow, SqlRow>;
 
 async function evaluatePartition(
   group: PartitionRow[],
@@ -301,26 +251,18 @@ async function evaluatePartition(
     partitionMemory,
   );
   const evaluate = prepared instanceof Promise ? await prepared : prepared;
-  let denseRank = 1;
-  let start = 0;
-  let work = 0;
-  for (let first = group[start]; first; first = group[start]) {
-    const end = peerSensitive
-      ? await peerEnd(start, group, first, order, signal)
-      : start + 1;
-    for (let index = start; index < end; index++) {
-      if (cooperativeYieldDue(signal, ++work)) {
-        await cooperativeYield(signal);
-      }
-      const row = requireValue(group[index], 'Missing window partition row');
-      const pending = evaluate(index, [start, end], denseRank);
-      const result = pending instanceof Promise ? await pending : pending;
+  await evaluateWindowPartition(
+    group,
+    peerSensitive
+      ? (first, next) => compareOrder(first.order, next.order, order) === 0
+      : undefined,
+    evaluate,
+    (row, result) => {
       outputMemory?.value(result, memoryEstimateBytes.valueSlot);
       row.output.values[slot] = result;
-    }
-    denseRank++;
-    start = end;
-  }
+    },
+    signal,
+  );
 }
 
 async function evaluateWindows(
@@ -333,7 +275,14 @@ async function evaluateWindows(
   const budget = workingMemory(signal);
   const index = budget?.reserve('Window');
   try {
-    const partitions = await collectPartitions(rows, first, signal, index);
+    const partitions = await collectWindowPartitions(
+      rows,
+      ({ row }) => partitionKey(first.partition, row),
+      ({ row }) => first.order.map((item) => item.evaluate(row)),
+      signal,
+      (order) => index?.row(order, memoryEstimateBytes.windowOrderRow),
+      (key) => index?.value(key, memoryEstimateBytes.windowValueKey),
+    );
     let work = 0;
     for (const group of partitions.values()) {
       if (cooperativeYieldDue(signal, ++work)) {

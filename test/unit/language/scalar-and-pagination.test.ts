@@ -630,10 +630,14 @@ test('merges bounded scan partitions using hidden sort keys and stable ties befo
     ...visibleColumns,
     { name: 'label', type: 'string', icebergType: 'string' },
   ];
+  const labels = ['c', 'a', 'b', 'd'];
+  Object.defineProperty(labels, 3, {
+    get() { throw new Error('Read rejected Top-N payload'); },
+  });
   const projectedRows = await runTopNPartition((async function* () {
     yield {
-      rowCount: 3,
-      columns: { id: [3, 1, 2], label: ['c', 'a', 'b'] },
+      rowCount: 4,
+      columns: { id: [3, 1, 2, 4], label: labels },
     };
   })(), {
     columns: projectedColumns,

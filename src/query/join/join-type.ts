@@ -1,3 +1,4 @@
+import type { PartitionJoinMode } from 'spark-typescript/execution';
 import type { JoinType } from '../../parser/ast.ts';
 
 export function isLeftOnlyJoin(type: JoinType | undefined): boolean {
@@ -11,3 +12,13 @@ export function nullExtendsLeftInput(type: JoinType): boolean {
 export function nullExtendsRightInput(type: JoinType): boolean {
   return type === 'LEFT JOIN' || type === 'FULL JOIN';
 }
+
+export const joinModes: Record<JoinType, PartitionJoinMode> = {
+  'INNER JOIN': 'inner',
+  'CROSS JOIN': 'inner',
+  'LEFT JOIN': 'left',
+  'RIGHT JOIN': 'right',
+  'FULL JOIN': 'full',
+  'SEMI JOIN': 'semi',
+  'ANTI JOIN': 'anti',
+};
