@@ -95,6 +95,22 @@ For TypeScript stack locations in Node, run with `node --enable-source-maps`.
 To query a REST catalog from a browser, use the browser storage adapter from
 `iceberg-typescript` with `SqlSession`. See its [browser SQL guide][doc].
 
+## Stop a read early
+
+Pass `{ signal }` to `query`, `stream` or `streamBatches` to tie the read to the caller’s lifetime.
+An already aborted signal rejects with the caller’s reason. For a successful partial
+read, break out of the loop to close the iterator. The session stays usable for the next query.
+
+```js
+const result = await session.stream('SELECT 1 AS id UNION ALL SELECT 2 AS id');
+for await (const row of result.rows) {
+  console.log(row);
+  break;
+}
+const empty = await session.query('SELECT 1 AS id WHERE 1 = 0');
+console.log(empty.rows.length); // 0
+```
+
 ## Choose a row budget
 
 `session.query(sql, { maxResultRows: 100 })` raises `SqlLimitError` when
