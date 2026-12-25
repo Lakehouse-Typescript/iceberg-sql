@@ -16,7 +16,7 @@ export function statisticsKernel(name: StatisticsName): AggregateKernel<object> 
     return eraseAggregateState({
       ...kernel,
       add(state, value) {
-        if (value !== null) kernel.add(state, sqlNumber(value));
+        if (value !== null) {kernel.add(state, sqlNumber(value));}
       },
     });
   }
@@ -26,7 +26,7 @@ export function statisticsKernel(name: StatisticsName): AggregateKernel<object> 
   return eraseAggregateState({
     ...kernel,
     add(state, value, other) {
-      if (value === null || other === null) return;
+      if (value === null || other === null) {return;}
       const x = sqlNumber(other);
       kernel.add(state, sqlNumber(value), x);
     },

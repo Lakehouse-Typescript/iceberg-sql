@@ -27,7 +27,7 @@ test('estimates fixed-width retained columns from the snapshot row count', () =>
       { name: 'score', type: 'double' }, { name: 'day', type: 'date' },
       { name: 'label', type: 'string' },
     ] },
-    async *scanColumns() { throw new Error('Unexpected scan'); },
+    scanColumns() { throw new Error('Unexpected scan'); },
   };
   const slot = memoryEstimateBytes.valueSlot;
   assert.deepEqual(icebergSource(table, { estimatedRows: 10 }).estimatedColumnBytes?.slice(0, 5), [

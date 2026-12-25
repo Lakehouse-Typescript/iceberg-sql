@@ -139,3 +139,21 @@ test('filters rows cooperatively when a caller supplies a signal', async () => {
 
   assert.deepEqual(output, [[1_024]]);
 });
+
+test('join filters preserve column batches and select matching positions', async () => {
+  const input: Relation = {
+    columns: [columnA],
+    plan: { operator: 'Scan' },
+    rows() { throw new Error('unexpected row scan'); },
+    async *columnBatches() {
+      yield { rowCount: 4, vectors: [{ get: index => [null, 2, 1, 2][index] ?? null }] };
+    },
+  };
+  const filtered = localFilters(input, [{ expression: compare(ref('id', 'a'), integer(2)) }], []);
+  assert.ok(filtered.columnBatches);
+  const output = [];
+  for await (const batch of filtered.columnBatches()) {
+    for (let i = 0; i < batch.rowCount; i++) {output.push(batch.vectors[0]?.get(i));}
+  }
+  assert.deepEqual(output, [2, 2]);
+});

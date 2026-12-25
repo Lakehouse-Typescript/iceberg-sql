@@ -17,6 +17,8 @@ export function buildIndex(
   memory?: MemoryReservation,
 ) {
   const { build, buildFilters, keepBuild } = inputs;
+  const [slot] = inputs.buildKeys;
+  const keyType = slot === undefined ? undefined : build.columns[slot]?.type;
   const deduplicateBuildKeys = inputs.countBuildKeys &&
     (plan.type === 'SEMI JOIN' || plan.type === 'ANTI JOIN');
   const filterSlots = inputs.probe.supportsRuntimeFilter && !inputs.keepProbe &&
@@ -42,7 +44,7 @@ export function buildIndex(
           const values = new Array<SqlValue>(vectors.length).fill(null);
           for (const slot of filterSlots) {
             const vector = vectors[slot];
-            if (!vector) throw new RangeError('Missing build key vector');
+            if (!vector) {throw new RangeError('Missing build key vector');}
             values[slot] = vector.get(row);
           }
           return values;
@@ -52,6 +54,8 @@ export function buildIndex(
       ? (row) => buildKey(plan, inputs, row)
       : undefined,
     keepBuild,
+    denseKeys: inputs.buildKeys.length === 1 && !inputs.buildKeyExpressions &&
+      (keyType === 'integer' || keyType === 'bigint'),
     memory,
     deduplicateBuildKeys,
     keyBytes: valueBytes,

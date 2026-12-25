@@ -1,5 +1,5 @@
 import {
-  collectWindowPartitions, evaluateWindowPartition, type WindowParticipant,
+  collectWindowPartitions, evaluateWindowPartition, isWindowRanking, type WindowParticipant,
 } from 'spark-typescript/execution';
 import { invalidArgument } from '../../shared/errors.ts';
 import {
@@ -134,6 +134,7 @@ interface WindowSpec {
   readonly slot: number;
   readonly peerSensitive: boolean;
   readonly rowNumber: boolean;
+  readonly needsRows: boolean;
 }
 
 const peerSensitiveFunctions = new Set([
@@ -240,15 +241,12 @@ async function evaluatePartition(
     frameEdge(frame.unit, frame.start, true, position, peers, group, order),
     frameEdge(frame.unit, frame.end, false, position, peers, group, order),
   ];
-  partitionMemory?.adjust(
-    group.length * memoryEstimateBytes.valueSlot +
-      memoryEstimateBytes.container,
-  );
   const prepared = operation(
     rows,
     edge,
     signal,
     partitionMemory,
+    group.length,
   );
   const evaluate = prepared instanceof Promise ? await prepared : prepared;
   await evaluateWindowPartition(
@@ -284,6 +282,7 @@ async function evaluateWindows(
       (key) => index?.value(key, memoryEstimateBytes.windowValueKey),
     );
     let work = 0;
+    const needsRows = specs.some(spec => spec.needsRows);
     for (const group of partitions.values()) {
       if (cooperativeYieldDue(signal, ++work)) {
         await cooperativeYield(signal);
@@ -297,7 +296,11 @@ async function evaluateWindows(
         );
       }
       const partitionRows: SqlRow[] = [];
-      for (let row = 0; row < group.length; row++) {
+      const rowSlots = needsRows
+        ? group.length * memoryEstimateBytes.valueSlot + memoryEstimateBytes.container
+        : 0;
+      index?.adjust(rowSlots);
+      for (let row = 0; needsRows && row < group.length; row++) {
         if (cooperativeYieldDue(signal, ++work)) {
           await cooperativeYield(signal);
         }
@@ -318,6 +321,7 @@ async function evaluateWindows(
           partition?.release();
         }
       }
+      index?.adjust(-rowSlots);
     }
   } finally {
     index?.release();
@@ -364,6 +368,7 @@ export function prepareWindows(
         (frame.unit === 'range' ||
           peerSensitiveFunctions.has(call.function.name)),
       rowNumber: call.function.name === 'row_number',
+      needsRows: !isWindowRanking(call.function.name) && call.function.name !== 'ntile',
     };
     const key = requireValue(
       JSON.stringify([partitionExpressions, orderExpressions]),

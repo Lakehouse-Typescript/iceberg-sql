@@ -10,10 +10,10 @@ function integerLiteral(expr: Expr): bigint | undefined {
     negative = expr.op === '-';
     expr = expr.operand;
   }
-  if (expr.type !== 'integer') return;
+  if (expr.type !== 'integer') {return;}
   const value = BigInt(expr.value);
   // Larger literals use decimal arithmetic in SQL.
-  if (value > (1n << 63n) - 1n) return;
+  if (value > (1n << 63n) - 1n) {return;}
   return negative ? -value : value;
 }
 
@@ -25,11 +25,11 @@ export function partitionPredicate(
   expr: Expr, context: ExpressionContext,
 ): PartitionPredicate | undefined {
   function reference(value: Expr) {
-    if (value.type !== 'ref' || value.name === '*') return;
+    if (value.type !== 'ref' || value.name === '*') {return;}
     const access = columnAccess(context.columns, value);
     return access.path.length ? undefined : access;
   }
-  if (expr.type === 'boolean') return { kind: 'literal', value: expr.value };
+  if (expr.type === 'boolean') {return { kind: 'literal', value: expr.value };}
   if (expr.type === 'ref') {
     const access = reference(expr);
     return access?.column.type === 'boolean' ? { kind: 'boolean', slot: access.index } : undefined;
@@ -53,13 +53,13 @@ export function partitionPredicate(
     }
     return;
   }
-  if (expr.type !== 'binary' || expr.quantifier || expr.escape) return;
+  if (expr.type !== 'binary' || expr.quantifier || expr.escape) {return;}
   if (expr.op === 'AND' || expr.op === 'OR') {
     const left = partitionPredicate(expr.left, context);
     const right = partitionPredicate(expr.right, context);
     return left && right && { kind: expr.op === 'AND' ? 'and' : 'or', left, right };
   }
-  if (!comparison(expr.op)) return;
+  if (!comparison(expr.op)) {return;}
   if (expr.op === '=' || expr.op === '!=') {
     for (const [ref, literal] of [[expr.left, expr.right], [expr.right, expr.left]] as const) {
       const access = reference(ref);
@@ -81,6 +81,6 @@ export function partitionPredicate(
     op = reversed[op];
   }
   if (!access || value === undefined ||
-      !['integer', 'bigint'].includes(access.column.type)) return;
+      !['integer', 'bigint'].includes(access.column.type)) {return;}
   return { kind: 'compare', slot: access.index, op, value };
 }

@@ -801,3 +801,17 @@ test('counts bounded rows and range peers including empty and nullable frames', 
     [1, 1n, 3n, 0n], [2, 2n, 3n, 0n], [3, 1n, 1n, 0n], [4, 0n, 1n, 1n],
   ]);
 });
+
+test('ranking-only windows preserve peer boundaries and partition sizes', async () => {
+  const db = new SqlSession();
+  const result = await db.query(
+    'SELECT id, ROW_NUMBER() OVER w, RANK() OVER w, DENSE_RANK() OVER w, ' +
+    'PERCENT_RANK() OVER w, CUME_DIST() OVER w, NTILE(2) OVER w ' +
+    'FROM VALUES (1, 1, 3), (2, 2, 1), (3, 1, 1), (4, 1, 1) AS t(id, g, v) ' +
+    'WINDOW w AS (PARTITION BY g ORDER BY v) ORDER BY id',
+  );
+  assert.deepEqual(result.rows, [
+    [1, 3, 3, 2, 1, 1, 2], [2, 1, 1, 1, 0, 1, 1],
+    [3, 1, 1, 1, 0, 2 / 3, 1], [4, 2, 1, 1, 0, 2 / 3, 1],
+  ]);
+});

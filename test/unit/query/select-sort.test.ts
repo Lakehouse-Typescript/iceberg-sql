@@ -206,9 +206,17 @@ test('filtered top-N reads only admitted payloads and reuses computed aliases', 
     },
   });
   const result = selectRelation(
-    query, { source: input, residual: [query.where] }, [], new Map(), true, 100_000,
+    query,
+    { source: input, residual: [query.where] },
+    [],
+    new Map(),
+    true,
+    100_000,
   );
-  assert.deepEqual(await Array.fromAsync(result.rows()), [['p1', 2], ['p2', 3]]);
+  assert.deepEqual(
+    await Array.fromAsync(result.rows()),
+    [['p1', 2], ['p2', 3]],
+  );
   assert.deepEqual(keys, [1, 2, 3, 4]);
   assert.deepEqual(reads, [1, 2]);
 });
@@ -246,7 +254,10 @@ test('column DISTINCT removes duplicates before sorting and paging', async () =>
     rows() { throw new Error('Unexpected row scan'); },
     async *columnBatches() {
       for (const values of [[1, 1, null], [3, 2, 3]]) {
-        yield { rowCount: values.length, vectors: [{ get: i => values[i] ?? null }] };
+        yield {
+          rowCount: values.length,
+          vectors: [{ get: (i) => values[i] ?? null }],
+        };
       }
     },
   });

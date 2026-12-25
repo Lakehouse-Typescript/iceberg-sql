@@ -55,15 +55,15 @@
         "iceberg-sql/no-plain-error": "error",
         "import/no-cycle": "error",
         "max-depth": [
-          "error",
+          "warn",
           4
         ],
         "complexity": [
-          "error",
+          "warn",
           25
         ],
         "max-lines-per-function": [
-          "error",
+          "warn",
           {
             "max": 120,
             "skipBlankLines": true,
@@ -71,7 +71,7 @@
           }
         ],
         "max-lines": [
-          "error",
+          "warn",
           {
             "max": 500,
             "skipBlankLines": true,

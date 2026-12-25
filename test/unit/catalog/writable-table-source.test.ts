@@ -886,7 +886,9 @@ test('DELETE delegates nullable comparisons and timestamp day bounds to Iceberg'
     assert.deepEqual(calls.filter(([op]) => op === 'delete').map(call => call[1]), [expected], condition);
     const counts = calls.filter(([op]) => op === 'count');
     assert.equal(counts.length, 1);
-    assert.deepEqual((counts[0]?.[1] as IcebergScanOptions).where, expected);
+    const count = counts[0];
+    assert.ok(count);
+    assert.deepEqual((count[1] as IcebergScanOptions).where, expected);
     assert.equal(calls.some(([op]) => op === 'scan'), false);
   }
 });

@@ -43,7 +43,7 @@ async function runNode(engine, config, skip = 0) {
   let index = 0;
   for (let trial = 0; trial < config.warmup + config.trials; trial++) {
     for (const query of config.queries) {
-      if (index++ < skip) continue;
+      if (index++ < skip) {continue;}
       const cpu = process.cpuUsage();
       const start = performance.now();
       const result = await session.query(query.sql);
@@ -86,7 +86,8 @@ async function runEngine(engine, config, path, onRecord, existing = []) {
       assert.equal(record.phase, query.phase);
       assert.equal(record.trial, Math.floor(index / config.queries.length));
       assert.deepEqual(record.rows, query.expected, `${engine} ${query.phase}`);
-      const { rows, ...measurement } = record;
+      const measurement = { ...record };
+      delete measurement.rows;
       records.push(measurement);
       await onRecord(engine, measurement);
       process.stderr.write(`Verified ${engine} ${query.phase} trial ${record.trial}\n`);
@@ -122,16 +123,16 @@ if (process.argv[2] === '--child') {
     assert.equal(saved.trials, config.trials);
     assert.equal(saved.warmup, config.warmup);
     assert.equal(saved.complete, false);
-    if (saved.fingerprint) assert.equal(saved.fingerprint, fingerprint);
-    else process.stderr.write('Resuming a legacy checkpoint without a configuration fingerprint\n');
+    if (saved.fingerprint) {assert.equal(saved.fingerprint, fingerprint);}
+    else {process.stderr.write('Resuming a legacy checkpoint without a configuration fingerprint\n');}
     assert.ok(Array.isArray(saved.runs) && saved.runs.length <= engines.length);
     const count = (config.warmup + config.trials) * config.queries.length;
     for (const [i, run] of saved.runs.entries()) {
       assert.equal(run.engine, engines[i]);
       assert.ok(Array.isArray(run.records) && run.records.length <= count);
       assert.equal(typeof run.verified, 'boolean');
-      if (run.verified) assert.equal(run.records.length, count);
-      else assert.equal(i, saved.runs.length - 1);
+      if (run.verified) {assert.equal(run.records.length, count);}
+      else {assert.equal(i, saved.runs.length - 1);}
       for (const [index, record] of run.records.entries()) {
         assert.equal(record.phase, config.queries[index % config.queries.length].phase);
         assert.equal(record.trial, Math.floor(index / config.queries.length));
@@ -139,7 +140,7 @@ if (process.argv[2] === '--child') {
         assert.ok(Number.isFinite(record.cpuMs) && Number.isFinite(record.peakRssKiB));
       }
       // A process interrupted after its last record has no successful exit receipt.
-      if (!run.verified && run.records.length === count) run.records.pop();
+      if (!run.verified && run.records.length === count) {run.records.pop();}
     }
     progress = { ...saved, fingerprint };
   }
@@ -148,12 +149,12 @@ if (process.argv[2] === '--child') {
       await access(output);
       throw new Error('Report already exists: ' + output);
     } catch (error) {
-      if (error.code !== 'ENOENT') throw error;
+      if (error.code !== 'ENOENT') {throw error;}
     }
-    if (!resume) await writeFile(partial, JSON.stringify(progress, null, 2) + '\n', { flag: 'wx' });
+    if (!resume) {await writeFile(partial, JSON.stringify(progress, null, 2) + '\n', { flag: 'wx' });}
   }
   const checkpoint = async (engine, record) => {
-    if (!partial) return;
+    if (!partial) {return;}
     let run = progress.runs.find(item => item.engine === engine);
     if (!run) {
       run = { engine, verified: false, records: [] };
@@ -204,7 +205,7 @@ if (process.argv[2] === '--child') {
     if (output) {
       await writeFile(output, json, { flag: 'wx' });
       await rm(partial);
-    } else process.stdout.write(json);
+    } else {process.stdout.write(json);}
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

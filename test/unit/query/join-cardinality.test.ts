@@ -138,7 +138,7 @@ test('spills count-only joins without materializing joined rows', async () => {
       scans[index] = (scans[index] ?? 0) + 1;
       yield* columns.call(input, signal);
     };
-    input.rows = async function* () { throw new Error('Unexpected row materialization'); };
+    input.rows = function () { throw new Error('Unexpected row materialization'); };
   }
   const joined = joinRelations(a, b, 'INNER JOIN', [equality], []);
   assert(joined.countRows);
@@ -178,7 +178,7 @@ test('decimal join totals decline uncertain scales and precision overflow', asyn
         { name: 'v', qualifier: name, type: 'decimal', icebergType: 'decimal(8,2)' },
       ],
       plan: { operator: 'Scan' },
-      async *rows() { throw new Error('Unexpected row materialization'); },
+      rows() { throw new Error('Unexpected row materialization'); },
       async *columnBatches() {
         yield { rowCount: values.length, vectors: [
           { get: () => 1 }, { get: row => values[row]! },
@@ -226,7 +226,7 @@ test('decimal join totals use advertised coefficient vectors', async () => {
       ],
       exposesDecimalCoefficients: true,
       plan: { operator: 'Scan' },
-      async *rows() { throw new Error('Unexpected row materialization'); },
+      rows() { throw new Error('Unexpected row materialization'); },
       async *columnBatches() {
         yield { rowCount: 1, vectors: [
           { get: () => 1 },
@@ -262,7 +262,7 @@ test('grouped count summaries do not materialize join rows', async () => {
   const a = source('a', [1, 1, 2, null]);
   const b = source('b', [1, 1, 1, 2, null]);
   for (const input of [a, b]) {
-    input.rows = async function* () { throw new Error('Unexpected row materialization'); };
+    input.rows = function () { throw new Error('Unexpected row materialization'); };
   }
   const joined = joinRelations(a, b, 'INNER JOIN', [equality], []);
   assert(joined.factorizedCountGroups);
@@ -325,7 +325,7 @@ test('grouped numeric summaries combine values before matching groups', async ()
   const a = source('a', [1, 1, 1, 2]);
   const b = source('b', [1, 1, 2]);
   for (const input of [a, b]) {
-    input.rows = async function* () { throw new Error('Unexpected row materialization'); };
+    input.rows = function () { throw new Error('Unexpected row materialization'); };
   }
   const joined = joinRelations(a, b, 'INNER JOIN', [equality], []);
   assert(joined.factorizedNumericGroups);

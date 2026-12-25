@@ -42,11 +42,11 @@ export function countEquiJoin(plan: JoinExecutionPlan): ReadCount | undefined {
     plan.predicates.length || plan.named || plan.leftKeyExpressions ||
     plan.coercions?.some(Boolean) || plan.keyNullsMatch?.some(Boolean) ||
     !plan.left.columnBatches || !plan.right.columnBatches
-  ) return;
+  ) {return;}
   for (const [left, right] of plan.keys) {
     const type = joinColumn(plan.left.columns, left).type;
     if (!['integer', 'bigint', 'string', 'decimal'].includes(type) ||
-        type !== joinColumn(plan.right.columns, right).type) return;
+        type !== joinColumn(plan.right.columns, right).type) {return;}
   }
   const build = plan.defaultBuildRight ? plan.right : plan.left;
   const probe = plan.defaultBuildRight ? plan.left : plan.right;
@@ -62,14 +62,14 @@ export function countEquiJoin(plan: JoinExecutionPlan): ReadCount | undefined {
 
 /** Reduce a numeric column using the opposite side's counts. */
 export function numericJoinTotals(plan: JoinExecutionPlan) {
-  if (!countEquiJoin(plan)) return;
+  if (!countEquiJoin(plan)) {return;}
   const leftWidth = plan.left.columns.length;
   return async (slot: number, signal?: AbortSignal, decimal?: {
     scale: number; maxAbsoluteSum: bigint;
   }) => {
-    if (signal && hasScanBudget(signal)) return;
-    if (joinSpillLimit(signal) !== undefined && !automaticJoinSpill(signal)) return;
-    if (hasJoinBudget(signal)) return;
+    if (signal && hasScanBudget(signal)) {return;}
+    if (joinSpillLimit(signal) !== undefined && !automaticJoinSpill(signal)) {return;}
+    if (hasJoinBudget(signal)) {return;}
     const inputSlot = plan.kept?.[slot] ?? slot;
     const left = inputSlot < leftWidth;
     const valueSlot = left ? inputSlot : inputSlot - leftWidth;
@@ -90,10 +90,10 @@ export function numericJoinTotals(plan: JoinExecutionPlan) {
               return vector.decimalCoefficient(row);
             }
             const value = vector.get(row);
-            if (value === null) return null;
-            if (!decimal) return exactInteger(value);
-            if (!isDecimal(value) || value.scale > decimal.scale) return undefined;
-            if (value.scale === decimal.scale) return value.coefficient;
+            if (value === null) {return null;}
+            if (!decimal) {return exactInteger(value);}
+            if (!isDecimal(value) || value.scale > decimal.scale) {return undefined;}
+            if (value.scale === decimal.scale) {return value.coefficient;}
             return value.coefficient * 10n ** BigInt(decimal.scale - value.scale);
           },
           decimal?.maxAbsoluteSum ?? (1n << 63n) - 1n,
@@ -101,7 +101,7 @@ export function numericJoinTotals(plan: JoinExecutionPlan) {
         ));
     } catch (error) {
       if (automaticJoinSpill(signal) && error instanceof SqlLimitError &&
-          error.limitName === 'maxWorkingMemoryBytes') return;
+          error.limitName === 'maxWorkingMemoryBytes') {return;}
       throw error;
     }
   };

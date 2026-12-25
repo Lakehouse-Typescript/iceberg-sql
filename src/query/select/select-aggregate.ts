@@ -1,4 +1,5 @@
 import { PartitionExpressionFallback } from 'spark-typescript/execution';
+import { maxParallelAggregationEstimate } from '../aggregate/aggregate-policy.ts';
 import { partitionExecutor } from './partition-aggregate.ts';
 import type { Expr, ExprCall } from '../../parser/ast.ts';
 import {
@@ -49,9 +50,9 @@ function numericAggregateSlot(selection: PreparedSelect) {
   if (
     !source.numericJoinTotals || statement.where || statement.having ||
     grouping.sets || windows || distinct || residual.length
-  ) return;
+  ) {return;}
   const aggregates = [...new Map(calls.map(call => [JSON.stringify(call), call])).values()];
-  if (aggregates.length < 1 || aggregates.length > 2) return;
+  if (aggregates.length < 1 || aggregates.length > 2) {return;}
   const count = aggregates.find(call => call.function.name === 'count' &&
     !call.filter && !call.distinct && call.args.length === 1 &&
     call.args[0]?.type === 'ref' && call.args[0].name === '*' && !call.args[0].table);
@@ -59,14 +60,14 @@ function numericAggregateSlot(selection: PreparedSelect) {
     !call.filter && !call.distinct && call.args.length === 1 &&
     call.args[0]?.type === 'ref' && call.args[0].name !== '*');
   const argument = sum?.args[0];
-  if (aggregates.length !== (count ? 2 : 1) || argument?.type !== 'ref') return;
+  if (aggregates.length !== (count ? 2 : 1) || argument?.type !== 'ref') {return;}
   const { index, path } = columnAccess(context.columns, argument);
-  if (path.length) return;
+  if (path.length) {return;}
   const type = context.columns[index]?.type;
-  if (type === 'integer' || type === 'bigint') return { slot: index, decimal: undefined };
-  if (type !== 'decimal') return;
+  if (type === 'integer' || type === 'bigint') {return { slot: index, decimal: undefined };}
+  if (type !== 'decimal') {return;}
   const input = decimalExpressionType(argument, context);
-  if (!input) return;
+  if (!input) {return;}
   const result = decimalAggregateType('sum', input);
   return {
     slot: index,
@@ -84,17 +85,17 @@ function groupedCountJoinSlots(selection: PreparedSelect) {
   if (
     !source.factorizedCountGroups || !grouping.keys.length || grouping.sets ||
     statement.where || statement.having || windows || distinct || residual.length
-  ) return;
+  ) {return;}
   if (!calls.length || calls.some(call =>
     call.function.name !== 'count' || call.filter || call.distinct ||
     call.args.length !== 1 || call.args[0]?.type !== 'ref' ||
     call.args[0].name !== '*' || call.args[0].table
-  )) return;
+  )) {return;}
   const slots: number[] = [];
   for (const key of grouping.keys) {
-    if (key.type !== 'ref') return;
+    if (key.type !== 'ref') {return;}
     const access = columnAccess(context.columns, key);
-    if (access.path.length) return;
+    if (access.path.length) {return;}
     slots.push(access.index);
   }
   return slots;
@@ -378,7 +379,7 @@ export function aggregateExecutor(
         try {
           yield* reduced;
         } catch (error) {
-          if (!(error instanceof PartitionExpressionFallback)) throw error;
+          if (!(error instanceof PartitionExpressionFallback)) {throw error;}
           yield* aggregation.execute(input, signal, inputBatches);
         }
       })();
@@ -413,7 +414,7 @@ export function aggregateExecutor(
         } catch (error) {
           if (!(error instanceof FactorizedJoinFallback) &&
               !(automaticJoinSpill(signal) && error instanceof SqlLimitError &&
-                error.limitName === 'maxWorkingMemoryBytes')) throw error;
+                error.limitName === 'maxWorkingMemoryBytes')) {throw error;}
           yield* aggregation.execute(input, signal, inputBatches);
         }
       })();
@@ -423,7 +424,7 @@ export function aggregateExecutor(
           yield* aggregation.executeFactorized(countGroups, signal);
         } catch (error) {
           if (!automaticJoinSpill(signal) || !(error instanceof SqlLimitError) ||
-              error.limitName !== 'maxWorkingMemoryBytes') throw error;
+              error.limitName !== 'maxWorkingMemoryBytes') {throw error;}
           yield* aggregation.execute(input, signal, inputBatches);
         }
       })();
@@ -523,6 +524,7 @@ async function* executeColumnAggregation(
       having,
       signal,
       filterStep && [filterStep],
+      source.estimatedRows,
     );
     if (rows) {
       yield* rows;
@@ -539,6 +541,7 @@ async function partitionAggregation(
   having: Expr | undefined,
   signal?: AbortSignal,
   profileSteps?: readonly PlanStep[],
+  estimatedRows?: number,
 ): Promise<
   | AsyncIterable<SqlRow, unknown, unknown>
   | Iterable<SqlRow, unknown, unknown>
@@ -562,7 +565,10 @@ async function partitionAggregation(
         parts.forEach((part) => reserveGroupedCountPart(part, memory));
         rows = columns.groupedCounts.merge(parts, signal, memory);
       }
-    } else if (columns.parallel) {
+    } else if (columns.parallel ||
+        (estimatedRows !== undefined && estimatedRows <= maxParallelAggregationEstimate)) {
+      // Group cardinality cannot exceed input rows. Workers still enforce the
+      // hard group cap if scan statistics underestimate the input.
       const parts = await run<ColumnGroup[] | undefined>(
         program, columns.input, signal, profileSteps,
       );

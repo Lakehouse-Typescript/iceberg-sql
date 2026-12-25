@@ -316,9 +316,9 @@ export function executeJoin(plan: JoinExecutionPlan) {
     automatic: automaticJoinSpill(signal), spillAvailable: false,
   }) === 'spill';
   const estimatedSpill = (signal?: AbortSignal, filter?: RuntimeFilters) => {
-    if (operator !== 'HashJoin' || !automaticJoinSpill(signal)) return false;
+    if (operator !== 'HashJoin' || !automaticJoinSpill(signal)) {return false;}
     const availableBytes = workingMemory(signal)?.availableBytes;
-    if (availableBytes === undefined || !findSpillRuntime()) return false;
+    if (availableBytes === undefined || !findSpillRuntime()) {return false;}
     const inputs = chooseInputs(plan, filter);
     return planJoinStorage({
       hashJoin: true, spillLimit: joinSpillLimit(signal), automatic: true,

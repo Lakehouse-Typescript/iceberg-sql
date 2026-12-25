@@ -136,7 +136,7 @@ function decimalScalesFor(
   const scales = new Map<string, number>();
   for (const { name, type } of fields) {
     const declared = typeof type === 'string' ? decimalTypeMetadata(type) : undefined;
-    if (declared) scales.set(name, declared.scale);
+    if (declared) {scales.set(name, declared.scale);}
   }
   return scales;
 }
@@ -153,9 +153,9 @@ interface IcebergProjection {
 function fixedColumnBytes(
   columns: readonly IcebergColumn[], rows: number | undefined,
 ): readonly (number | undefined)[] | undefined {
-  if (rows === undefined || !Number.isSafeInteger(rows) || rows < 0) return;
+  if (rows === undefined || !Number.isSafeInteger(rows) || rows < 0) {return;}
   return columns.map(({ type }) => {
-    if (!rows) return 0;
+    if (!rows) {return 0;}
     let value: number;
     switch (type) {
       case 'boolean': value = 0; break;

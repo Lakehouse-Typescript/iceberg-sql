@@ -1686,7 +1686,7 @@ test('evaluates grouped aggregate filters before reading payload vectors', async
         rowCount: 4,
         vectors: requested.map(({ name }) => ({
           get(index: number) {
-            if (name === 'v') reads.push(index);
+            if (name === 'v') {reads.push(index);}
             return values[name]?.[index] ?? null;
           },
         })),
@@ -1721,4 +1721,31 @@ test('evaluates computed grouping keys from shared column reads', async () => {
     [0, 0, 2n], [0, 1, 1n], [1, 0, 1n], [1, 1, 2n], [2, 0, 1n], [2, 1, 1n],
   ]);
   assert.deepEqual(reads, [0, 1, 2, 3, 4, 5, 6, 7]);
+});
+
+test('small scans can merge partial sums without key cardinality statistics', async () => {
+  const fields: readonly IcebergField[] = [
+    { name: 'id', type: 'int' },
+    { name: 'amount', type: 'decimal(16,2)' },
+  ];
+  let runs = 0;
+  const db = new SqlSession({ limits: { maxWorkingMemoryBytes: null } })
+    .register('t', icebergSource({
+      schema: { fields },
+      exactColumnPredicates: true,
+      scanColumns() { assert.fail('Expected partitioned execution'); },
+      async runLocalColumnPartitions<T>(
+        _request: IcebergScanOptions, program: URL, input: unknown,
+      ): Promise<readonly T[]> {
+        runs++;
+        const run = await loadPartitionProgram<T>(program);
+        async function* part(amount: number) {
+          yield { rowCount: 2, columns: { id: [1, 2], amount: [BigInt(amount), null] } };
+        }
+        return [await run(part(10), input), await run(part(20), input)];
+      },
+    }, { fields, estimatedRows: 4 }));
+  const result = await db.query('SELECT id, SUM(amount) FROM t GROUP BY id ORDER BY id');
+  assert.deepEqual(result.rows, [[1, decimal('0.30')], [2, null]]);
+  assert.equal(runs, 1);
 });

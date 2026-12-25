@@ -1,6 +1,7 @@
+import { bindWhere, filterColumnBatches } from '../select/select-stream.ts';
 import type { Expr, From } from '../../parser/ast.ts';
 import {
-  compilePredicate,
+  compileColumnExpression, compilePredicate,
   expressionChildren,
   matchesQualifier,
 } from '../../expression/expression.ts';
@@ -254,6 +255,10 @@ export function localFilters(
   const passes = (row: SqlRow) =>
     tests.every((predicate) => truth(predicate(row)) === true);
   const batches = relation.batches;
+  const scan = relation.columnBatches;
+  const predicate = scan && bindWhere(local, term => compileColumnExpression(term, {
+    columns: relation.columns, parameters, maxStringLength,
+  }));
   return profiled({
     columns: relation.columns,
     estimatedRows: estimateSqlFilterRows(
@@ -269,6 +274,10 @@ export function localFilters(
       detail: `${local.length} input predicates`,
       inputs: [relation.plan],
     },
+    ...(scan && predicate && {
+      columnBatches: (signal?: AbortSignal, runtimeFilters?: RuntimeFilters) =>
+        filterColumnBatches(scan.call(relation, signal, runtimeFilters), predicate, signal),
+    }),
     ...(batches && {
       batches: (signal?: AbortSignal, runtimeFilters?: RuntimeFilters) =>
         transformBatches(

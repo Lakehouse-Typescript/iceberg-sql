@@ -41,6 +41,7 @@ export type WindowOperation = (
   frame: FrameBounds,
   signal?: AbortSignal,
   memory?: MemoryReservation,
+  partitionSize?: number,
 ) => PartitionReader | Promise<PartitionReader>;
 
 function validateArity(
@@ -326,13 +327,15 @@ export function operation(
   if (isWindowRanking(name)) {
     validateArity(call, 0);
     requireOrdinaryNulls(call);
-    return (rows) => windowRanking(name, rows.length);
+    return (rows, _frame, _signal, _memory, size = rows.length) =>
+      windowRanking(name, size);
   }
   if (name === 'ntile') {
     validateArity(call, 1);
     requireOrdinaryNulls(call);
     const groups = positiveOffset(call, context, 0);
-    return (rows) => windowNtile(groups, rows.length);
+    return (rows, _frame, _signal, _memory, size = rows.length) =>
+      windowNtile(groups, size);
   }
   if (name === 'lead' || name === 'lag') {
     return navigation(call, context, name);

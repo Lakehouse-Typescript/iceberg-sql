@@ -1156,13 +1156,17 @@ test('automatically spills column aggregates after the memory budget fills', asy
   });
   for (const key of ['k', 'k + 1']) {
     const prepared = prepare(
-      `SELECT ${key}, COUNT(*), SUM(v) FILTER (WHERE flag) FROM t GROUP BY ${key}`,
+      `SELECT ${key}, COUNT(*), SUM(v) FILTER (WHERE flag) ` +
+        `FROM t GROUP BY ${key}`,
       source,
     );
     assert(prepared.execute);
     assert(prepared.selected.aggregation?.executeAutomaticColumns);
     const signal = executionSignal(undefined, {
-      ...resolveLimits({ maxWorkingMemoryBytes: 32_768, maxAggregateSpillBytes: 8_388_608 }),
+      ...resolveLimits({
+        maxWorkingMemoryBytes: 32_768,
+        maxAggregateSpillBytes: 8_388_608,
+      }),
       automaticAggregateSpill: true,
     });
     const rows = await Array.fromAsync(prepared.execute(rowStream(), signal));

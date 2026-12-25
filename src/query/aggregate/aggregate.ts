@@ -186,7 +186,7 @@ function vectorExecution(
     cursor.vectors = columns;
     cursor.index = row;
     for (const [index, { slot, add, filter }] of vectors.entries()) {
-      if (filter && truth(filter(cursor)) !== true) continue;
+      if (filter && truth(filter(cursor)) !== true) {continue;}
       add(
         stateAt(group, index),
         slot === 'rows'
@@ -350,8 +350,8 @@ export function prepareAggregation(
                   cursor.vectors = vectors;
                   cursor.index = index;
                   const value = automaticColumns.keys[0]!(cursor);
-                  if (typeof value === 'bigint' || value === null) return value;
-                  if (typeof value === 'number' && Number.isSafeInteger(value)) return BigInt(value);
+                  if (typeof value === 'bigint' || value === null) {return value;}
+                  if (typeof value === 'number' && Number.isSafeInteger(value)) {return BigInt(value);}
                   return rowKey([value]);
                 },
                 serializeScalarKey(value: SqlValue) {
@@ -365,7 +365,7 @@ export function prepareAggregation(
                 cursor.vectors = vectors;
                 cursor.index = index;
                 for (const [slot, vector] of automaticColumns.vectors.entries()) {
-                  if (vector.filter && truth(vector.filter(cursor)) !== true) continue;
+                  if (vector.filter && truth(vector.filter(cursor)) !== true) {continue;}
                   const value = vector.slot === 'rows' ? 1 :
                     requireValue(vectors[vector.slot], 'Missing aggregate input column').get(index);
                   vector.add(stateAt(group, slot), value, null, memory);
@@ -482,7 +482,7 @@ export function prepareAggregation(
         },
       };
       async function* rows() {
-        for await (const group of input) yield [...group.row, group.rowCount, group.sum];
+        for await (const group of input) {yield [...group.row, group.rowCount, group.sum];}
       }
       return executeRowAggregates(keys, combined, rows(), signal, undefined, keyTypes);
     },

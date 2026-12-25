@@ -1183,7 +1183,12 @@ test('a local filter only exposes execution capabilities that respect the filter
 
   assert.equal(await countRows?.(), 2n);
   assert.equal('countRows' in filtered, false);
-  assert.equal(filtered.columnBatches, undefined);
+  assert(filtered.columnBatches);
+  const ids = [];
+  for await (const batch of filtered.columnBatches()) {
+    for (let i = 0; i < batch.rowCount; i++) {ids.push(batch.vectors[0]?.get(i));}
+  }
+  assert.deepEqual(ids, [1]);
   assert.equal(filtered.runColumnPartitions, undefined);
   assert.equal(filtered.supportsRuntimeFilter, true);
   assert.deepEqual(await Array.fromAsync(filtered.rows()), [[1]]);
@@ -2148,4 +2153,14 @@ test('constant conditional branches skip scalar subquery execution', async () =>
   await assert.rejects(db.query(
     'SELECT CASE WHEN n < 0 THEN (SELECT n FROM items) ELSE 3 END FROM items',
   ), { sqlCode: 'CARDINALITY_VIOLATION' });
+});
+
+test('counts filtered equijoins without expanding duplicate keys', async () => {
+  const columns = [{ name: 'id', type: 'integer' }, { name: 'flag', type: 'integer' }] as const;
+  const db = new SqlSession()
+    .register('a', memorySource(columns, [[1, 0], [1, 1], [1, 1], [null, 1]]))
+    .register('b', memorySource(columns, [[1, 1], [1, 1], [1, 0], [null, 1]]));
+  const sql = 'SELECT count(*) FROM a JOIN b ON a.id = b.id WHERE a.flag = 1 AND b.flag = 1';
+  assert.equal((await db.explain(sql)).operator, 'CountRows');
+  assert.deepEqual((await db.query(sql)).rows, [[4n]]);
 });

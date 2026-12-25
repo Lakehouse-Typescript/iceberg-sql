@@ -98,7 +98,7 @@ function keyMembers(
       for (const entry of bucket) {
         const key = hashKey(joinValue(entry.row, slot));
         addMemoryTrackedSetValue(members, key, memory);
-        if (members.size > maximum) return members;
+        if (members.size > maximum) {return members;}
       }
     } else {
       const key = hashKey(joinValue(bucket.row, slot));

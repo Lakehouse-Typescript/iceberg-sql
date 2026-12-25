@@ -58,7 +58,7 @@ async function verify(table, total, expected, optional = false) {
     seen[key] = 1;
     assert.equal(row.rev, BigInt(expected(key)), 'revision for key ' + key);
     assert.equal(row.shard, BigInt(key % 201));
-    if (optional) assert.equal(row.note, null);
+    if (optional) {assert.equal(row.note, null);}
     rows++;
   }
   for (let key = 0; key < total; key++) {
@@ -77,8 +77,22 @@ async function seed(path, size, chunks) {
 }
 
 function workload(name, size) {
-  const changes = name === 'A' ? 10 : name === 'B' ? (smoke ? 1000 : 10000) : size / 10;
-  const inserts = name === 'A' ? 5 : name === 'B' ? 0 : changes / 5;
+  let changes;
+  if (name === 'A') {
+    changes = 10;
+  } else if (name === 'B') {
+    changes = smoke ? 1000 : 10000;
+  } else {
+    changes = size / 10;
+  }
+  let inserts;
+  if (name === 'A') {
+    inserts = 5;
+  } else if (name === 'B') {
+    inserts = 0;
+  } else {
+    inserts = changes / 5;
+  }
   const deletes = name === 'C' ? changes / 10 : 0;
   const updates = changes - inserts - deletes;
   // A coprime stride visits distinct keys across all ten files.
@@ -90,7 +104,7 @@ function workload(name, size) {
   while (name === 'B' && points.length < changes) {
     random = (Math.imul(random, 1664525) + 1013904223) >>> 0;
     const key = Math.floor(random / 2 ** 32 * size);
-    if (expected[key]) continue;
+    if (expected[key]) {continue;}
     expected[key] = 1;
     points.push([BigInt(key), 1n, BigInt(key % 201)]);
   }
@@ -116,7 +130,7 @@ async function bulk(name, path) {
   const ms = await merge(table, source);
   const committed = await LocalTable.open(path);
   const summary = committed.currentSnapshot().summary;
-  if (name === 'B') assert.equal(Number(summary['deleted-data-files']), files.length);
+  if (name === 'B') {assert.equal(Number(summary['deleted-data-files']), files.length);}
   const verified = await verify(committed, expected.length, id => expected[id]);
   assert.equal(verified.rows, size + inserts - deletes);
   return {size, changes, updates, inserts, deletes, files: files.length, ms, summary, ...verified};
@@ -129,7 +143,7 @@ if (process.env.MERGE_BASELINE) {
     baseline: await load(resolve(process.env.MERGE_BASELINE, 'dist/index.js')),
     current, create, seed, merge, verify, workload, LocalTable, engine,
   });
-} else for (const name of cases) {
+} else {for (const name of cases) {
   const path = await mkdtemp(join(tmpdir(), 'sql-merge-'));
   try {
     const result = 'ABC'.includes(name) ? await bulk(name, path) : await scenario(name, path);
@@ -138,7 +152,7 @@ if (process.env.MERGE_BASELINE) {
   } finally {
     await rm(path, { recursive: true, force: true });
   }
-}
+}}
 
 function change(id, rev = 1) {
   return [BigInt(id), BigInt(rev), BigInt(id % 201)];
@@ -149,7 +163,7 @@ async function scenario(name, path) {
   if (name === 'D') {
     table = await table.updatePartitionSpec([partition]);
     const points = Array.from({length: 1800}, (_, i) => change(i * 201));
-    for (let i = 1; i <= 200; i++) points.push(change(i));
+    for (let i = 1; i <= 200; i++) {points.push(change(i));}
     table = await table.append(points.map(([id, , shard]) => ({id, rev: 0n, shard})));
     const ms = await merge(table, points);
     const committed = await LocalTable.open(path);
@@ -171,7 +185,7 @@ async function scenario(name, path) {
     assert.ok(committed.metadata['default-spec-id'] > 0);
     return {ms, ...await verify(committed, 3, id => [0, 3000000000, 1][id], true)};
   }
-  if (name === 'G') return replay(table, path);
+  if (name === 'G') {return replay(table, path);}
   table = await table.append([{id: 0n, rev: 0n, shard: 0n}, {id: 1n, rev: 0n, shard: 1n}]);
   const snapshot = table.currentSnapshot()['snapshot-id'];
   if (name === 'E') {
@@ -184,7 +198,7 @@ async function scenario(name, path) {
     let raced = false;
     const writer = new Proxy(table, {
       get(target, key) {
-        if (key === 'mergeInto') return (rows, options) => target.mergeInto(rows, {
+        if (key === 'mergeInto') {return (rows, options) => target.mergeInto(rows, {
           ...options,
           async onProgress(event) {
             if (event.phase === 'commit' && !raced) {
@@ -192,7 +206,7 @@ async function scenario(name, path) {
               await merge(table, [change(0)], 't.rev + 1');
             }
           },
-        });
+        });}
         const value = Reflect.get(target, key, target);
         return typeof value === 'function' ? value.bind(target) : value;
       },
@@ -219,9 +233,17 @@ async function replay(initial, path) {
   let table = await LocalTable.open(path);
   const runs = [];
   const batch = [];
-  for (let id = 0; id < size; id += 10) batch.push(change(id, id % 100 === 0 ? -1 : 1));
-  for (let id = size; id < size + size / 100; id++) batch.push(change(id));
-  const expected = id => id >= size ? 1 : id % 100 === 0 ? -1 : id % 10 === 0 ? 1 : 0;
+  for (let id = 0; id < size; id += 10) {batch.push(change(id, id % 100 === 0 ? -1 : 1));}
+  for (let id = size; id < size + size / 100; id++) {batch.push(change(id));}
+  const expected = (id) => {
+    if (id >= size) {
+      return 1;
+    }
+    if (id % 100 === 0) {
+      return -1;
+    }
+    return id % 10 === 0 ? 1 : 0;
+  };
   for (let i = 0; i < 5; i++) {
     const ms = await merge(table, batch);
     table = await LocalTable.open(path);
@@ -231,7 +253,7 @@ async function replay(initial, path) {
       snapshot: head['snapshot-id'], snapshots: table.metadata.snapshots.length,
       files: files.length, deleteFiles: Number(head.summary['total-delete-files'] ?? 0),
     };
-    if (i) assert.deepEqual(state, runs[0].state);
+    if (i) {assert.deepEqual(state, runs[0].state);}
     const verified = await verify(table, size + size / 100, expected);
     assert.equal(verified.rows, size);
     const query = session(table);

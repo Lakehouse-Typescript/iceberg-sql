@@ -41,7 +41,7 @@ async function run(path, files, sql) {
   const observed = new Proxy(table, {
     get(target, key) {
       const fn = Reflect.get(target, key, target);
-      if (typeof fn !== 'function') return fn;
+      if (typeof fn !== 'function') {return fn;}
       if (key === 'deleteWhere' || key === 'deleteWhereWithCount') {
         return (predicate, options) => {
           metrics.deleteCalls++;
@@ -51,8 +51,8 @@ async function run(path, files, sql) {
         };
       }
       return (...args) => {
-        if (key === 'countRows') metrics.countCalls++;
-        if (key === 'scanColumns') metrics.scanCalls++;
+        if (key === 'countRows') {metrics.countCalls++;}
+        if (key === 'scanColumns') {metrics.scanCalls++;}
         return fn.apply(target, args);
       };
     },
@@ -66,7 +66,7 @@ async function run(path, files, sql) {
   assert.equal(metrics.countCalls, 0);
   assert.equal(metrics.scanCalls, 0);
   assert.deepEqual(metrics.predicate, where);
-  if (sql && engine === 'iceberg-sql') assert.equal(result.rowsAffected, BigInt(cutoff));
+  if (sql && engine === 'iceberg-sql') {assert.equal(result.rowsAffected, BigInt(cutoff));}
   const committed = await LocalTable.open(path);
   const snapshot = committed.currentSnapshot();
   assert.notEqual(snapshot['snapshot-id'], table.currentSnapshot()['snapshot-id']);
@@ -94,7 +94,7 @@ try {
   }
   const source = await LocalTable.open(join(dir, 'seed'));
   const files = [];
-  for (const {file} of await source.planFiles()) files.push(await source.describeDataFile(file.path));
+  for (const {file} of await source.planFiles()) {files.push(await source.describeDataFile(file.path));}
   const samples = [];
   for (let pair = 0; pair <= pairs; pair++) {
     const order = pair % 2 ? ['sql', 'native'] : ['native', 'sql'];
@@ -107,7 +107,7 @@ try {
       assert.equal(sample.sql.summary[key], sample.native.summary[key], key);
     }
     sample.ratio = sample.sql.ms / sample.native.ms;
-    if (pair) samples.push(sample);
+    if (pair) {samples.push(sample);}
     console.error(pair ? 'pair ' + pair : 'warmup', sample.sql.ms.toFixed(1), sample.native.ms.toFixed(1));
   }
   const ratio = median(samples.map(s => s.ratio));

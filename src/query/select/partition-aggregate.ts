@@ -44,7 +44,7 @@ function bindPartitionAggregation(
     return;
   }
   const predicate = statement.where && partitionPredicate(statement.where, context);
-  if (statement.where && !predicate) return;
+  if (statement.where && !predicate) {return;}
   const keys: number[] = [];
   for (const key of grouping.keys) {
     if (key.type !== 'ref') {return;}
@@ -60,12 +60,12 @@ function bindPartitionAggregation(
         call.distinct || call.ignoreNulls !== undefined ||
         call.args.length !== 1 || !arg) {return;}
     const filter = call.filter && partitionPredicate(call.filter, context);
-    if (call.filter && !filter) return;
+    if (call.filter && !filter) {return;}
     if (op === 'count' && arg.type === 'ref' && arg.name === '*' && !arg.table) {
       calls.push({ op, slot: null, ...(filter && { filter }) });
     } else if (arg.type !== 'ref') {
       const expression = partitionIntegerExpression(arg, context);
-      if (!expression) return;
+      if (!expression) {return;}
       calls.push({ op, slot: null, expression, ...(filter && { filter }) });
     } else {
       const access = columnAccess(context.columns, arg);

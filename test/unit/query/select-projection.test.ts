@@ -291,8 +291,14 @@ test('computed limits avoid zero scans and preserve errors in skipped rows', asy
   assert.equal(scans, 0);
   const result = select('SELECT id + 1 FROM t LIMIT 1 OFFSET 1', input);
   assert(result.columnBatches);
-  await assert.rejects(Array.fromAsync(result.rows()), /Skipped projection failed/);
-  await assert.rejects(Array.fromAsync(result.columnBatches()), /Skipped projection failed/);
+  await assert.rejects(
+    Array.fromAsync(result.rows()),
+    /Skipped projection failed/,
+  );
+  await assert.rejects(
+    Array.fromAsync(result.columnBatches()),
+    /Skipped projection failed/,
+  );
 });
 
 test('column DISTINCT pages unique computed values and copies accepted rows', async () => {

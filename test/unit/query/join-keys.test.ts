@@ -81,7 +81,7 @@ test('compiled composite keys match row keys without boxing decimals', () => {
     ],
     exposesDecimalCoefficients: true,
     plan: { operator: 'Scan' },
-    async *rows() { throw new Error('Unexpected row scan'); },
+    rows() { throw new Error('Unexpected row scan'); },
   };
   const read = compileJoinColumnKey(input, [2, 1, 0]);
   const vectors = [

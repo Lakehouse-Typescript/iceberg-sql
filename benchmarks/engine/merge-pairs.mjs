@@ -39,7 +39,7 @@ export async function compareMerge({
         process.env.TMPDIR = scratch;
         let spilled = false;
         const watcher = watch(scratch, (_, file) => {
-          if (file?.startsWith('iceberg-sql-merge-')) spilled = true;
+          if (file?.startsWith('iceberg-sql-merge-')) {spilled = true;}
         });
         let ms, usage;
         try {
@@ -61,15 +61,15 @@ export async function compareMerge({
       }
       assert.equal(sample.current.filesRemoved, sample.baseline.filesRemoved);
       assert.equal(sample.current.filesAdded, sample.baseline.filesAdded);
-      if (round) samples.push(sample);
+      if (round) {samples.push(sample);}
       console.error(JSON.stringify({round, ...sample}));
     }
     const ratio = key => median(samples.map(s => s.current[key] / s.baseline[key]));
     console.log(JSON.stringify({engine, size, changes, pairs, files: files.length,
       wallRatio: ratio('ms'), cpuRatio: ratio('cpuMs'), samples}));
   } finally {
-    if (previous === undefined) delete process.env.TMPDIR;
-    else process.env.TMPDIR = previous;
+    if (previous === undefined) {delete process.env.TMPDIR;}
+    else {process.env.TMPDIR = previous;}
     await rm(dir, {recursive: true, force: true});
   }
 }

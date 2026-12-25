@@ -202,11 +202,12 @@ async function deleteMutation(
   onRowsAffected?: (count: bigint) => void,
 ): Promise<IcebergMutationTable> {
   const where = request.whereAfterBind?.() ?? request.where;
-  const nativeWhere: IcebergPredicate | undefined = where.op !== 'runtime'
-    ? requireIcebergPredicate(where)
-    : !request.prepare
-      ? { op: 'runtime', evaluate: (row) => where.evaluate(sql(row)) }
-      : undefined;
+  let nativeWhere: IcebergPredicate | undefined;
+  if (where.op !== 'runtime') {
+    nativeWhere = requireIcebergPredicate(where);
+  } else if (!request.prepare) {
+    nativeWhere = { op: 'runtime', evaluate: (row) => where.evaluate(sql(row)) };
+  }
   if (nativeWhere && table.deleteWhereWithCount &&
       (onRowsAffected || !table.deleteWhere)) {
     const result = await table.deleteWhereWithCount(nativeWhere, writeOptions);
@@ -218,7 +219,7 @@ async function deleteMutation(
       table, request, sql, fields, readOptions,
     );
     const updated = await table.deleteWhere(nativeWhere, writeOptions);
-    if (count !== undefined) onRowsAffected?.(count);
+    if (count !== undefined) {onRowsAffected?.(count);}
     return updated;
   }
   if (request.where.op !== 'runtime') {

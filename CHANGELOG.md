@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.1 — 2026-12-24
+
+- Push eligible filters below two-input inner joins while preserving outer-join results.
+
 ## 0.9.0 — 2026-12-21
 
 - Spill large Iceberg `MERGE` source indexes and high-cardinality aggregate

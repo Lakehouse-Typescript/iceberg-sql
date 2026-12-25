@@ -50,7 +50,7 @@ if (process.argv[2] === '--sample') {
   assert.ok(Number.isSafeInteger(runs) && runs > 0);
   const names = process.argv.length > 2 ? process.argv.slice(2) : Object.keys(entries);
   const results = new Map(names.map(name => [name, []]));
-  for (const name of names) assert.ok(Object.hasOwn(entries, name), name);
+  for (const name of names) {assert.ok(Object.hasOwn(entries, name), name);}
   for (let round = 0; round < runs; round++) {
     for (const name of results.keys()) {
       const data = execFileSync(process.execPath, [fileURLToPath(import.meta.url), '--sample', name], {
