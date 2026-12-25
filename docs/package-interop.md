@@ -10,10 +10,15 @@ https://github.com/Lakehouse-Typescript/iceberg-sql/blob/main/docs/benchmarks.md
 )
 covers DuckDB 2.0. The npm package includes its user guides from `docs/`.
 
+For an existing candidate, set `SQL_ARCHIVE` to its absolute path. For
+interoperability checks, set `ICEBERG_ARCHIVE` to the absolute path of the
+verified `iceberg-typescript` archive. Use the filenames from your build.
+
 ```sh
 npm ci
 npm run test:package
-npm run test:package -- /path/to/iceberg-sql-0.9.0.tgz
+# To check an existing candidate instead, run the following command.
+npm run test:package -- "${SQL_ARCHIVE:?Set SQL_ARCHIVE to the verified archive path}"
 ```
 
 On this page
@@ -35,7 +40,7 @@ specific release candidate.
 npm ci
 npx --no-install playwright-core install chromium firefox webkit
 npm run test:runtime
-npm run test:runtime -- /path/to/iceberg-sql-0.9.0.tgz
+npm run test:runtime -- "$SQL_ARCHIVE"
 ```
 
 On a new Linux machine, add `--with-deps` to the Playwright install command.
@@ -52,9 +57,9 @@ to check an existing `iceberg-sql` release candidate.
 
 ```sh
 npm ci
-npm run test:interop -- /path/to/iceberg-typescript-0.10.0.tgz
-npm run test:interop -- /path/to/iceberg-typescript-0.10.0.tgz \
-  /path/to/iceberg-sql-0.9.0.tgz
+npm run test:interop -- "$ICEBERG_ARCHIVE"
+npm run test:interop -- "$ICEBERG_ARCHIVE" \
+  "$SQL_ARCHIVE"
 ```
 
 The suite checks that the SQL and TypeScript APIs can exchange Iceberg v1, v2,
@@ -82,7 +87,7 @@ authentication, set `ICEBERG_REST_TEST_TOKEN`.
 export ICEBERG_POSTGRES_TEST_URL=postgresql://localhost:5432/iceberg_test
 export ICEBERG_REST_TEST_URL=http://localhost:8181
 export ICEBERG_INTEROP_REQUIRE_CATALOGS=1
-npm run test:interop -- /path/to/iceberg-typescript-0.10.0.tgz
+npm run test:interop -- "$ICEBERG_ARCHIVE"
 ```
 
 In CI, set `ICEBERG_INTEROP_REQUIRE_CATALOGS=1` to require both test
@@ -98,7 +103,7 @@ overwrites a table during a REST commit and checks the final history
 independently of the TypeScript packages.
 
 ```sh
-npm run test:interop:reference -- /path/to/iceberg-typescript-0.10.0.tgz
+npm run test:interop:reference -- "$ICEBERG_ARCHIVE"
 ```
 
 The reference command also runs the package exchange checks. Set
@@ -117,7 +122,7 @@ package archive and the `SHA256SUMS` file.
 
 ```sh
 sha256sum --check SHA256SUMS
-npm install /path/to/iceberg-sql-0.9.0.tgz
+npm install "${SQL_ARCHIVE:?Set SQL_ARCHIVE to the verified archive path}"
 ```
 
 ## Verify a release candidate in GitHub Actions
@@ -147,5 +152,5 @@ Publish the matching Iceberg TypeScript version first.
 
 ```sh
 sha256sum --check SHA256SUMS
-npm publish --access public --tag latest ./iceberg-sql-0.9.0.tgz
+npm publish --access public --tag latest "${SQL_ARCHIVE:?Set SQL_ARCHIVE to the verified archive path}"
 ```
