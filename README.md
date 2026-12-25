@@ -5,6 +5,8 @@
 [![license][npm-license]][license]
 [![TypeScript types][npm-types]][npm-package]
 
+Node.js 22.15.0+ · [npm][lh-pkg] · [Ecosystem][lh-hub]
+
 Run embedded SQL in TypeScript and JavaScript apps against in-memory data and
 Apache Iceberg tables. Query the current table version or a saved version.
 
@@ -183,3 +185,6 @@ Open-source data infrastructure libraries for TypeScript and JavaScript.
 [avro-type-npm]: https://www.npmjs.com/package/avro-type
 [benchmark-guide]:
 https://github.com/Lakehouse-Typescript/iceberg-sql/blob/main/docs/benchmarks.md
+
+[lh-pkg]: https://www.npmjs.com/package/iceberg-sql
+[lh-hub]: https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs

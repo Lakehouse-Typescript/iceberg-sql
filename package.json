@@ -1,7 +1,7 @@
 {
   "name": "iceberg-sql",
   "version": "0.9.1",
-  "description": "Embedded SQL for Apache Iceberg tables and in-memory data.",
+  "description": "Query Apache Iceberg tables and in-memory data with an embedded SQL engine for TypeScript.",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/Lakehouse-Typescript/iceberg-sql.git"
