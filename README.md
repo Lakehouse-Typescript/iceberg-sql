@@ -10,7 +10,7 @@ Node.js 22.15.0+ · [npm][lh-pkg] · [Ecosystem][lh-hub]
 Run embedded SQL in TypeScript and JavaScript apps against in-memory data and
 Apache Iceberg tables. Query the current table version or a saved version.
 
-[Quick start](#quickstart) · [Guides](#documentation) ·
+[Quick start](#quickstart) · [Features](https://github.com/Lakehouse-Typescript/iceberg-sql/blob/main/FEATURES.md) · [Guides](#documentation) ·
 [Development](#development) · [License](#license)
 
 ## Quickstart
