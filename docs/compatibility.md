@@ -77,8 +77,8 @@ conflict and preserves the table history. See
   [Spark array bounds][spark-array-index] · [DuckDB list subscripts][duck-lists]
 - **Try a cast.** `TRY_CAST(value AS type)` uses the same conversions as
   `CAST`. It returns a typed `NULL` when the value has the wrong format or is
-  outside the type's range. An unsupported conversion or an error while
-  evaluating the value still raises an error.
+  outside the type's range. Choose a valid source and target type pair. Invalid type pairs and
+  errors evaluating the input expression still raise an error.
   [Spark ANSI functions][spark-ansi]
 - **Sort order for null values**. Iceberg SQL and Spark put nulls first in
   ascending (`ASC`) order and last in descending (`DESC`) order. DuckDB puts
