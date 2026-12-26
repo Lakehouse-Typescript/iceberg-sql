@@ -1,5 +1,7 @@
 # Iceberg SQL features
 
+[Quick start](README.md#quickstart) · [iceberg-sql](README.md)
+
 ## Query data in process
 
 - Register in-memory data and Iceberg tables in a TypeScript session.

@@ -1,17 +1,18 @@
-# iceberg-sql
+# Iceberg SQL — Embedded SQL for TypeScript
+
+`iceberg-sql` is an embedded SQL engine for querying Apache Iceberg tables and in-memory data in TypeScript and JavaScript. Read the latest table state or select a saved snapshot to reproduce an earlier result.
 
 [![npm version][npm-version]][npm-package]
 [![weekly downloads][npm-weekly]][npm-package]
 [![license][npm-license]][license]
 [![TypeScript types][npm-types]][npm-package]
 
-Node.js 22.15.0+ · [npm][lh-pkg] · [Ecosystem][lh-hub]
-
-Run embedded SQL in TypeScript and JavaScript apps against in-memory data and
-Apache Iceberg tables. Query the current table version or a saved version.
+Node.js 22.15.0+ · [`iceberg-sql` on npm][lh-pkg] · [Ecosystem][lh-hub]
 
 [Quick start](#quickstart) · [Features](https://github.com/Lakehouse-Typescript/iceberg-sql/blob/main/FEATURES.md) · [Guides](#documentation) ·
 [Development](#development) · [License](#license)
+
+Use [`iceberg-typescript`](https://github.com/Lakehouse-Typescript/iceberg-typescript#quickstart) to create tables and [`iceberg-catalog`](https://github.com/Lakehouse-Typescript/iceberg-catalog#quick-start) to share them through a REST catalog.
 
 ## Quickstart
 
