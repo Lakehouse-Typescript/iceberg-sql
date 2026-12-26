@@ -52,8 +52,9 @@ test('automatic grouping preserves counts across the spill boundary', async () =
 
 test('automatic grouping cleans up after cancellation and disk limits', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'automatic-aggregate-'));
-  const previous = process.env.TMPDIR;
-  process.env.TMPDIR = directory;
+  const tempVariable = process.platform === 'win32' ? 'TEMP' : 'TMPDIR';
+  const previous = process.env[tempVariable];
+  process.env[tempVariable] = directory;
   try {
     const stream = executeAutomaticGroups(
       [(row) => row[0] ?? null], operations, rows(1000), signal(),
@@ -69,9 +70,9 @@ test('automatic grouping cleans up after cancellation and disk limits', async ()
     assert.deepEqual(await readdir(directory), []);
   } finally {
     if (previous === undefined) {
-      delete process.env.TMPDIR;
+      delete process.env[tempVariable];
     } else {
-      process.env.TMPDIR = previous;
+      process.env[tempVariable] = previous;
     }
     await rm(directory, { recursive: true, force: true });
   }

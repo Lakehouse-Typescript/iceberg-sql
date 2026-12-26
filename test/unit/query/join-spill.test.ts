@@ -117,8 +117,9 @@ test('joins exceed memory without spill and finish with a disk budget', async ()
 
 test('removes join spill files on stream close and abort', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'join-spill-test-'));
-  const previous = process.env.TMPDIR;
-  process.env.TMPDIR = directory;
+  const tempVariable = process.platform === 'win32' ? 'TEMP' : 'TMPDIR';
+  const previous = process.env[tempVariable];
+  process.env[tempVariable] = directory;
   try {
     const values = Array.from({ length: 5000 }, (_, index) => [index, index]);
     const sql = new SqlSession({ limits: { maxJoinSpillBytes: 8 << 20 } })
@@ -140,10 +141,10 @@ test('removes join spill files on stream close and abort', async () => {
     assert.deepEqual(await readdir(directory), []);
   } finally {
     if (previous === undefined) {
-      delete process.env.TMPDIR;
+      delete process.env[tempVariable];
     }
     else {
-      process.env.TMPDIR = previous;
+      process.env[tempVariable] = previous;
     }
     await rm(directory, { recursive: true, force: true });
   }

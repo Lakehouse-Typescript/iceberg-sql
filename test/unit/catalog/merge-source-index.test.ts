@@ -23,8 +23,9 @@ function entry(id: number, matchable = true): MergeSourceRow {
 
 test('spills merge rows and preserves keys and match state', async () => {
   const directory = mkdtempSync(join(tmpdir(), 'merge-index-test-'));
-  const previous = process.env.TMPDIR;
-  process.env.TMPDIR = directory;
+  const tempVariable = process.platform === 'win32' ? 'TEMP' : 'TMPDIR';
+  const previous = process.env[tempVariable];
+  process.env[tempVariable] = directory;
   const signal = executionSignal(undefined, resolveLimits({
     maxWorkingMemoryBytes: 64 * 1024,
   }));
@@ -71,10 +72,10 @@ test('spills merge rows and preserves keys and match state', async () => {
     assert.equal(budget.availableBytes, 64 * 1024);
     assert.deepEqual(readdirSync(directory), []);
     if (previous === undefined) {
-      delete process.env.TMPDIR;
+      delete process.env[tempVariable];
     }
     else {
-      process.env.TMPDIR = previous;
+      process.env[tempVariable] = previous;
     }
     rmSync(directory, { recursive: true, force: true });
   }
