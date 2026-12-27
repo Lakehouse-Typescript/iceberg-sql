@@ -38,3 +38,17 @@ test('duplicate labels and incomplete rows keep their SQL codes', async () => {
   await assert.rejects(namedRows({ columns: [id], rows: [[]] }).next(),
     { sqlCode: 'INVALID_ARGUMENT' });
 });
+
+test('built-in and numeric names keep separate values', async () => {
+  const columns = ['constructor', '__proto__', '0'].map(name => ({ name }));
+  const rows = [[1, null, 'a'], [2, 3, 'b']];
+  const result = await Array.fromAsync(namedRows({ columns, rows }));
+  assert.deepEqual(result, [
+    { constructor: 1, ['__proto__']: null, 0: 'a' },
+    { constructor: 2, ['__proto__']: 3, 0: 'b' },
+  ]);
+  await assert.rejects(
+    namedRows({ columns, rows: [new Array(3)] }).next(),
+    { sqlCode: 'INVALID_ARGUMENT' },
+  );
+});

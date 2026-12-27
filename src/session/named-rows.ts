@@ -14,17 +14,21 @@ export async function* namedRows(result: {
     }
     seen.add(name);
   }
+  // Give every label its own data property, including __proto__.
+  const shape = Object.fromEntries(names.map(name => [name, null] as const));
   for await (const row of result.rows) {
     if (row.length !== names.length) {
       throw invalidArgument('Expected one SQL value per result column');
     }
-    const entries = names.map((name, index) => {
+    const record: Record<string, SqlValue> = { ...shape };
+    for (let index = 0; index < names.length; index++) {
+      const name = names[index]!;
       const value = row[index];
       if (value === undefined) {
         throw invalidArgument(`Missing SQL value for ${name}`);
       }
-      return [name, value] as const;
-    });
-    yield Object.fromEntries(entries);
+      record[name] = value;
+    }
+    yield record;
   }
 }

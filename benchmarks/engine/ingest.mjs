@@ -18,13 +18,14 @@ const entry = (name, path) =>
 async function verify(table) {
   const seen = new Uint8Array(Math.ceil(size / 8));
   let count = 0;
-  for await (const { id, customer_id, country, amount } of table.scan()) {
+  for await (const row of table.scan()) {
+    const { id, customer_id: customerId, country, amount } = row;
     assert.ok(id >= 0n && id < BigInt(size));
     const i = Number(id);
     const mask = 1 << (i % 8);
     assert.equal(seen[i >> 3] & mask, 0, 'duplicate order ' + id);
     seen[i >> 3] |= mask;
-    assert.equal(customer_id, id % 100000n);
+    assert.equal(customerId, id % 100000n);
     assert.equal(country, countries[i % 4]);
     const cents = id * 125n;
     assert.equal(

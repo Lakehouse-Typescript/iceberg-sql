@@ -229,6 +229,16 @@ workloads, including TPC-H and TPC-DS.
 - `benchmarks/` groups browser, commerce, SQL, TPC-H, and TPC-DS suites.
   Reusable tools live in `benchmarks/common/`.
 
+### Stream exact values by name
+
+Give each selected column a unique alias. The named-row checks compare
+collected and streamed results, preserve 64-bit IDs and verify that stopping
+after one row closes the source.
+
+```sh
+node --experimental-strip-types --test test/unit/session/named-rows.test.ts
+```
+
 ## Lakehouse TypeScript ecosystem
 
 Open-source data infrastructure libraries for TypeScript and JavaScript.
