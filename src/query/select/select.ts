@@ -39,7 +39,8 @@ function computedProjection(
     }
     return compileColumnExpression(expr, resultContext);
   });
-  const predicate = bindWhere(residual, term => compileColumnExpression(term, context));
+  const predicate = bindWhere(residual,
+    term => compileColumnExpression(term, context));
   const { distinctStep } = stages;
   if (distinctStep) {
     const keep = predicate
@@ -62,7 +63,8 @@ function computedProjection(
         const sorted = stages.sortStep
           ? measureRows(stages.sortStep, sortRows(
             unique,
-            (row: SqlRow) => ({ row, keys: distinctSlots.map(slot => row[slot] ?? null) }),
+            (row: SqlRow) =>
+              ({ row, keys: distinctSlots.map(slot => row[slot] ?? null) }),
             order, capacity, signal,
           ), signal)
           : unique;
@@ -84,14 +86,16 @@ function computedProjection(
     const selected = filtered(signal);
     if (!limitStep) {return selected;}
     // OFFSET discards projected rows, so skipped expressions can still fail.
-    return pageColumnBatches(selected, offset, limit, signal, (vectors, index) => {
+    return pageColumnBatches(selected, offset,
+      limit, signal, (vectors, index) => {
       const cursor = { vectors, index };
       for (const evaluate of expressions) {evaluate(cursor);}
     });
   };
   const batches = (signal?: AbortSignal) => {
     const projected = measureBatches(
-      projectStep, projectedRowBatches(input(signal), expressions, signal), signal,
+      projectStep, projectedRowBatches(input(signal),
+        expressions, signal), signal,
     );
     return limitStep ? measureBatches(limitStep, projected, signal) : projected;
   };

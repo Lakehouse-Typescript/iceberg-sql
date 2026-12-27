@@ -152,7 +152,8 @@ for (const id of ids) {
       const expectedRow = referenceRows[rowIndex];
       assert(expectedRow, `Missing reference row ${rowIndex + 1}`);
       for (const [columnIndex, value] of row.entries()) {
-        const column: Reference['schema'][number] | undefined = expected.schema[columnIndex];
+        const column: Reference['schema'][number] | undefined =
+          expected.schema[columnIndex];
         const cell: string | null | undefined = expectedRow[columnIndex];
         assert(column && cell !== undefined, 'Missing reference column');
         compareValue(

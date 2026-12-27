@@ -1,4 +1,6 @@
-import { addJoinFilter, propagateJoinFilters } from 'spark-typescript/execution';
+import {
+  addJoinFilter, propagateJoinFilters,
+} from 'spark-typescript/execution';
 import type {
   Relation,
   RuntimeFilters,
@@ -34,7 +36,8 @@ export function propagatedFilters(
 ) {
   return propagateJoinFilters(
     left.columns.length, keys, kept, filters,
-    (l, r) => joinColumn(left.columns, l).type === joinColumn(right.columns, r).type,
+    (l, r) => joinColumn(left.columns,
+      l).type === joinColumn(right.columns, r).type,
   );
 }
 

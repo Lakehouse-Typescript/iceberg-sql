@@ -1,11 +1,15 @@
 import { PartitionExpressionFallback } from 'spark-typescript/execution';
-import { maxParallelAggregationEstimate } from '../aggregate/aggregate-policy.ts';
+import {
+  maxParallelAggregationEstimate,
+} from '../aggregate/aggregate-policy.ts';
 import { partitionExecutor } from './partition-aggregate.ts';
 import type { Expr, ExprCall } from '../../parser/ast.ts';
 import {
   columnAccess, compileColumnExpression, decimalExpressionType,
 } from '../../expression/expression.ts';
-import type { ColumnCursor, ExpressionContext } from '../../expression/expression.ts';
+import type {
+  ColumnCursor, ExpressionContext,
+} from '../../expression/expression.ts';
 import { batchesFor } from '../../query-plan/plan.ts';
 import type {
   CountedRow, PlanStep, Relation, RowBatch,
@@ -13,7 +17,9 @@ import type {
 import { hashKey, rowKey, truth } from '../../values/values.ts';
 import { decimalAggregateType } from '../../values/decimal-type.ts';
 import type { HashKey, SqlRow } from '../../values/values.ts';
-import { measureColumnBatches, measureRows, scanTelemetry } from '../../runtime/profile.ts';
+import {
+  measureColumnBatches, measureRows, scanTelemetry,
+} from '../../runtime/profile.ts';
 import type {
   ColumnGroup,
   GroupedRowCounts,
@@ -51,20 +57,25 @@ function numericAggregateSlot(selection: PreparedSelect) {
     !source.numericJoinTotals || statement.where || statement.having ||
     grouping.sets || windows || distinct || residual.length
   ) {return;}
-  const aggregates = [...new Map(calls.map(call => [JSON.stringify(call), call])).values()];
+  const aggregates =
+    [...new Map(calls.map(call => [JSON.stringify(call), call])).values()];
   if (aggregates.length < 1 || aggregates.length > 2) {return;}
   const count = aggregates.find(call => call.function.name === 'count' &&
     !call.filter && !call.distinct && call.args.length === 1 &&
-    call.args[0]?.type === 'ref' && call.args[0].name === '*' && !call.args[0].table);
+    call.args[0]?.type === 'ref' &&
+      call.args[0].name === '*' && !call.args[0].table);
   const sum = aggregates.find(call => call.function.name === 'sum' &&
     !call.filter && !call.distinct && call.args.length === 1 &&
     call.args[0]?.type === 'ref' && call.args[0].name !== '*');
   const argument = sum?.args[0];
-  if (aggregates.length !== (count ? 2 : 1) || argument?.type !== 'ref') {return;}
+  if (aggregates.length !== (count ? 2 : 1) || argument?.type !== 'ref') {
+    return;
+  }
   const { index, path } = columnAccess(context.columns, argument);
   if (path.length) {return;}
   const type = context.columns[index]?.type;
-  if (type === 'integer' || type === 'bigint') {return { slot: index, decimal: undefined };}
+  if (type === 'integer' ||
+    type === 'bigint') {return { slot: index, decimal: undefined };}
   if (type !== 'decimal') {return;}
   const input = decimalExpressionType(argument, context);
   if (!input) {return;}
@@ -84,7 +95,8 @@ function groupedCountJoinSlots(selection: PreparedSelect) {
   } = selection;
   if (
     !source.factorizedCountGroups || !grouping.keys.length || grouping.sets ||
-    statement.where || statement.having || windows || distinct || residual.length
+    statement.where || statement.having ||
+      windows || distinct || residual.length
   ) {return;}
   if (!calls.length || calls.some(call =>
     call.function.name !== 'count' || call.filter || call.distinct ||
@@ -328,7 +340,8 @@ export function aggregateExecutor(
   const partition = partitionExecutor(selection);
   const factorized = factorizedJoinSlots(selection);
   const countGroupSlots = groupedCountJoinSlots(selection);
-  const numericSlot = !grouping.keys.length ? numericAggregateSlot(selection) : undefined;
+  const numericSlot = !grouping.keys.length
+    ? numericAggregateSlot(selection) : undefined;
   const groupedNumeric = grouping.keys.length && source.factorizedNumericGroups
     ? numericAggregateSlot(selection) : undefined;
   const numericGroupSlots: number[] = [];
@@ -370,7 +383,8 @@ export function aggregateExecutor(
     inputBatches?: AsyncIterable<RowBatch, unknown, unknown>,
   ): SqlRows => {
     // Keep the separate filter operator when collecting execution profiles.
-    const keep = grouping.keys.length && columnPredicate && (!filterStep || !scanTelemetry(filterStep, signal))
+    const keep = grouping.keys.length && columnPredicate &&
+      (!filterStep || !scanTelemetry(filterStep, signal))
       ? (cursor: ColumnCursor) => truth(columnPredicate(cursor)) === true
       : undefined;
     const reduced = partition?.(signal);
@@ -398,9 +412,11 @@ export function aggregateExecutor(
       factorized.distinctSlot,
       signal,
     );
-    const numericGroups = groupedNumeric && numericGroupSlots.length === grouping.keys.length
+    const numericGroups = groupedNumeric &&
+      numericGroupSlots.length === grouping.keys.length
       ? source.factorizedNumericGroups?.(
-          numericGroupSlots, groupedNumeric.slot, groupedNumeric.decimal, signal,
+          numericGroupSlots, groupedNumeric.slot,
+            groupedNumeric.decimal, signal,
         )
       : undefined;
     const countGroups = countGroupSlots &&
@@ -423,7 +439,8 @@ export function aggregateExecutor(
         try {
           yield* aggregation.executeFactorized(countGroups, signal);
         } catch (error) {
-          if (!automaticJoinSpill(signal) || !(error instanceof SqlLimitError) ||
+          if (!automaticJoinSpill(signal) ||
+            !(error instanceof SqlLimitError) ||
               error.limitName !== 'maxWorkingMemoryBytes') {throw error;}
           yield* aggregation.execute(input, signal, inputBatches);
         }
@@ -450,8 +467,10 @@ export function aggregateExecutor(
         source.columns.length,
         signal,
       );
-    } else if (autoSpill && aggregation.executeAutomaticColumns && sourceColumns) {
-      output = aggregation.executeAutomaticColumns(input, aggregateBatches(signal, Boolean(keep)), signal, keep);
+    } else if (autoSpill &&
+      aggregation.executeAutomaticColumns && sourceColumns) {
+      output = aggregation.executeAutomaticColumns(input,
+        aggregateBatches(signal, Boolean(keep)), signal, keep);
     } else if (columns && !autoSpill) {
       output = executeColumnAggregation(
         columns,
@@ -463,7 +482,8 @@ export function aggregateExecutor(
         filterStep,
       );
     } else if (vectorColumns && !autoSpill) {
-      output = vectorColumns(aggregateBatches(signal, Boolean(keep)), signal, keep);
+      output = vectorColumns(aggregateBatches(signal, Boolean(keep)),
+        signal, keep);
     } else if (leftJoinCounts && joinCountSlots && !autoSpill) {
       const { column, groupSlots, outputs } = joinCountSlots;
       output = (async function* () {
@@ -566,7 +586,8 @@ async function partitionAggregation(
         rows = columns.groupedCounts.merge(parts, signal, memory);
       }
     } else if (columns.parallel ||
-        (estimatedRows !== undefined && estimatedRows <= maxParallelAggregationEstimate)) {
+        (estimatedRows !== undefined &&
+          estimatedRows <= maxParallelAggregationEstimate)) {
       // Group cardinality cannot exceed input rows. Workers still enforce the
       // hard group cap if scan statistics underestimate the input.
       const parts = await run<ColumnGroup[] | undefined>(

@@ -6,11 +6,16 @@ import {
 } from 'spark-typescript/execution';
 import { SqlError } from '../../shared/errors.ts';
 import { sqlNumber } from '../../values/values.ts';
-import { eraseAggregateState, type AggregateKernel } from './aggregate-functions.ts';
+import {
+  eraseAggregateState, type AggregateKernel,
+} from './aggregate-functions.ts';
 
-export { isStatisticsName, statisticsArity, type StatisticsName } from 'spark-typescript/execution';
+export {
+  isStatisticsName, statisticsArity, type StatisticsName,
+} from 'spark-typescript/execution';
 
-export function statisticsKernel(name: StatisticsName): AggregateKernel<object> {
+export function statisticsKernel(
+  name: StatisticsName): AggregateKernel<object> {
   if (isUnivariateStatistic(name)) {
     const kernel = univariateKernel(name);
     return eraseAggregateState({

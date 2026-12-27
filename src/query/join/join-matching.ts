@@ -14,7 +14,9 @@ import {
   type SqlRow,
   type SqlValue,
 } from '../../values/values.ts';
-import { compileJoinColumnKey, evaluatedJoinKey, joinKey } from './join-keys.ts';
+import {
+  compileJoinColumnKey, evaluatedJoinKey, joinKey,
+} from './join-keys.ts';
 import type {
   BuildIndex,
   JoinEntry,
@@ -116,7 +118,8 @@ export function directColumnJoin(
       for (let i = 0; i < projection.length; i++) {
         const { probe, slot } = projection[i]!;
         result[i] = probe
-          ? requireValue(vectors[slot], 'Missing projected join vector').get(row)
+          ? requireValue(vectors[slot],
+            'Missing projected join vector').get(row)
           : entry?.row[slot] ?? null;
       }
       return result;

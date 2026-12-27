@@ -881,9 +881,12 @@ test('DELETE delegates nullable comparisons and timestamp day bounds to Iceberg'
   ] as const;
   for (const [condition, expected] of cases) {
     calls.length = 0;
-    const session = new SqlSession().register('events', writableIcebergSource(events));
+    const session = new SqlSession().register('events',
+      writableIcebergSource(events));
     await session.execute('DELETE FROM events WHERE ' + condition);
-    assert.deepEqual(calls.filter(([op]) => op === 'delete').map(call => call[1]), [expected], condition);
+    assert.deepEqual(calls.filter(([op]) => op === 'delete').map(
+      call => call[1]), [expected], condition
+    );
     const counts = calls.filter(([op]) => op === 'count');
     assert.equal(counts.length, 1);
     const count = counts[0];
@@ -922,7 +925,8 @@ test('counted-only writers expose DELETE and preserve zero affected rows', async
     calls.push(['counted']);
     return { table, rowsAffected: 0n };
   };
-  const session = new SqlSession().register('events', writableIcebergSource(table));
+  const session = new SqlSession().register('events',
+    writableIcebergSource(table));
   const result = await session.execute('DELETE FROM events WHERE id = 42');
   assert.equal('rowsAffected' in result && result.rowsAffected, 0n);
   assert.deepEqual(calls, [['counted']]);
@@ -932,14 +936,16 @@ test('bound UPDATE values skip target decoding and remain scoped to each executi
   const { table } = fixture();
   const values: unknown[] = [];
   table.updateWhere = async (_where, update) => {
-    const row = { get id(): never { throw new Error('Decoded unused target'); } };
+    const row =
+      { get id(): never { throw new Error('Decoded unused target'); } };
     const first = update(row);
     values.push(first.label);
     first.label = 'writer mutation';
     values.push(update(row).label);
     return table;
   };
-  const session = new SqlSession().register('events', writableIcebergSource(table));
+  const session = new SqlSession().register('events',
+    writableIcebergSource(table));
   for (const label of ['first', 'second']) {
     await session.execute('UPDATE events SET label = $1 WHERE id = 42', {
       parameters: [label],
@@ -960,7 +966,8 @@ test('INSERT SELECT reads projected vectors only as the writer consumes rows', a
     }
     return table;
   };
-  const session = new SqlSession().register('events', writableIcebergSource(table))
+  const session = new SqlSession().register('events',
+    writableIcebergSource(table))
     .register('incoming', {
       columns: [{ name: 'id', type: 'bigint' }],
       async *scan() {
@@ -968,12 +975,14 @@ test('INSERT SELECT reads projected vectors only as the writer consumes rows', a
         for (const start of [0, 3]) {
           yield {
             rowCount: 3,
-            vectors: [{ get(index) { reads++; return BigInt(start + index); } }],
+            vectors:
+              [{ get(index) { reads++; return BigInt(start + index); } }],
           };
         }
       },
     });
   await session.execute('INSERT INTO events (id) SELECT id FROM incoming');
   assert.equal(scans, 1);
-  assert.deepEqual(written, Array.from({ length: 6 }, (_, i) => ({ id: BigInt(i) })));
+  assert.deepEqual(written,
+    Array.from({ length: 6 }, (_, i) => ({ id: BigInt(i) })));
 });

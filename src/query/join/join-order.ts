@@ -93,7 +93,8 @@ export function joinInnerInputs(
     inputs,
     (leaves) => bindJoinConditions(leaves, conditions),
     (left, right, tests, output) => joinRelations(
-      left, right, 'INNER JOIN', tests, parameters, undefined, output, maxStringLength,
+      left, right, 'INNER JOIN', tests, parameters,
+        undefined, output, maxStringLength,
     ),
     required,
     defaultEstimatedJoinRows,

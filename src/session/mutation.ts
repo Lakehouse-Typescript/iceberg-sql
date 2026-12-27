@@ -430,7 +430,8 @@ export function mutationRequest(
   return {
     type: 'update',
     update: assignments(statement.assignments, target, context),
-    ...(statement.assignments.every(({ value }) => isConstantAssignment(value)) &&
+    ...(statement.assignments.every(({ value }) =>
+      isConstantAssignment(value)) &&
       { constant: true }),
     where,
     ...(bind && { bind }),

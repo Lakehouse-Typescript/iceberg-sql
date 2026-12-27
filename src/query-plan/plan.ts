@@ -179,7 +179,8 @@ export interface ScanPlan {
 }
 
 function withScanBytes(
-  relation: Relation, provider: RuntimeTableProvider, columns: readonly Column[],
+  relation: Relation, provider: RuntimeTableProvider,
+    columns: readonly Column[],
   rows: number | undefined,
 ): Relation {
   return Object.defineProperty(relation, 'estimatedBytes', {
@@ -189,12 +190,17 @@ function withScanBytes(
 }
 
 function estimateScanBytes(
-  provider: RuntimeTableProvider, columns: readonly Column[], rows: number | undefined,
+  provider: RuntimeTableProvider,
+    columns: readonly Column[], rows: number | undefined,
 ): number | undefined {
   const sizes = provider.estimatedColumnBytes;
   const total = provider.estimatedRows;
-  if (!sizes || rows === undefined || total === undefined || !Number.isFinite(total) || total < 0) {return;}
-  const positions = new Map(provider.columns.map((column, index) => [column.name, index]));
+  if (!sizes || rows === undefined || total === undefined ||
+    !Number.isFinite(total) || total < 0) {
+    return;
+  }
+  const positions =
+    new Map(provider.columns.map((column, index) => [column.name, index]));
   let bytes = total * 32;
   for (const column of columns) {
     const index = positions.get(column.name);

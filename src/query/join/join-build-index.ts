@@ -27,7 +27,8 @@ export function buildIndex(
         const type = build.columns[slot]?.type;
         const probeSlot = inputs.probeKeys[i];
         return (type === 'integer' || type === 'bigint') &&
-          probeSlot !== undefined && inputs.probe.columns[probeSlot]?.type === type;
+          probeSlot !== undefined &&
+            inputs.probe.columns[probeSlot]?.type === type;
       })
     : [];
   return buildJoinIndex<SqlValue>({

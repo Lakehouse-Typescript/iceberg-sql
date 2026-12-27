@@ -216,7 +216,9 @@ export function memorySource(
         const sizes = columns.map(() => 0);
         for (const row of rows) {
           for (let index = 0; index < row.length; index++) {
-            sizes[index]! += memoryEstimateBytes.valueSlot + valueBytes(row[index]!);
+            sizes[index]! += memoryEstimateBytes.valueSlot + valueBytes(
+              row[index]!
+            );
           }
         }
         columnBytes = sizes;

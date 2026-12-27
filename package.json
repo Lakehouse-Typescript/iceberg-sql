@@ -1,7 +1,7 @@
 {
   "name": "iceberg-sql",
   "version": "0.9.3",
-  "description": "Query Apache Iceberg snapshots and in-memory data with an embedded SQL engine for TypeScript and JavaScript.",
+  "description": "Query Iceberg snapshots and in-memory tables with SQL.",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/Lakehouse-Typescript/iceberg-sql.git"
@@ -52,7 +52,7 @@
   },
   "scripts": {
     "test:readme-installs": "node scripts/check-readme-installs.mjs",
-    "build": "tsc -p tsconfig.json --emitDeclarationOnly && node scripts/bundle.mjs",
+    "build": "tsc --emitDeclarationOnly && node scripts/bundle.mjs",
     "lint": "npm run lint:code && npm run lint:lines && npm run lint:checks",
     "lint:checks": "npm run lint:names && npm run lint:errors",
     "lint:errors": "node scripts/check-error-contracts.mjs",

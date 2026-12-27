@@ -251,8 +251,12 @@ test('binds aggregate filters, vectors, distinct counts, and weighted rows', () 
     aggregateCall('COUNT(v) FILTER (WHERE v > 0)'), context, true,
   );
   assert(filtered.vector?.filter);
-  assert.equal(filtered.vector.filter({ vectors: [{ get: () => 2 }], index: 0 }), true);
-  assert.equal(filtered.vector.filter({ vectors: [{ get: () => null }], index: 0 }), null);
+  assert.equal(filtered.vector.filter(
+    { vectors: [{ get: () => 2 }], index: 0 }), true
+  );
+  assert.equal(filtered.vector.filter(
+    { vectors: [{ get: () => null }], index: 0 }), null
+  );
   const filteredState = filtered.create();
   filtered.add(filteredState, [-1]);
   filtered.add(filteredState, [2]);
@@ -1679,7 +1683,8 @@ test('evaluates grouped aggregate filters before reading payload vectors', async
     k: [1, 1, 2, 2], flag: [false, true, null, true], v: [100, 3, 200, 7],
   };
   const reads: number[] = [];
-  const db = new SqlSession({ limits: { maxWorkingMemoryBytes: 1_000_000 } }).register('t', {
+  const db = new SqlSession(
+    { limits: { maxWorkingMemoryBytes: 1_000_000 } }).register('t', {
     columns,
     async *scan({ columns: requested }) {
       yield {
@@ -1709,7 +1714,8 @@ test('evaluates computed grouping keys from shared column reads', async () => {
       async *scan() {
         yield {
           rowCount: 8,
-          vectors: [{ get(index: number) { reads.push(index); return index; } }],
+          vectors:
+            [{ get(index: number) { reads.push(index); return index; } }],
         };
       },
     });
@@ -1740,12 +1746,15 @@ test('small scans can merge partial sums without key cardinality statistics', as
         runs++;
         const run = await loadPartitionProgram<T>(program);
         async function* part(amount: number) {
-          yield { rowCount: 2, columns: { id: [1, 2], amount: [BigInt(amount), null] } };
+          yield { rowCount: 2,
+            columns: { id: [1, 2], amount: [BigInt(amount), null] } };
         }
         return [await run(part(10), input), await run(part(20), input)];
       },
     }, { fields, estimatedRows: 4 }));
-  const result = await db.query('SELECT id, SUM(amount) FROM t GROUP BY id ORDER BY id');
+  const result = await db.query(
+    'SELECT id, SUM(amount) FROM t GROUP BY id ORDER BY id'
+  );
   assert.deepEqual(result.rows, [[1, decimal('0.30')], [2, null]]);
   assert.equal(runs, 1);
 });

@@ -1,6 +1,8 @@
 import type { PartitionPredicate } from 'spark-typescript/execution';
 import type { Expr } from '../../parser/ast.ts';
-import { columnAccess, type ExpressionContext } from '../../expression/expression.ts';
+import {
+  columnAccess, type ExpressionContext,
+} from '../../expression/expression.ts';
 
 type Comparison = Extract<PartitionPredicate, { kind: 'compare' }>['op'];
 
@@ -32,7 +34,8 @@ export function partitionPredicate(
   if (expr.type === 'boolean') {return { kind: 'literal', value: expr.value };}
   if (expr.type === 'ref') {
     const access = reference(expr);
-    return access?.column.type === 'boolean' ? { kind: 'boolean', slot: access.index } : undefined;
+    return access?.column.type === 'boolean'
+      ? { kind: 'boolean', slot: access.index } : undefined;
   }
   if (expr.type === 'unary') {
     if (expr.op === 'NOT') {
@@ -41,7 +44,8 @@ export function partitionPredicate(
     }
     if (expr.op === 'IS NULL' || expr.op === 'IS NOT NULL') {
       const access = reference(expr.operand);
-      return access && { kind: 'null', slot: access.index, negated: expr.op === 'IS NOT NULL' };
+      return access && { kind: 'null', slot: access.index,
+        negated: expr.op === 'IS NOT NULL' };
     }
     if (expr.op === 'IS TRUE' || expr.op === 'IS NOT TRUE' ||
         expr.op === 'IS FALSE' || expr.op === 'IS NOT FALSE') {
@@ -57,15 +61,18 @@ export function partitionPredicate(
   if (expr.op === 'AND' || expr.op === 'OR') {
     const left = partitionPredicate(expr.left, context);
     const right = partitionPredicate(expr.right, context);
-    return left && right && { kind: expr.op === 'AND' ? 'and' : 'or', left, right };
+    return left && right &&
+      { kind: expr.op === 'AND' ? 'and' : 'or', left, right };
   }
   if (!comparison(expr.op)) {return;}
   if (expr.op === '=' || expr.op === '!=') {
-    for (const [ref, literal] of [[expr.left, expr.right], [expr.right, expr.left]] as const) {
+    for (const [ref, literal] of [[expr.left, expr.right],
+      [expr.right, expr.left]] as const) {
       const access = reference(ref);
       if (access && (literal.type === 'string' || literal.type === 'boolean') &&
           access.column.type === literal.type) {
-        return { kind: 'equal', slot: access.index, value: literal.value, negated: expr.op === '!=' };
+        return { kind: 'equal', slot: access.index,
+          value: literal.value, negated: expr.op === '!=' };
       }
     }
   }

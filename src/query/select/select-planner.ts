@@ -123,7 +123,8 @@ function prepareInput(
     ? resolveHavingAliasReferences(statement.having, items)
     : undefined;
   const distinct = statement.distinct === 'distinct';
-  const distinctSlots = distinctOrderSlots(distinct, items, orderItems, source.columns);
+  const distinctSlots = distinctOrderSlots(distinct,
+    items, orderItems, source.columns);
   const resultExpressions = [
     ...items.map(({ expr }) => expr),
     ...orderItems.map(({ by }) => by),

@@ -1,5 +1,6 @@
 import {
-  compositeVectorKey, estimatedJoinInputRows, estimateJoinRows, integerJoinFilter, joinKeyGroups,
+  compositeVectorKey, estimatedJoinInputRows,
+    estimateJoinRows, integerJoinFilter, joinKeyGroups,
   runtimeFilterKeyLimit,
 } from 'spark-typescript/execution';
 import { decimalScale } from '../../query-plan/output-column.ts';
@@ -191,7 +192,8 @@ export function compileJoinColumnKey(
   coercions?: readonly (ComparisonCoercion | undefined)[],
   nullsMatch?: readonly boolean[],
 ) {
-  if (keys.length <= 2 || coercions?.some(Boolean) || nullsMatch?.some(Boolean) ||
+  if (keys.length <= 2 || coercions?.some(Boolean) ||
+    nullsMatch?.some(Boolean) ||
       keys.some(slot => !['integer', 'bigint', 'decimal', 'string'].includes(
         joinColumn(input.columns, slot).type,
       ))) {
@@ -287,7 +289,8 @@ export function estimateJoin(
   const rightRows = rowsFor(right);
   return estimateJoinRows(
     leftRows, rightRows,
-    keys.map(([a, b]) => [joinColumn(left.columns, a), joinColumn(right.columns, b)] as const),
+    keys.map(([a, b]) => [joinColumn(left.columns, a),
+      joinColumn(right.columns, b)] as const),
   );
 }
 
@@ -314,5 +317,6 @@ export function filterForKeys(
   if (column.type !== 'integer' && column.type !== 'bigint') {
     return;
   }
-  return integerJoinFilter(position, column.type, keys, filterKeyLimit(probe, position));
+  return integerJoinFilter(position, column.type,
+    keys, filterKeyLimit(probe, position));
 }

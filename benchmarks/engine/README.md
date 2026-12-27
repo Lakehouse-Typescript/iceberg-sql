@@ -40,7 +40,8 @@ Run locally after building the three sibling packages.
 ```sh
 node benchmarks/engine/delete.mjs iceberg-sql
 CHUNKS=3 node benchmarks/engine/delete.mjs iceberg-sql
-ROWS=100000 PAIRS=4 DELETE_MODE=merge-on-read node benchmarks/engine/delete.mjs spark-sql
+ROWS=100000 PAIRS=4 DELETE_MODE=merge-on-read \
+  node benchmarks/engine/delete.mjs spark-sql
 ```
 
 The benchmark creates a range of one million IDs by default. Each operation
@@ -84,11 +85,18 @@ node benchmarks/engine/merge.mjs D E F G H
 | A | 1M target, 10 point changes | 5 updates, 5 inserts |
 | B | 1M target, 10K seeded random updates | Every target file replaced |
 | C | 10M target, 1M CDC changes | 700K updates, 200K inserts, 100K deletes |
-| D | 2,000 changes across 201 identity partitions | 1,800 in one partition and one in each remaining partition |
-| E | Two updates for one existing key | Cardinality error and original snapshot |
-| F | Second writer commits an overlapping update during the first writer’s commit | Conflict, retry on fresh state, both increments and snapshot ancestry |
-| G | Five applications of 11K versioned changes to 100K rows | Stable snapshots, file counts and row values after the first commit |
-| H | Rename, integer widening, nullable addition and new partition spec | Original field ID, value above 32-bit range and null defaults |
+| D | 2,000 changes, 201 partitions | 1,800 in one and one in each other |
+| E | Two updates for one key | Cardinality error, original snapshot |
+| F | Two writers update one key | Conflict and retry on fresh state |
+| G | Five passes over 11K changes | Stable results after the first commit |
+| H | Schema and partition changes | Field ID, wide integer and null defaults |
+
+Case D uses identity partitions. In case F the second writer commits during
+the first writer’s commit. The check covers both increments and snapshot
+ancestry. Case G applies versioned changes to 100K rows and checks snapshot
+IDs, file counts and row values. Case H renames a field, widens an integer,
+adds a nullable column and changes the partition spec. Its check includes a
+value above the 32-bit range.
 
 The runner writes one JSON record per successful case. Each timed MERGE
 includes SQL planning through commit. Validation reopens the table and checks
@@ -108,7 +116,8 @@ points to the directory containing its `dist` folder. Both builds use the
 same native table library and the same ten immutable input files.
 
 ```sh
-MERGE_BASELINE=/path/to/baseline ROWS=200000 PAIRS=4 node benchmarks/engine/merge.mjs C
+MERGE_BASELINE=/path/to/baseline ROWS=200000 PAIRS=4 \
+  node benchmarks/engine/merge.mjs C
 ```
 
 The comparison keeps case C's change proportions. The default 200,000

@@ -16,7 +16,8 @@ import { maxGroupedCountMapEntries } from './join-policy.ts';
 
 export const groupedCountWorker = import.meta.url?.startsWith('file:')
   ? new URL(
-      import.meta.url.endsWith('.ts') ? './grouped-count.ts' : './grouped-count.js',
+      import.meta.url.endsWith('.ts')
+        ? './grouped-count.ts' : './grouped-count.js',
       import.meta.url,
     )
   : undefined;
@@ -53,7 +54,8 @@ export async function run(
     ({ vectors }) => {
       const selected = slots.map((slot) => ({
         slot,
-        vector: requireValue(vectors[slot], 'Missing grouped count filter column'),
+        vector: requireValue(vectors[slot],
+          'Missing grouped count filter column'),
       }));
       return (row) => {
         for (const { slot, vector } of selected) {

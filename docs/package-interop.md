@@ -18,7 +18,8 @@ verified `iceberg-typescript` archive. Use the filenames from your build.
 npm ci
 npm run test:package
 # To check an existing candidate instead, run the following command.
-npm run test:package -- "${SQL_ARCHIVE:?Set SQL_ARCHIVE to the verified archive path}"
+npm run test:package -- \
+  "${SQL_ARCHIVE:?Set SQL_ARCHIVE to the verified archive path}"
 ```
 
 On this page
@@ -122,7 +123,8 @@ package archive and the `SHA256SUMS` file.
 
 ```sh
 sha256sum --check SHA256SUMS
-npm install "${SQL_ARCHIVE:?Set SQL_ARCHIVE to the verified archive path}"
+npm install \
+  "${SQL_ARCHIVE:?Set SQL_ARCHIVE to the verified archive path}"
 ```
 
 ## Verify a release candidate in GitHub Actions
@@ -152,5 +154,6 @@ Publish the matching Iceberg TypeScript version first.
 
 ```sh
 sha256sum --check SHA256SUMS
-npm publish --access public --tag latest "${SQL_ARCHIVE:?Set SQL_ARCHIVE to the verified archive path}"
+npm publish --access public --tag latest \
+  "${SQL_ARCHIVE:?Set SQL_ARCHIVE to the verified archive path}"
 ```

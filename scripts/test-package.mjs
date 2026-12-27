@@ -127,7 +127,9 @@ try {
     const db = new SqlSession({ limits: { maxWorkingMemoryBytes: null } });
     db.register('items', {
       ...memorySource(
-        [{ name: 'id', type: 'integer', icebergType: 'int', distinctValues: 2 }],
+        [{
+          name: 'id', type: 'integer', icebergType: 'int', distinctValues: 2,
+        }],
         [[1], [1], [2]],
       ),
       exposesDecimalCoefficients: true,

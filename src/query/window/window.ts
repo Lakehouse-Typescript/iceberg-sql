@@ -1,5 +1,6 @@
 import {
-  collectWindowPartitions, evaluateWindowPartition, isWindowRanking, type WindowParticipant,
+  collectWindowPartitions, evaluateWindowPartition,
+    isWindowRanking, type WindowParticipant,
 } from 'spark-typescript/execution';
 import { invalidArgument } from '../../shared/errors.ts';
 import {
@@ -297,7 +298,8 @@ async function evaluateWindows(
       }
       const partitionRows: SqlRow[] = [];
       const rowSlots = needsRows
-        ? group.length * memoryEstimateBytes.valueSlot + memoryEstimateBytes.container
+        ? group.length * memoryEstimateBytes.valueSlot +
+          memoryEstimateBytes.container
         : 0;
       index?.adjust(rowSlots);
       for (let row = 0; needsRows && row < group.length; row++) {
@@ -368,7 +370,8 @@ export function prepareWindows(
         (frame.unit === 'range' ||
           peerSensitiveFunctions.has(call.function.name)),
       rowNumber: call.function.name === 'row_number',
-      needsRows: !isWindowRanking(call.function.name) && call.function.name !== 'ntile',
+      needsRows: !isWindowRanking(call.function.name) &&
+        call.function.name !== 'ntile',
     };
     const key = requireValue(
       JSON.stringify([partitionExpressions, orderExpressions]),

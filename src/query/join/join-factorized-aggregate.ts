@@ -141,7 +141,8 @@ function factorizedLayout(
     input: requireValue(input, 'Missing factorized aggregate slot'),
   }));
   if (
-    [...(distinct ? [distinct] : []), ...resolved.map(({ input }) => input)].some(
+    [...(distinct ? [distinct] : []),
+      ...resolved.map(({ input }) => input)].some(
       ({ column }) => ['variant', 'file'].includes(column.type),
     )
   ) {
@@ -380,7 +381,8 @@ function* expandedRows(
 ): Generator<SqlRow, void, unknown> {
   const row = joinedGroupRow(layout, { left, right });
   const distinct = requireValue(layout.distinct, 'Missing distinct slot');
-  const distinctSlot = requireValue(layout.distinctSlot, 'Missing distinct output');
+  const distinctSlot = requireValue(layout.distinctSlot,
+    'Missing distinct output');
   const values = (distinct.side === 'left' ? left : right).distinct.values();
   const count = BigInt(left.count) * BigInt(right.count);
   let first = true;
@@ -532,24 +534,29 @@ export function factorizedCountGroups(plan: JoinExecutionPlan) {
     groupingSlots: readonly number[],
     signal?: AbortSignal,
   ): AsyncIterable<FactorizedAggregateGroup, unknown, unknown> | undefined => {
-    if ((joinSpillLimit(signal) !== undefined && !automaticJoinSpill(signal)) || hasJoinBudget(signal) ||
+    if ((joinSpillLimit(signal) !== undefined && !automaticJoinSpill(signal)) ||
+      hasJoinBudget(signal) ||
         (signal && hasScanBudget(signal)) || !groupingSlots.length) {return;}
     const layout = factorizedLayout(plan, groupingSlots);
     if (!layout) {return;}
     return (async function* () {
       const memory = workingMemory(signal)?.reserve('FactorizedAggregateJoin');
       try {
-        const summaries = await summarizeBothSides(plan, layout, memory, signal);
+        const summaries = await summarizeBothSides(plan,
+          layout, memory, signal);
         const results = new Map<HashKey, FactorizedResult>();
         let visited = 0;
-        for (const pair of matchingGroups(summaries.left, summaries.right, signal)) {
+        for (const pair of matchingGroups(summaries.left,
+          summaries.right, signal)) {
           addResultPair(results, layout, pair, memory);
           if (signal && ++visited % cooperativeYieldInterval === 0 &&
-              cooperativeYieldsEnabled(signal)) {await cooperativeYield(signal);}
+              cooperativeYieldsEnabled(
+                signal)) {await cooperativeYield(signal);}
         }
         for (const result of results.values()) {
           signal?.throwIfAborted();
-          yield { row: result.row, rowCount: result.rowCount, distinctCount: 0n };
+          yield { row: result.row,
+            rowCount: result.rowCount, distinctCount: 0n };
         }
       } finally {
         memory?.release();
@@ -595,12 +602,14 @@ export function factorizedNumericGroups(plan: JoinExecutionPlan) {
     return (async function* () {
       const memory = workingMemory(signal)?.reserve('FactorizedAggregateJoin');
       try {
-        const summaries = await summarizeBothSides(plan, layout, memory, signal, numeric);
+        const summaries = await summarizeBothSides(plan,
+          layout, memory, signal, numeric);
         const results = new Map<string, {
           row: SqlRow; count: bigint; sum: bigint | null; absolute: bigint;
         }>();
         let visited = 0;
-        for (const pair of matchingGroups(summaries.left, summaries.right, signal)) {
+        for (const pair of matchingGroups(summaries.left,
+          summaries.right, signal)) {
           const row = joinedGroupRow(layout, pair);
           const key = rowKey(groupingSlots.map(slot => row[slot] ?? null));
           let result = results.get(key);
@@ -624,12 +633,14 @@ export function factorizedNumericGroups(plan: JoinExecutionPlan) {
             }
           }
           if (signal && ++visited % cooperativeYieldInterval === 0 &&
-              cooperativeYieldsEnabled(signal)) {await cooperativeYield(signal);}
+              cooperativeYieldsEnabled(
+                signal)) {await cooperativeYield(signal);}
         }
         for (const { row, count, sum } of results.values()) {
           signal?.throwIfAborted();
           yield { row, rowCount: count,
-            sum: sum === null || !decimal ? sum : decimalValue(sum, decimal.scale) };
+            sum: sum === null ||
+              !decimal ? sum : decimalValue(sum, decimal.scale) };
         }
       } finally {
         memory?.release();

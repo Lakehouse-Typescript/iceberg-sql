@@ -206,7 +206,8 @@ async function deleteMutation(
   if (where.op !== 'runtime') {
     nativeWhere = requireIcebergPredicate(where);
   } else if (!request.prepare) {
-    nativeWhere = { op: 'runtime', evaluate: (row) => where.evaluate(sql(row)) };
+    nativeWhere = { op: 'runtime',
+      evaluate: (row) => where.evaluate(sql(row)) };
   }
   if (nativeWhere && table.deleteWhereWithCount &&
       (onRowsAffected || !table.deleteWhere)) {

@@ -7,6 +7,7 @@ export type {
   MergeSourceIndex, MergeSourceKey, MergeSourceRow,
 } from 'spark-typescript/execution';
 
-export function createSqlMergeSourceIndex(signal?: AbortSignal): Promise<MergeSourceIndex> {
+export function createSqlMergeSourceIndex(signal
+  ?: AbortSignal): Promise<MergeSourceIndex> {
   return createMergeSourceIndex(spillPolicy, signal);
 }

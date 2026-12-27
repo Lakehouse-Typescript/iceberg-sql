@@ -1,4 +1,6 @@
-import { encodeWriteRows, offerIcebergColumns } from 'spark-typescript/execution';
+import {
+  encodeWriteRows, offerIcebergColumns,
+} from 'spark-typescript/execution';
 import { invalidArgument, SqlError } from '../../shared/errors.ts';
 import { convertIcebergField } from '../scan/read-values.ts';
 import {
@@ -63,12 +65,14 @@ export function icebergWriteRows(
   ) {
     const field = fields[index]!;
     try {
-      const value = requireValue(row ? row[index] : input, 'Missing input value');
+      const value = requireValue(row ? row[index] : input,
+        'Missing input value');
       const source = sourceColumns?.[index];
       return writeValue(value, field, source?.type, source?.icebergType);
     } catch (error) {
       throw invalidArgument(
-        'INSERT field ' + field.name + ' at row ' + (count + BigInt(offset) + 1n) +
+        'INSERT field ' + field.name + ' at row ' +
+          (count + BigInt(offset) + 1n) +
           ': ' + (error instanceof Error ? error.message : String(error)),
         { cause: error },
       );
@@ -76,7 +80,9 @@ export function icebergWriteRows(
   }
   function encode(row: SqlRow): IcebergRow {
     if (row.length !== fields.length) {
-      throw invalidArgument('INSERT values differ from the target column count');
+      throw invalidArgument(
+        'INSERT values differ from the target column count'
+      );
     }
     const output: IcebergRow = {};
     for (let index = 0; index < fields.length; index++) {
@@ -481,7 +487,8 @@ export function writableIcebergSource(
     scan(request) {
       return source().scan(request);
     },
-    ...(table.deleteWhere || table.deleteWhereWithCount || table.deletePositions ||
+    ...(table.deleteWhere || table.deleteWhereWithCount ||
+      table.deletePositions ||
       table.updateWhere || table.mergeInto
       ? { mutate }
       : {}),

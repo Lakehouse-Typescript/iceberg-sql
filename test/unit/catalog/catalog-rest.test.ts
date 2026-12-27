@@ -970,7 +970,8 @@ test('REST DELETE uses the loaded table count and wraps its committed snapshot',
       assert.deepEqual(where, { op: 'eq', column: ['id'], value: 4n });
       return { table: updated, rowsAffected: 3n };
     },
-    async deleteWhere(): Promise<never> { throw new Error('unexpected fallback'); },
+    async deleteWhere(): Promise<never> {
+      throw new Error('unexpected fallback'); },
   };
   const catalog = icebergRestCatalog({
     listNamespaces: () => [['default']],
@@ -978,7 +979,9 @@ test('REST DELETE uses the loaded table count and wraps its committed snapshot',
     async loadTable() { return original; },
   });
   const session = new SqlSession().attachCatalog('lake', catalog);
-  const result = await session.execute('DELETE FROM lake.default.items WHERE id = 4');
+  const result = await session.execute(
+    'DELETE FROM lake.default.items WHERE id = 4'
+  );
   assert.equal('rowsAffected' in result && result.rowsAffected, 3n);
   assert.equal('snapshotId' in result && result.snapshotId, 12n);
   assert.deepEqual(counts, []);

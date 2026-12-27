@@ -256,7 +256,8 @@ export function localFilters(
     tests.every((predicate) => truth(predicate(row)) === true);
   const batches = relation.batches;
   const scan = relation.columnBatches;
-  const predicate = scan && bindWhere(local, term => compileColumnExpression(term, {
+  const predicate = scan && bindWhere(local,
+    term => compileColumnExpression(term, {
     columns: relation.columns, parameters, maxStringLength,
   }));
   return profiled({
@@ -276,7 +277,8 @@ export function localFilters(
     },
     ...(scan && predicate && {
       columnBatches: (signal?: AbortSignal, runtimeFilters?: RuntimeFilters) =>
-        filterColumnBatches(scan.call(relation, signal, runtimeFilters), predicate, signal),
+        filterColumnBatches(scan.call(relation, signal, runtimeFilters),
+          predicate, signal),
     }),
     ...(batches && {
       batches: (signal?: AbortSignal, runtimeFilters?: RuntimeFilters) =>

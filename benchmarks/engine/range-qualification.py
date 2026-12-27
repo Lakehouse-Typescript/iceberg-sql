@@ -11,7 +11,8 @@ with open(sys.argv[1], encoding="utf8") as source:
 spark = SparkSession.builder.appName("Range qualification").getOrCreate()
 try:
     spark.conf.set("spark.sql.session.timeZone", "UTC")
-    runtime = spark._jvm.java.lang.management.ManagementFactory.getRuntimeMXBean()
+    factory = spark._jvm.java.lang.management.ManagementFactory
+    runtime = factory.getRuntimeMXBean()
     pid = spark._jvm.java.lang.ProcessHandle.current().pid()
     process = spark._jvm.java.lang.ProcessHandle.current()
 

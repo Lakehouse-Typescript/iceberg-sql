@@ -30,14 +30,18 @@ test('estimates fixed-width retained columns from the snapshot row count', () =>
     scanColumns() { throw new Error('Unexpected scan'); },
   };
   const slot = memoryEstimateBytes.valueSlot;
-  assert.deepEqual(icebergSource(table, { estimatedRows: 10 }).estimatedColumnBytes?.slice(0, 5), [
+  assert.deepEqual(icebergSource(table,
+    { estimatedRows: 10 }).estimatedColumnBytes?.slice(0, 5), [
     10 * (slot + memoryEstimateBytes.bigintBase + 8), 10 * slot,
-    10 * (slot + memoryEstimateBytes.number), 10 * (slot + memoryEstimateBytes.container),
+    10 * (slot + memoryEstimateBytes.number),
+      10 * (slot + memoryEstimateBytes.container),
     undefined,
   ]);
   assert.equal(icebergSource(table).estimatedColumnBytes, undefined);
-  assert.deepEqual(icebergSource(table, { estimatedRows: 0 }).estimatedColumnBytes?.slice(0, 5), [0, 0, 0, 0, 0]);
-  assert.equal(icebergSource(table, { estimatedRows: -1 }).estimatedColumnBytes, undefined);
+  assert.deepEqual(icebergSource(table,
+    { estimatedRows: 0 }).estimatedColumnBytes?.slice(0, 5), [0, 0, 0, 0, 0]);
+  assert.equal(icebergSource(table,
+    { estimatedRows: -1 }).estimatedColumnBytes, undefined);
 });
 
 test('resolves schema fields', () => {

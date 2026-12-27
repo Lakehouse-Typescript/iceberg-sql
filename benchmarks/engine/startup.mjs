@@ -3,7 +3,8 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { resolve } from 'node:path';
 
-const root = process.env.PROJECTS ?? fileURLToPath(new URL('../../../', import.meta.url));
+const root = process.env.PROJECTS ??
+  fileURLToPath(new URL('../../../', import.meta.url));
 const entries = {
   spark: 'spark/dist/index.js',
   'spark-sql': 'spark-sql/dist/index.js',
@@ -30,7 +31,8 @@ async function sample(name) {
     result.firstMs = queried - created;
     result.secondMs = repeated - queried;
   } else {
-    assert.equal(typeof api[name === 'spark' ? 'SparkContext' : 'connectSparkThrift'], 'function');
+    assert.equal(typeof api[name === 'spark'
+      ? 'SparkContext' : 'connectSparkThrift'], 'function');
   }
   result.peakRssKiB = process.resourceUsage().maxRSS;
   return result;
@@ -39,7 +41,8 @@ async function sample(name) {
 function summarize(values) {
   const sorted = values.toSorted((a, b) => a - b);
   const mid = Math.floor(values.length / 2);
-  const median = values.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+  const median = values.length % 2
+    ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
   return { median, p95: sorted[Math.ceil(values.length * 0.95) - 1] };
 }
 
@@ -48,13 +51,16 @@ if (process.argv[2] === '--sample') {
 } else {
   const runs = Number(process.env.RUNS ?? 30);
   assert.ok(Number.isSafeInteger(runs) && runs > 0);
-  const names = process.argv.length > 2 ? process.argv.slice(2) : Object.keys(entries);
+  const names = process.argv.length > 2
+    ? process.argv.slice(2) : Object.keys(entries);
   const results = new Map(names.map(name => [name, []]));
   for (const name of names) {assert.ok(Object.hasOwn(entries, name), name);}
   for (let round = 0; round < runs; round++) {
     for (const name of results.keys()) {
-      const data = execFileSync(process.execPath, [fileURLToPath(import.meta.url), '--sample', name], {
-        encoding: 'utf8', env: { ...process.env, NODE_DISABLE_COMPILE_CACHE: '1' },
+      const data = execFileSync(process.execPath,
+        [fileURLToPath(import.meta.url), '--sample', name], {
+        encoding: 'utf8', env: { ...process.env,
+          NODE_DISABLE_COMPILE_CACHE: '1' },
       });
       results.get(name).push(JSON.parse(data));
     }

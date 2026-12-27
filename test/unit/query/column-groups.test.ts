@@ -391,7 +391,8 @@ test('uses all slots by default and creates one group for no expressions', async
 
 test('groups bigint expressions across integer representations and nulls', async () => {
   const collect = groupExpressionColumnBatches(
-    [(row) => row[0] ?? null], basicColumns, createGroup, addCount, [0], ['bigint'],
+    [(row) => row[0] ?? null], basicColumns,
+      createGroup, addCount, [0], ['bigint'],
   );
   const result = await collect(batches(batch([[1n, 1, null, 2n, null, 2]])));
   assert.deepEqual(result.map(({ count }) => count), [2, 2, 2]);

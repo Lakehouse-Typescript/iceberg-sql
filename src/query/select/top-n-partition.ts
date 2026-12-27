@@ -1,5 +1,7 @@
 import { rankColumnPartition } from 'spark-typescript/execution';
-import { compileColumnExpression, findColumnAccess } from '../../expression/expression.ts';
+import {
+  compileColumnExpression, findColumnAccess,
+} from '../../expression/expression.ts';
 import type { ScopeColumn } from '../../expression/expression.ts';
 import { compileDecimalColumn } from '../aggregate/column-aggregate.ts';
 import { orderKeys, rankingHeap } from '../../runtime/ordering.ts';

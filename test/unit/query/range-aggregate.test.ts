@@ -5,11 +5,14 @@ import { SqlSession } from '../../../src/index.ts';
 test('range aggregates preserve empty results, filters and prefix overflow', async () => {
   const session = new SqlSession();
   const query = async (sql: string) => (await session.query(sql)).rows;
-  assert.deepEqual(await query('SELECT count(*), sum(id), avg(id) FROM range(5, -6, -2)'),
+  assert.deepEqual(
+    await query('SELECT count(*), sum(id), avg(id) FROM range(5, -6, -2)'),
     [[6n, 0n, 0]]);
-  assert.deepEqual(await query('SELECT count(*), sum(id), avg(id) FROM range(0)'),
+  assert.deepEqual(
+    await query('SELECT count(*), sum(id), avg(id) FROM range(0)'),
     [[0n, null, null]]);
-  assert.deepEqual(await query('SELECT count(*), sum(id) FROM range(5) WHERE id > 2'),
+  assert.deepEqual(
+    await query('SELECT count(*), sum(id) FROM range(5) WHERE id > 2'),
     [[2n, 7n]]);
   assert.deepEqual(
     await query(

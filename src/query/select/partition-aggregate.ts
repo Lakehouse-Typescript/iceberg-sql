@@ -38,12 +38,14 @@ function bindPartitionAggregation(
   const { source, grouping, statement, residual, subqueries, context } =
     selection;
   if (!source.aggregatePartitions || source.plan.operator !== 'Scan' ||
-      (statement.where ? !source.supportsPartitionFilter : residual.length > 0) ||
+      (statement.where
+        ? !source.supportsPartitionFilter : residual.length > 0) ||
       subqueries.size || grouping.sets ||
       !aggregates.length) {
     return;
   }
-  const predicate = statement.where && partitionPredicate(statement.where, context);
+  const predicate = statement.where &&
+    partitionPredicate(statement.where, context);
   if (statement.where && !predicate) {return;}
   const keys: number[] = [];
   for (const key of grouping.keys) {
@@ -61,7 +63,8 @@ function bindPartitionAggregation(
         call.args.length !== 1 || !arg) {return;}
     const filter = call.filter && partitionPredicate(call.filter, context);
     if (call.filter && !filter) {return;}
-    if (op === 'count' && arg.type === 'ref' && arg.name === '*' && !arg.table) {
+    if (op === 'count' && arg.type === 'ref' &&
+      arg.name === '*' && !arg.table) {
       calls.push({ op, slot: null, ...(filter && { filter }) });
     } else if (arg.type !== 'ref') {
       const expression = partitionIntegerExpression(arg, context);
@@ -87,11 +90,13 @@ async function* mergeGroups(
       plan, width, parts, value => signedInteger(value, signed64Bits),
       keys => memory?.row(keys, memoryEstimateBytes.aggregateGroupRow +
         plan.calls.length * memoryEstimateBytes.aggregateState), signal,
-      automaticAggregateSpill(signal) && aggregateSpillLimit(signal) !== undefined ? {
+      automaticAggregateSpill(signal) &&
+        aggregateSpillLimit(signal) !== undefined ? {
         open() {
           const store = openAggregateSpill(spillPolicy, signal);
           return {
-            add: (key, keys, states) => store.add(key, keys, undefined, undefined, states),
+            add: (key, keys, states) => store.add(key,
+              keys, undefined, undefined, states),
             finish: () => store.finish(),
             rows: () => store.rows(),
             close: () => store.close(),

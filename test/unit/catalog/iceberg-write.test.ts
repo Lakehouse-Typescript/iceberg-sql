@@ -1065,7 +1065,8 @@ test('MERGE opts into signed-zero equality while preserving the source payload',
         assert.equal(options.equalSignedZeros, true);
         const inputs = await Array.fromAsync(rows);
         assert.deepEqual(inputs.map((row) => row.key), [-0, 0]);
-        assert.deepEqual(inputs.map((row) => options.sourceMatchable?.(row)), [true, true]);
+        assert.deepEqual(inputs.map((row) => options.sourceMatchable?.(row)),
+          [true, true]);
         return target;
       },
     };

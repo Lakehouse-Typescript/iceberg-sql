@@ -83,8 +83,10 @@ test('counts composite equijoins with duplicates and nulls', async () => {
     { name: 'tag', type: 'string' as const },
   ];
   const db = new SqlSession()
-    .register('a', memorySource(columns, [[1, 'x'], [1, 'x'], [1, 'y'], [null, 'x'], [2, null]]))
-    .register('b', memorySource(columns, [[1, 'x'], [1, 'x'], [1, 'y'], [null, 'x'], [2, null]]));
+    .register('a', memorySource(columns,
+      [[1, 'x'], [1, 'x'], [1, 'y'], [null, 'x'], [2, null]]))
+    .register('b', memorySource(columns,
+      [[1, 'x'], [1, 'x'], [1, 'y'], [null, 'x'], [2, null]]));
   const query = 'FROM a JOIN b ON a.k = b.k AND a.tag = b.tag';
   assert.deepEqual((await db.query('SELECT COUNT(*) ' + query)).rows, [[5n]]);
   assert.deepEqual((await db.query('SELECT a.k ' + query)).rows,
@@ -106,9 +108,11 @@ test('reduces integer sums with join multiplicities', async () => {
       .register('b', memorySource(columns, [[1, 2n], [1, 3n], [2, null]]));
     for (const side of ['a', 'b']) {
       const from = ' FROM a JOIN b ON a.k = b.k';
-      const actual = await db.query('SELECT COUNT(*), SUM(' + side + '.v)' + from)
+      const actual =
+        await db.query('SELECT COUNT(*), SUM(' + side + '.v)' + from)
         .then(result => result.rows, error => error.sqlCode);
-      const reference = await db.query('SELECT COUNT(*), SUM(' + side + '.v + 0)' + from)
+      const reference =
+        await db.query('SELECT COUNT(*), SUM(' + side + '.v + 0)' + from)
         .then(result => result.rows, error => error.sqlCode);
       assert.deepEqual(actual, reference);
     }
@@ -138,7 +142,8 @@ test('spills count-only joins without materializing joined rows', async () => {
       scans[index] = (scans[index] ?? 0) + 1;
       yield* columns.call(input, signal);
     };
-    input.rows = function () { throw new Error('Unexpected row materialization'); };
+    input.rows =
+      function () { throw new Error('Unexpected row materialization'); };
   }
   const joined = joinRelations(a, b, 'INNER JOIN', [equality], []);
   assert(joined.countRows);
@@ -155,14 +160,19 @@ test('reduces decimal sums over duplicate joins with exact scales', async () => 
     { name: 'v', type: 'decimal' as const, icebergType: 'decimal(8,2)' },
   ];
   const db = new SqlSession()
-    .register('a', memorySource(columns, [[1, decimal('1.20')], [1, decimal('-0.5')], [2, null]]))
-    .register('b', memorySource(columns, [[1, decimal('2.00')], [1, decimal('3.00')], [2, null]]));
+    .register('a', memorySource(columns,
+      [[1, decimal('1.20')], [1, decimal('-0.5')], [2, null]]))
+    .register('b', memorySource(columns,
+      [[1, decimal('2.00')], [1, decimal('3.00')], [2, null]]));
   const from = ' FROM a JOIN b ON a.k = b.k';
   for (const side of ['a', 'b']) {
     for (const prefix of ['', 'COUNT(*), ']) {
-      const actual = await db.query('SELECT ' + prefix + 'SUM(' + side + '.v)' + from);
+      const actual = await db.query(
+        'SELECT ' + prefix + 'SUM(' + side + '.v)' + from
+      );
       const reference = await db.query('SELECT ' + prefix +
-        'SUM(CASE WHEN true THEN ' + side + '.v ELSE ' + side + '.v END)' + from);
+        'SUM(CASE WHEN true THEN ' + side +
+          '.v ELSE ' + side + '.v END)' + from);
       assert.deepEqual(actual.rows, reference.rows);
     }
   }
@@ -171,11 +181,13 @@ test('reduces decimal sums over duplicate joins with exact scales', async () => 
 });
 
 test('decimal join totals decline uncertain scales and precision overflow', async () => {
-  function input(name: string, values: readonly ReturnType<typeof decimal>[]): Relation {
+  function input(name: string,
+    values: readonly ReturnType<typeof decimal>[]): Relation {
     return {
       columns: [
         { name: 'id', qualifier: name, type: 'integer' },
-        { name: 'v', qualifier: name, type: 'decimal', icebergType: 'decimal(8,2)' },
+        { name: 'v', qualifier: name, type: 'decimal',
+          icebergType: 'decimal(8,2)' },
       ],
       plan: { operator: 'Scan' },
       rows() { throw new Error('Unexpected row materialization'); },
@@ -187,16 +199,21 @@ test('decimal join totals decline uncertain scales and precision overflow', asyn
     };
   }
   const joined = joinRelations(input('a', [decimal('1.20'), decimal('2.00')]),
-    input('b', [decimal('0.00'), decimal('0.00')]), 'INNER JOIN', [equality], []);
+    input('b', [decimal('0.00'), decimal('0.00')]),
+      'INNER JOIN', [equality], []);
   assert(joined.numericJoinTotals);
-  assert.deepEqual(await joined.numericJoinTotals(1, undefined, { scale: 2, maxAbsoluteSum: 9999n }),
+  assert.deepEqual(await joined.numericJoinTotals(1,
+    undefined, { scale: 2, maxAbsoluteSum: 9999n }),
     { count: 4n, sum: 640n });
-  assert.equal(await joined.numericJoinTotals(1, undefined, { scale: 2, maxAbsoluteSum: 639n }),
+  assert.equal(await joined.numericJoinTotals(1,
+    undefined, { scale: 2, maxAbsoluteSum: 639n }),
     undefined);
-  const finer = joinRelations(input('a', [decimal('1.234')]), input('b', [decimal('0')]),
+  const finer = joinRelations(input('a', [decimal('1.234')]),
+    input('b', [decimal('0')]),
     'INNER JOIN', [equality], []);
   assert(finer.numericJoinTotals);
-  assert.equal(await finer.numericJoinTotals(1, undefined, { scale: 2, maxAbsoluteSum: 9999n }),
+  assert.equal(await finer.numericJoinTotals(1,
+    undefined, { scale: 2, maxAbsoluteSum: 9999n }),
     undefined);
 });
 
@@ -211,10 +228,12 @@ test('decimal join sums preserve intermediate overflow errors', async () => {
     ]))
     .register('b', memorySource(columns, [[1, null]]));
   const from = ' FROM a JOIN b ON a.k = b.k';
-  const result = async (expr: string) => db.query('SELECT SUM(' + expr + ')' + from)
+  const result = async (expr: string) =>
+    db.query('SELECT SUM(' + expr + ')' + from)
     .then(value => value.rows, error => error.sqlCode);
   assert.equal(await result('a.v'), 'NUMERIC_OUT_OF_RANGE');
-  assert.deepEqual(await result('a.v'), await result('CASE WHEN true THEN a.v ELSE a.v END'));
+  assert.deepEqual(await result('a.v'),
+    await result('CASE WHEN true THEN a.v ELSE a.v END'));
 });
 
 test('decimal join totals use advertised coefficient vectors', async () => {
@@ -222,7 +241,8 @@ test('decimal join totals use advertised coefficient vectors', async () => {
     return {
       columns: [
         { name: 'id', qualifier: name, type: 'integer' },
-        { name: 'v', qualifier: name, type: 'decimal', icebergType: 'decimal(8,2)' },
+        { name: 'v', qualifier: name, type: 'decimal',
+          icebergType: 'decimal(8,2)' },
       ],
       exposesDecimalCoefficients: true,
       plan: { operator: 'Scan' },
@@ -230,15 +250,18 @@ test('decimal join totals use advertised coefficient vectors', async () => {
       async *columnBatches() {
         yield { rowCount: 1, vectors: [
           { get: () => 1 },
-          { get: () => { throw new Error('Unexpected decimal materialization'); },
+          { get: () =>
+            { throw new Error('Unexpected decimal materialization'); },
             decimalCoefficient: () => coefficient },
         ] };
       },
     };
   }
-  const joined = joinRelations(input('a', 120n), input('b', 250n), 'INNER JOIN', [equality], []);
+  const joined = joinRelations(input('a', 120n),
+    input('b', 250n), 'INNER JOIN', [equality], []);
   assert(joined.numericJoinTotals);
-  assert.deepEqual(await joined.numericJoinTotals(1, undefined, { scale: 2, maxAbsoluteSum: 9999n }),
+  assert.deepEqual(await joined.numericJoinTotals(1,
+    undefined, { scale: 2, maxAbsoluteSum: 9999n }),
     { count: 1n, sum: 120n });
 });
 
@@ -248,13 +271,17 @@ test('groups join counts from input summaries on both sides', async () => {
     { name: 'g', type: 'string' as const },
   ];
   const db = new SqlSession()
-    .register('a', memorySource(columns, [[1, 'x'], [1, 'x'], [1, null], [2, 'x'], [null, 'z']]))
-    .register('b', memorySource(columns, [[1, 'p'], [1, 'p'], [1, 'q'], [2, 'p'], [null, 'r']]));
-  const from = ' FROM a JOIN b ON a.k = b.k GROUP BY a.g, b.g ORDER BY a.g, b.g';
+    .register('a', memorySource(columns,
+      [[1, 'x'], [1, 'x'], [1, null], [2, 'x'], [null, 'z']]))
+    .register('b', memorySource(columns,
+      [[1, 'p'], [1, 'p'], [1, 'q'], [2, 'p'], [null, 'r']]));
+  const from =
+    ' FROM a JOIN b ON a.k = b.k GROUP BY a.g, b.g ORDER BY a.g, b.g';
   const actual = await db.query('SELECT a.g, b.g, COUNT(*)' + from);
   const reference = await db.query('SELECT a.g, b.g, COUNT(1)' + from);
   assert.deepEqual(actual.rows, reference.rows);
-  assert.deepEqual((await db.query('SELECT a.g, b.g, COUNT(*) FROM a JOIN b ON a.k = b.k ' +
+  assert.deepEqual(
+    (await db.query('SELECT a.g, b.g, COUNT(*) FROM a JOIN b ON a.k = b.k ' +
     'WHERE a.k = 2 GROUP BY a.g, b.g')).rows, [['x', 'p', 1n]]);
 });
 
@@ -262,7 +289,8 @@ test('grouped count summaries do not materialize join rows', async () => {
   const a = source('a', [1, 1, 2, null]);
   const b = source('b', [1, 1, 1, 2, null]);
   for (const input of [a, b]) {
-    input.rows = function () { throw new Error('Unexpected row materialization'); };
+    input.rows =
+      function () { throw new Error('Unexpected row materialization'); };
   }
   const joined = joinRelations(a, b, 'INNER JOIN', [equality], []);
   assert(joined.factorizedCountGroups);
@@ -289,19 +317,24 @@ test('reduces grouped numeric sums over joins on either side', async () => {
       [1, 'p', decimal('2.00'), 3n], [1, 'p', decimal('3.00'), -1n],
       [2, 'q', null, 2n],
     ]));
-  const from = ' FROM a JOIN b ON a.k = b.k GROUP BY a.g, b.g ORDER BY a.g, b.g';
+  const from =
+    ' FROM a JOIN b ON a.k = b.k GROUP BY a.g, b.g ORDER BY a.g, b.g';
   for (const column of ['a.v', 'b.v', 'a.n', 'b.n']) {
     for (const prefix of ['', 'COUNT(*), ']) {
-      const actual = await db.query('SELECT a.g, b.g, ' + prefix + 'SUM(' + column + ')' + from);
+      const actual = await db.query(
+        'SELECT a.g, b.g, ' + prefix + 'SUM(' + column + ')' + from
+      );
       const reference = await db.query('SELECT a.g, b.g, ' +
         (prefix ? 'COUNT(1), ' : '') +
-        'SUM(CASE WHEN true THEN ' + column + ' ELSE ' + column + ' END)' + from);
+        'SUM(CASE WHEN true THEN ' + column +
+          ' ELSE ' + column + ' END)' + from);
       assert.deepEqual(actual.rows, reference.rows);
     }
   }
   const groupedValue = ' FROM a JOIN b ON a.k = b.k GROUP BY a.n ORDER BY a.n';
   assert.deepEqual((await db.query('SELECT a.n, SUM(a.n)' + groupedValue)).rows,
-    (await db.query('SELECT a.n, SUM(CASE WHEN true THEN a.n ELSE a.n END)' + groupedValue)).rows);
+    (await db.query('SELECT a.n, SUM(CASE WHEN true THEN a.n ELSE a.n END)' +
+      groupedValue)).rows);
 });
 
 test('grouped numeric summaries preserve overflow through fallback', async () => {
@@ -318,14 +351,16 @@ test('grouped numeric summaries preserve overflow through fallback', async () =>
     ') FROM a JOIN b ON a.k = b.k GROUP BY a.k')
     .then(result => result.rows, error => error.sqlCode);
   assert.equal(await query('a.v'), 'NUMERIC_OUT_OF_RANGE');
-  assert.deepEqual(await query('a.v'), await query('CASE WHEN true THEN a.v ELSE a.v END'));
+  assert.deepEqual(await query('a.v'),
+    await query('CASE WHEN true THEN a.v ELSE a.v END'));
 });
 
 test('grouped numeric summaries combine values before matching groups', async () => {
   const a = source('a', [1, 1, 1, 2]);
   const b = source('b', [1, 1, 2]);
   for (const input of [a, b]) {
-    input.rows = function () { throw new Error('Unexpected row materialization'); };
+    input.rows =
+      function () { throw new Error('Unexpected row materialization'); };
   }
   const joined = joinRelations(a, b, 'INNER JOIN', [equality], []);
   assert(joined.factorizedNumericGroups);
@@ -333,6 +368,7 @@ test('grouped numeric summaries combine values before matching groups', async ()
   const groups = joined.factorizedNumericGroups([1], 0, undefined, signal);
   assert(groups);
   const results = await Array.fromAsync(groups);
-  assert.deepEqual(results.map(({ row, rowCount, sum }) => [row[1], rowCount, sum]),
+  assert.deepEqual(results.map(({ row, rowCount,
+    sum }) => [row[1], rowCount, sum]),
     [[1, 6n, 6n], [2, 1n, 2n]]);
 });

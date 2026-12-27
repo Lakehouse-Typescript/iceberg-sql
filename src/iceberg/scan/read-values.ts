@@ -1,4 +1,6 @@
-import { icebergStorageColumnType, icebergTimestampUnit } from 'spark-typescript/execution';
+import {
+  icebergStorageColumnType, icebergTimestampUnit,
+} from 'spark-typescript/execution';
 import { SqlError } from '../../shared/errors.ts';
 import {
   maximumDecimalPrecision, nanosecondsPerMicrosecond,
@@ -71,11 +73,13 @@ function nonSpatialColumnType(
 ): SqlType {
   const mapped = icebergStorageColumnType(type);
   if (!mapped) {
-    throw new SqlError('UNSUPPORTED_FEATURE', `Unsupported Iceberg SQL type: ${type}`);
+    throw new SqlError('UNSUPPORTED_FEATURE',
+      `Unsupported Iceberg SQL type: ${type}`);
   }
   if ((mapped === 'struct' || mapped === 'list' || mapped === 'map') &&
       !icebergNestedType(declared)) {
-    throw new SqlError('INVALID_RESPONSE', `Missing Iceberg ${type} field definition`);
+    throw new SqlError('INVALID_RESPONSE',
+      `Missing Iceberg ${type} field definition`);
   }
   return mapped;
 }

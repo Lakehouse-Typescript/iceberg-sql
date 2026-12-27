@@ -112,7 +112,8 @@ function arithmeticEvaluator<Input>(
     if (typeof constant === 'bigint' ||
         (typeof constant === 'number' && Number.isSafeInteger(constant))) {
       const divisor = BigInt(constant);
-      if (divisor !== 0n && divisor >= -signed64Limit && divisor < signed64Limit) {
+      if (divisor !== 0n && divisor >= -signed64Limit &&
+        divisor < signed64Limit) {
         return (row) => {
           const value = left(row);
           return typeof value === 'bigint'

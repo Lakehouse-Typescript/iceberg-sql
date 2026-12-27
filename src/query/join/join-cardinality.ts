@@ -5,7 +5,9 @@ import { withJoinedCountIndex } from 'spark-typescript/execution/spill';
 import { spillPolicy } from '../../runtime/sqlite-spill.ts';
 import type { ReadCount, Relation } from '../../query-plan/plan.ts';
 import { requireValue } from '../../shared/require-value.ts';
-import { automaticJoinSpill, joinSpillLimit, workingMemory } from '../../runtime/working-memory.ts';
+import {
+  automaticJoinSpill, joinSpillLimit, workingMemory,
+} from '../../runtime/working-memory.ts';
 import { SqlLimitError } from '../../runtime/limits.ts';
 import { exactInteger, isDecimal, type SqlValue } from '../../values/values.ts';
 import { hasJoinBudget, hasScanBudget } from '../../runtime/query-limits.ts';
@@ -14,12 +16,14 @@ import { compileJoinColumnKey, joinColumn } from './join-keys.ts';
 
 function countKey(input: Relation, keys: readonly number[]) {
   const read = compileJoinColumnKey(input, keys);
-  return ({ vectors }: ColumnarBatch<SqlValue>, row: number) => read(vectors, row);
+  return ({ vectors }: ColumnarBatch<SqlValue>,
+    row: number) => read(vectors, row);
 }
 
 function withJoinCounts<R>(
   build: Relation, keys: readonly number[], signal: AbortSignal | undefined,
-  use: (counts: Pick<ReadonlyMap<string | number | bigint, number | bigint>, 'get'>) => Promise<R>,
+  use: (counts: Pick<ReadonlyMap<string | number | bigint,
+    number | bigint>, 'get'>) => Promise<R>,
 ): Promise<R> {
   const scan = requireValue(build.columnBatches, 'Missing build columns');
   return withJoinedCountIndex(
@@ -29,7 +33,8 @@ function withJoinCounts<R>(
       memory: workingMemory(signal)?.reserve('HashJoinCount'),
       policy: spillPolicy,
       signal,
-      canSpill: error => automaticJoinSpill(signal) && error instanceof SqlLimitError &&
+      canSpill: error => automaticJoinSpill(signal) &&
+        error instanceof SqlLimitError &&
         error.limitName === 'maxWorkingMemoryBytes',
     },
     use,
@@ -68,7 +73,9 @@ export function numericJoinTotals(plan: JoinExecutionPlan) {
     scale: number; maxAbsoluteSum: bigint;
   }) => {
     if (signal && hasScanBudget(signal)) {return;}
-    if (joinSpillLimit(signal) !== undefined && !automaticJoinSpill(signal)) {return;}
+    if (joinSpillLimit(signal) !== undefined && !automaticJoinSpill(signal)) {
+      return;
+    }
     if (hasJoinBudget(signal)) {return;}
     const inputSlot = plan.kept?.[slot] ?? slot;
     const left = inputSlot < leftWidth;
@@ -85,16 +92,22 @@ export function numericJoinTotals(plan: JoinExecutionPlan) {
           countKey(probe, probeKeys),
           counts,
           ({ vectors }, row) => {
-            const vector = requireValue(vectors[valueSlot], 'Missing sum vector');
-            if (decimal && probe.exposesDecimalCoefficients && vector.decimalCoefficient) {
+            const vector = requireValue(vectors[valueSlot],
+              'Missing sum vector');
+            if (decimal && probe.exposesDecimalCoefficients &&
+              vector.decimalCoefficient) {
               return vector.decimalCoefficient(row);
             }
             const value = vector.get(row);
             if (value === null) {return null;}
             if (!decimal) {return exactInteger(value);}
-            if (!isDecimal(value) || value.scale > decimal.scale) {return undefined;}
+            if (!isDecimal(value) || value.scale > decimal.scale) {
+              return undefined;
+            }
             if (value.scale === decimal.scale) {return value.coefficient;}
-            return value.coefficient * 10n ** BigInt(decimal.scale - value.scale);
+            return value.coefficient * 10n ** BigInt(
+              decimal.scale - value.scale
+            );
           },
           decimal?.maxAbsoluteSum ?? (1n << 63n) - 1n,
           signal,

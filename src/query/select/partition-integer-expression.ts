@@ -11,7 +11,8 @@ export function partitionIntegerExpression(
   if (type !== 'integer' && type !== 'bigint') {return;}
   if (expr.type === 'ref' && expr.name !== '*') {
     const access = columnAccess(context.columns, expr);
-    return access.path.length ? undefined : { kind: 'slot', slot: access.index, type };
+    return access.path.length ? undefined : { kind: 'slot',
+      slot: access.index, type };
   }
   if (expr.type === 'integer') {
     const value = BigInt(expr.value);

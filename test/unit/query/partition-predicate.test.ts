@@ -13,7 +13,8 @@ test('binds aggregate filters for partition execution', async () => {
   let captured: PartitionAggregation | undefined;
   let names: string[] = [];
   const source = {
-    ...memorySource(columns, [[1, true, 'x'], [2, null, 'y'], [3, false, null]]),
+    ...memorySource(columns,
+      [[1, true, 'x'], [2, null, 'y'], [3, false, null]]),
     aggregatePartitions(request: ScanRequest, plan: PartitionAggregation) {
       names = request.columns.map(column => column.name);
       captured = plan;
@@ -77,13 +78,16 @@ test('binds supported WHERE predicates only for capable sources', async () => {
     },
   };
   const db = new SqlSession().register('t', source);
-  assert.deepEqual((await db.query('SELECT SUM(n) FROM t WHERE n >= 2')).rows, [[5n]]);
+  assert.deepEqual((await db.query('SELECT SUM(n) FROM t WHERE n >= 2')).rows,
+    [[5n]]);
   assert(captured);
-  assert.deepEqual(captured.filter, { kind: 'compare', slot: 0, op: '>=', value: 2n });
+  assert.deepEqual(captured.filter,
+    { kind: 'compare', slot: 0, op: '>=', value: 2n });
   captured = undefined;
   await db.query('SELECT SUM(n) FROM t WHERE n + 1 > 2');
   assert.equal(captured, undefined);
-  const legacy = new SqlSession().register('t', { ...source, supportsPartitionFilter: false });
+  const legacy = new SqlSession().register('t',
+    { ...source, supportsPartitionFilter: false });
   await legacy.query('SELECT SUM(n) FROM t WHERE n >= 2');
   assert.equal(captured, undefined);
 });
