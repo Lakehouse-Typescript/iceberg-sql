@@ -66,8 +66,10 @@ export function partitionPredicate(
   }
   if (!comparison(expr.op)) {return;}
   if (expr.op === '=' || expr.op === '!=') {
-    for (const [ref, literal] of [[expr.left, expr.right],
-      [expr.right, expr.left]] as const) {
+    const pairs: [Expr, Expr][] = [
+      [expr.left, expr.right], [expr.right, expr.left],
+    ];
+    for (const [ref, literal] of pairs) {
       const access = reference(ref);
       if (access && (literal.type === 'string' || literal.type === 'boolean') &&
           access.column.type === literal.type) {

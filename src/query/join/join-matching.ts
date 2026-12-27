@@ -116,7 +116,9 @@ export function directColumnJoin(
     (vectors, row, entry) => {
       const result = new Array<SqlValue>(projection.length);
       for (let i = 0; i < projection.length; i++) {
-        const { probe, slot } = projection[i]!;
+        const { probe, slot } = requireValue(
+          projection[i], 'Missing join projection',
+        );
         result[i] = probe
           ? requireValue(vectors[slot],
             'Missing projected join vector').get(row)

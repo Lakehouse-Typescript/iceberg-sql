@@ -71,7 +71,7 @@ export interface TableProviderOptimizationCapabilities {
   ): PartitionJoinInput | undefined;
   aggregatePartitions?(
     request: ScanRequest, plan: PartitionAggregation,
-  ): AsyncIterable<PartitionGroup> | undefined;
+  ): AsyncIterable<PartitionGroup, unknown, unknown> | undefined;
   readonly supportsPartitionTopN?: boolean | undefined;
   readonly supportsPartitionFilter?: boolean | undefined;
   readonly estimatedRows?: number | undefined;
@@ -216,9 +216,9 @@ export function memorySource(
         const sizes = columns.map(() => 0);
         for (const row of rows) {
           for (let index = 0; index < row.length; index++) {
-            sizes[index]! += memoryEstimateBytes.valueSlot + valueBytes(
-              row[index]!
-            );
+            const value = requireValue(row[index], 'Missing column value');
+            sizes[index] = (sizes[index] ?? 0) +
+              memoryEstimateBytes.valueSlot + valueBytes(value);
           }
         }
         columnBytes = sizes;

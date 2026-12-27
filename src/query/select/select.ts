@@ -7,7 +7,7 @@ import type { Expr, SelectFromStatement } from '../../parser/ast.ts';
 import type {
   ColumnCursor, SubqueryExpression,
 } from '../../expression/expression.ts';
-import type { ReadCount, Relation } from '../../query-plan/plan.ts';
+import type { ReadCount, Relation, RowBatch } from '../../query-plan/plan.ts';
 import { truth, type SqlRow } from '../../values/values.ts';
 import {
   measureBatches, measureColumnBatches, measureRows, profiled,
@@ -49,9 +49,10 @@ function computedProjection(
     return {
       async *rows(signal?: AbortSignal) {
         if (!limit) {return;}
-        const projected = borrowedColumnProjections(
-          read.call(source, signal), expressions, keep, signal,
-        );
+        const projected: AsyncIterable<RowBatch, void, unknown> =
+          borrowedColumnProjections(
+            read.call(source, signal), expressions, keep, signal,
+          );
         const selected = filterStep
           ? measureBatches(filterStep, projected, signal)
           : projected;

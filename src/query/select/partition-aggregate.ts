@@ -81,7 +81,7 @@ function bindPartitionAggregation(
 
 async function* mergeGroups(
   plan: PartitionAggregation, width: number,
-  parts: AsyncIterable<PartitionGroup>,
+  parts: AsyncIterable<PartitionGroup, unknown, unknown>,
   signal?: AbortSignal,
 ): AsyncGenerator<SqlRow, void, unknown> {
   const memory = workingMemory(signal)?.reserve('Aggregate');

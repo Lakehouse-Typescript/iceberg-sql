@@ -1056,7 +1056,8 @@ test('rejects ambiguous nested fields, unknown map keys, and invalid values', ()
 });
 
 test('MERGE opts into signed-zero equality while preserving the source payload', async () => {
-  for (const type of ['float', 'double'] as const) {
+  const types: IcebergField['type'][] = ['float', 'double'];
+  for (const type of types) {
     const key: IcebergField = { name: 'key', type };
     const target: IcebergMutationTable = {
       ...table(),

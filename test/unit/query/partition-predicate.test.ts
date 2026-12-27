@@ -1,14 +1,15 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import type { Column } from '../../../src/index.ts';
 import type { PartitionAggregation } from 'spark-typescript/execution';
 import { SqlSession, memorySource } from '../../../src/index.ts';
 import type { ScanRequest } from '../../../src/table-source/source.ts';
 
 test('binds aggregate filters for partition execution', async () => {
-  const columns = [
-    { name: 'n', type: 'integer' as const },
-    { name: 'active', type: 'boolean' as const },
-    { name: 'label', type: 'string' as const },
+  const columns: Column[] = [
+    { name: 'n', type: 'integer' },
+    { name: 'active', type: 'boolean' },
+    { name: 'label', type: 'string' },
   ];
   let captured: PartitionAggregation | undefined;
   let names: string[] = [];
@@ -44,7 +45,7 @@ test('binds aggregate filters for partition execution', async () => {
 });
 
 test('binds integer arithmetic in partition aggregates', async () => {
-  const columns = [{ name: 'n', type: 'integer' as const }];
+  const columns: Column[] = [{ name: 'n', type: 'integer' }];
   let captured: PartitionAggregation | undefined;
   const source = {
     ...memorySource(columns, [[1], [2], [null]]),
@@ -66,7 +67,7 @@ test('binds integer arithmetic in partition aggregates', async () => {
 });
 
 test('binds supported WHERE predicates only for capable sources', async () => {
-  const columns = [{ name: 'n', type: 'integer' as const }];
+  const columns: Column[] = [{ name: 'n', type: 'integer' }];
   let captured: PartitionAggregation | undefined;
   const base = memorySource(columns, [[1], [2], [3]]);
   const source = {

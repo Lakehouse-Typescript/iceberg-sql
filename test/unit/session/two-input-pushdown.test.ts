@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import type { Column } from '../../../src/index.ts';
 import { memorySource, SqlSession } from '../../../src/index.ts';
 
 test('pushes single-input predicates below inner joins', async () => {
-  const columns = [
+  const columns: Column[] = [
     { name: 'id', type: 'integer' },
     { name: 'flag', type: 'integer' },
-  ] as const;
+  ];
   const rows = [[1, 1], [1, 0], [2, 1], [null, 1]];
   const sql = new SqlSession()
     .register('a', memorySource(columns, rows))

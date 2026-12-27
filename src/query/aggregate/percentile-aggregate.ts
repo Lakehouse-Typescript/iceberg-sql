@@ -43,11 +43,15 @@ const headSize = 4096;
 const compressionSize = 10000;
 const sampleBytes = 48;
 
+function isPercentileState(state: Accumulator): state is State {
+  return brand in state && state[brand] === true;
+}
+
 function stateOf(state: Accumulator): State {
-  if (!(brand in state)) {
+  if (!isPercentileState(state)) {
     throw new SqlError('INTERNAL_ERROR', 'Invalid percentile state');
   }
-  return state as State;
+  return state;
 }
 
 function at<T>(values: readonly T[], index: number): T {

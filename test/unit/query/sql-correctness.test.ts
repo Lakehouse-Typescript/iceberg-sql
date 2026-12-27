@@ -22,7 +22,7 @@ import type {
   IcebergAppendTable,
   IcebergRow,
 } from '../../../src/iceberg/write/writable-table-source.ts';
-import type { SqlRow } from '../../../src/values/values.ts';
+import type { SqlRow, SqlValue } from '../../../src/values/values.ts';
 import { localFilters } from '../../../src/query/join/join.ts';
 import { filterKeyLimit } from '../../../src/query/join/join-keys.ts';
 import {
@@ -1184,10 +1184,12 @@ test('a local filter only exposes execution capabilities that respect the filter
   assert.equal(await countRows?.(), 2n);
   assert.equal('countRows' in filtered, false);
   assert(filtered.columnBatches);
-  const ids = [];
+  const ids: SqlValue[] = [];
   for await (const batch of filtered.columnBatches()) {
     for (let i = 0; i < batch.rowCount; i++) {
-      ids.push(batch.vectors[0]?.get(i));
+      const vector = batch.vectors[0];
+      assert(vector);
+      ids.push(vector.get(i));
     }
   }
   assert.deepEqual(ids, [1]);
@@ -2158,8 +2160,9 @@ test('constant conditional branches skip scalar subquery execution', async () =>
 });
 
 test('counts filtered equijoins without expanding duplicate keys', async () => {
-  const columns = [{ name: 'id', type: 'integer' },
-    { name: 'flag', type: 'integer' }] as const;
+  const columns: Column[] = [
+    { name: 'id', type: 'integer' }, { name: 'flag', type: 'integer' },
+  ];
   const db = new SqlSession()
     .register('a', memorySource(columns, [[1, 0], [1, 1], [1, 1], [null, 1]]))
     .register('b', memorySource(columns, [[1, 1], [1, 1], [1, 0], [null, 1]]));

@@ -1,12 +1,19 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { SqlSession, memorySource } from '../../../src/index.ts';
+import {
+  type IcebergColumn, SqlSession, isSqlError, memorySource,
+} from '../../../src/index.ts';
 import type { Relation } from '../../../src/query-plan/plan.ts';
 import { joinRelations } from '../../../src/query/join/join-relation.ts';
 import type { Expr } from '../../../src/parser/ast.ts';
 import { executionSignal } from '../../../src/runtime/working-memory.ts';
 import { resolveLimits } from '../../../src/runtime/limits.ts';
 import { decimal } from '../../../src/values/values.ts';
+
+function sqlCode(error: unknown) {
+  if (!isSqlError(error)) {throw error;}
+  return error.sqlCode;
+}
 
 function source(name: string, keys: readonly (number | bigint | null)[]) {
   const columns: Relation['columns'] = [{
@@ -78,9 +85,9 @@ test('aborts an equijoin count even when the inputs are empty', async () => {
 });
 
 test('counts composite equijoins with duplicates and nulls', async () => {
-  const columns = [
-    { name: 'k', type: 'integer' as const },
-    { name: 'tag', type: 'string' as const },
+  const columns: IcebergColumn[] = [
+    { name: 'k', type: 'integer' },
+    { name: 'tag', type: 'string' },
   ];
   const db = new SqlSession()
     .register('a', memorySource(columns,
@@ -94,9 +101,9 @@ test('counts composite equijoins with duplicates and nulls', async () => {
 });
 
 test('reduces integer sums with join multiplicities', async () => {
-  const columns = [
-    { name: 'k', type: 'integer' as const },
-    { name: 'v', type: 'bigint' as const },
+  const columns: IcebergColumn[] = [
+    { name: 'k', type: 'integer' },
+    { name: 'v', type: 'bigint' },
   ];
   for (const left of [
     [[1, 7n], [1, null], [2, -3n], [null, 9n]],
@@ -110,10 +117,10 @@ test('reduces integer sums with join multiplicities', async () => {
       const from = ' FROM a JOIN b ON a.k = b.k';
       const actual =
         await db.query('SELECT COUNT(*), SUM(' + side + '.v)' + from)
-        .then(result => result.rows, error => error.sqlCode);
+        .then(result => result.rows, sqlCode);
       const reference =
         await db.query('SELECT COUNT(*), SUM(' + side + '.v + 0)' + from)
-        .then(result => result.rows, error => error.sqlCode);
+        .then(result => result.rows, sqlCode);
       assert.deepEqual(actual, reference);
     }
   }
@@ -137,7 +144,8 @@ test('spills count-only joins without materializing joined rows', async () => {
   const b = source('b', keys);
   const scans = [0, 0];
   for (const [index, input] of [a, b].entries()) {
-    const columns = input.columnBatches!;
+    const columns = input.columnBatches;
+    assert(columns);
     input.columnBatches = async function* (signal) {
       scans[index] = (scans[index] ?? 0) + 1;
       yield* columns.call(input, signal);
@@ -155,9 +163,9 @@ test('spills count-only joins without materializing joined rows', async () => {
 });
 
 test('reduces decimal sums over duplicate joins with exact scales', async () => {
-  const columns = [
-    { name: 'k', type: 'integer' as const },
-    { name: 'v', type: 'decimal' as const, icebergType: 'decimal(8,2)' },
+  const columns: IcebergColumn[] = [
+    { name: 'k', type: 'integer' },
+    { name: 'v', type: 'decimal', icebergType: 'decimal(8,2)' },
   ];
   const db = new SqlSession()
     .register('a', memorySource(columns,
@@ -193,7 +201,12 @@ test('decimal join totals decline uncertain scales and precision overflow', asyn
       rows() { throw new Error('Unexpected row materialization'); },
       async *columnBatches() {
         yield { rowCount: values.length, vectors: [
-          { get: () => 1 }, { get: row => values[row]! },
+          { get: () => 1 },
+          { get: row => {
+            const value = values[row];
+            assert(value);
+            return value;
+          } },
         ] };
       },
     };
@@ -218,9 +231,9 @@ test('decimal join totals decline uncertain scales and precision overflow', asyn
 });
 
 test('decimal join sums preserve intermediate overflow errors', async () => {
-  const columns = [
-    { name: 'k', type: 'integer' as const },
-    { name: 'v', type: 'decimal' as const, icebergType: 'decimal(38,0)' },
+  const columns: IcebergColumn[] = [
+    { name: 'k', type: 'integer' },
+    { name: 'v', type: 'decimal', icebergType: 'decimal(38,0)' },
   ];
   const db = new SqlSession()
     .register('a', memorySource(columns, [
@@ -230,7 +243,7 @@ test('decimal join sums preserve intermediate overflow errors', async () => {
   const from = ' FROM a JOIN b ON a.k = b.k';
   const result = async (expr: string) =>
     db.query('SELECT SUM(' + expr + ')' + from)
-    .then(value => value.rows, error => error.sqlCode);
+    .then(value => value.rows, sqlCode);
   assert.equal(await result('a.v'), 'NUMERIC_OUT_OF_RANGE');
   assert.deepEqual(await result('a.v'),
     await result('CASE WHEN true THEN a.v ELSE a.v END'));
@@ -266,9 +279,9 @@ test('decimal join totals use advertised coefficient vectors', async () => {
 });
 
 test('groups join counts from input summaries on both sides', async () => {
-  const columns = [
-    { name: 'k', type: 'integer' as const },
-    { name: 'g', type: 'string' as const },
+  const columns: IcebergColumn[] = [
+    { name: 'k', type: 'integer' },
+    { name: 'g', type: 'string' },
   ];
   const db = new SqlSession()
     .register('a', memorySource(columns,
@@ -302,11 +315,11 @@ test('grouped count summaries do not materialize join rows', async () => {
 });
 
 test('reduces grouped numeric sums over joins on either side', async () => {
-  const columns = [
-    { name: 'k', type: 'integer' as const },
-    { name: 'g', type: 'string' as const },
-    { name: 'v', type: 'decimal' as const, icebergType: 'decimal(8,2)' },
-    { name: 'n', type: 'bigint' as const },
+  const columns: IcebergColumn[] = [
+    { name: 'k', type: 'integer' },
+    { name: 'g', type: 'string' },
+    { name: 'v', type: 'decimal', icebergType: 'decimal(8,2)' },
+    { name: 'n', type: 'bigint' },
   ];
   const db = new SqlSession()
     .register('a', memorySource(columns, [
@@ -338,9 +351,9 @@ test('reduces grouped numeric sums over joins on either side', async () => {
 });
 
 test('grouped numeric summaries preserve overflow through fallback', async () => {
-  const columns = [
-    { name: 'k', type: 'integer' as const },
-    { name: 'v', type: 'decimal' as const, icebergType: 'decimal(38,0)' },
+  const columns: IcebergColumn[] = [
+    { name: 'k', type: 'integer' },
+    { name: 'v', type: 'decimal', icebergType: 'decimal(38,0)' },
   ];
   const db = new SqlSession()
     .register('a', memorySource(columns, [
@@ -349,7 +362,7 @@ test('grouped numeric summaries preserve overflow through fallback', async () =>
     .register('b', memorySource(columns, [[1, null]]));
   const query = (value: string) => db.query('SELECT a.k, SUM(' + value +
     ') FROM a JOIN b ON a.k = b.k GROUP BY a.k')
-    .then(result => result.rows, error => error.sqlCode);
+    .then(result => result.rows, sqlCode);
   assert.equal(await query('a.v'), 'NUMERIC_OUT_OF_RANGE');
   assert.deepEqual(await query('a.v'),
     await query('CASE WHEN true THEN a.v ELSE a.v END'));

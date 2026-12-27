@@ -18,12 +18,15 @@ export function partitionJoin(
   }
   const a = left.joinInput(plan.leftKeys, signal);
   const b = right.joinInput(plan.rightKeys, signal);
-  const rows = a && b && a.join(b, joinModes[plan.type], signal);
+  if (!a || !b) {return;}
+  const rows: AsyncIterable<SqlRow, unknown, unknown> | undefined =
+    a.join(b, joinModes[plan.type], signal);
   return rows && projectRows(rows, plan.project);
 }
 
 async function* projectRows(
-  rows: AsyncIterable<SqlRow>, project: (row: SqlRow) => SqlRow,
+  rows: AsyncIterable<SqlRow, unknown, unknown>,
+  project: (row: SqlRow) => SqlRow,
 ): AsyncGenerator<SqlRow, void, unknown> {
   for await (const row of rows) {
     yield project(row);

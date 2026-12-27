@@ -289,8 +289,9 @@ export function estimateJoin(
   const rightRows = rowsFor(right);
   return estimateJoinRows(
     leftRows, rightRows,
-    keys.map(([a, b]) => [joinColumn(left.columns, a),
-      joinColumn(right.columns, b)] as const),
+    keys.map<[ScopeColumn, ScopeColumn]>(([a, b]) => [
+      joinColumn(left.columns, a), joinColumn(right.columns, b),
+    ]),
   );
 }
 

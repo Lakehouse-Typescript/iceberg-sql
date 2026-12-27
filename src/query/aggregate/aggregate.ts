@@ -177,7 +177,8 @@ function vectorExecution(
       }
     };
   }
-  const cursor = { vectors: [] as readonly ColumnVector[], index: 0 };
+  const cursor: { vectors: readonly ColumnVector[]; index: number } =
+    { vectors: [], index: 0 };
   const add = (
     group: Group,
     columns: readonly ColumnVector[],
@@ -199,17 +200,10 @@ function vectorExecution(
       );
     }
   };
-  const collectDirect = (
-      input: AsyncIterable<SqlColumnBatch, unknown, unknown>,
-      signal: AbortSignal | undefined,
-      memory: MemoryReservation | undefined,
-    ) =>
-      groupColumnBatches(
-        indices!, context.columns, initial, add,
-          undefined, undefined, undefined, indices!,
-      )(
-        input, signal, Infinity, memory,
-      )
+  const collectDirect = indices && groupColumnBatches(
+    indices, context.columns, initial, add,
+    undefined, undefined, undefined, indices,
+  );
   const collectExpressions = (
     input: AsyncIterable<SqlColumnBatch, unknown, unknown>,
     signal: AbortSignal | undefined,
@@ -220,7 +214,6 @@ function vectorExecution(
     expressionColumnSlots(grouping.keys, context), keyTypes,
     grouping.keys.map(expr => compileColumnExpression(expr, context)), keep,
   )(input, signal, memory);
-  const collect = indices ? collectDirect : collectExpressions;
   return async function* (
     input: AsyncIterable<SqlColumnBatch, unknown, unknown>,
     signal?: AbortSignal,
@@ -229,8 +222,9 @@ function vectorExecution(
     const memory = workingMemory(signal)?.reserve('Aggregate');
     try {
       const groups = requireValue(
-        await (keep ? collectExpressions(input, signal,
-          memory, keep) : collect(input, signal, memory)),
+        await (collectDirect && !keep
+          ? collectDirect(input, signal, Infinity, memory)
+          : collectExpressions(input, signal, memory, keep)),
         'Aggregate group collection did not complete',
       );
       for (const group of groups) {
@@ -313,6 +307,7 @@ export function prepareAggregation(
   const automaticKeys = bindVectors && automaticSpillEligible
     ? grouping.keys.map(expr => compileColumnExpression(expr,
       context)) : undefined;
+  const scalarKey = automaticKeys?.[0];
   const automaticVectors = specs.map(({ vector }) => vector);
   const automaticColumns = automaticKeys && automaticVectors.every(
     (vector): vector is VectorAggregate => vector !== undefined,
@@ -335,7 +330,8 @@ export function prepareAggregation(
           signal?: AbortSignal,
           keep?: (cursor: ColumnCursor) => boolean,
         ) => {
-          const cursor = { vectors: [] as readonly ColumnVector[], index: 0 };
+          const cursor: { vectors: readonly ColumnVector[]; index: number } =
+            { vectors: [], index: 0 };
           return executeAutomaticGroups(keys,
             operations, input, signal, undefined,
             spillPreparation, {
@@ -353,12 +349,13 @@ export function prepareAggregation(
                   evaluate => evaluate(cursor))
                 );
               },
-              ...(keyTypes.length === 1 && keyTypes[0] === 'bigint' ? {
+              ...(scalarKey && keyTypes.length === 1 &&
+                keyTypes[0] === 'bigint' ? {
                 scalarKey(vectors: readonly ColumnVector[],
                   index: number): SqlValue {
                   cursor.vectors = vectors;
                   cursor.index = index;
-                  const value = automaticColumns.keys[0]!(cursor);
+                  const value = scalarKey(cursor);
                   if (typeof value === 'bigint' || value === null) {
                     return value;
                   }

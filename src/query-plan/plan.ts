@@ -44,7 +44,7 @@ export interface Relation {
   ): PartitionJoinInput | undefined;
   aggregatePartitions?(
     plan: PartitionAggregation, signal?: AbortSignal,
-  ): AsyncIterable<PartitionGroup> | undefined;
+  ): AsyncIterable<PartitionGroup, unknown, unknown> | undefined;
   readonly columns: readonly ScopeColumn[];
   readonly reusableRows?: boolean | undefined;
   readonly estimatedRows?: number | undefined;

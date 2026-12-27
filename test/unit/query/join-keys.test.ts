@@ -96,6 +96,8 @@ test('compiled composite keys match row keys without boxing decimals', () => {
   assert.equal(read(vectors, 1), null);
   const safe = compileJoinColumnKey(input,
     [2, 1, 0], undefined, [false, true, false]);
-  assert.equal(safe([vectors[0]!, { get: () => null }, vectors[2]!], 1),
+  const [left, , right] = vectors;
+  assert(left && right);
+  assert.equal(safe([left, { get: () => null }, right], 1),
     rowKey(['A:λ', null, 7n]));
 });

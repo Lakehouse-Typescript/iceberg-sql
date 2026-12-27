@@ -17,7 +17,7 @@ function signal(diskBytes = 8 * 1024 * 1024) {
   });
 }
 
-async function* rows(size: number): AsyncGenerator<SqlRow> {
+async function* rows(size: number): AsyncGenerator<SqlRow, void, unknown> {
   for (let pass = 0; pass < 3; pass++) {
     for (let key = size - 1; key >= 0; key--) {
       yield [key, pass];

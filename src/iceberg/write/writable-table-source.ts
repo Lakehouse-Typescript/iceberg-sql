@@ -63,7 +63,7 @@ export function icebergWriteRows(
   function convert(
     input: SqlValue | undefined, index: number, offset: number, row?: SqlRow,
   ) {
-    const field = fields[index]!;
+    const field = requireValue(fields[index], 'Missing target field');
     try {
       const value = requireValue(row ? row[index] : input,
         'Missing input value');
@@ -85,8 +85,7 @@ export function icebergWriteRows(
       );
     }
     const output: IcebergRow = {};
-    for (let index = 0; index < fields.length; index++) {
-      const name = fields[index]!.name;
+    for (const [index, { name }] of fields.entries()) {
       const value = convert(undefined, index, 0, row);
       if (name === '__proto__') {
         Object.defineProperty(output, name, {

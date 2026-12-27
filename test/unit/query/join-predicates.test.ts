@@ -11,7 +11,7 @@ import type {
   PredicateCandidate,
 } from '../../../src/query/join/join-predicates.ts';
 import type { Relation } from '../../../src/query-plan/plan.ts';
-import type { SqlRow } from '../../../src/values/values.ts';
+import type { SqlRow, SqlValue } from '../../../src/values/values.ts';
 
 function ref(name: string, table?: string): Expr {
   return {
@@ -153,10 +153,12 @@ test('join filters preserve column batches and select matching positions', async
   const filtered = localFilters(input,
     [{ expression: compare(ref('id', 'a'), integer(2)) }], []);
   assert.ok(filtered.columnBatches);
-  const output = [];
+  const output: SqlValue[] = [];
   for await (const batch of filtered.columnBatches()) {
     for (let i = 0; i < batch.rowCount; i++) {
-      output.push(batch.vectors[0]?.get(i));
+      const vector = batch.vectors[0];
+      assert(vector);
+      output.push(vector.get(i));
     }
   }
   assert.deepEqual(output, [2, 2]);

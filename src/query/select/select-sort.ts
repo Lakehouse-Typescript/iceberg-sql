@@ -6,7 +6,7 @@ import {
 } from '../../expression/expression.ts';
 import { rankingHeap, sortRows } from '../../runtime/ordering.ts';
 import type { OrderedRow } from '../../runtime/ordering.ts';
-import type { RowBatch } from '../../query-plan/plan.ts';
+import type { Relation, RowBatch } from '../../query-plan/plan.ts';
 import { mapBatch, transformBatches } from '../../query-plan/plan.ts';
 import type { SqlRow, SqlValue } from '../../values/values.ts';
 import {
@@ -143,7 +143,9 @@ async function* orderedResult(
     !selection.distinct && !selection.subqueries.size &&
     !(selection.maximumInputRank && source.rowNumber)
   ) {
-    yield* sortColumns(selection, { filterStep, projectStep }, signal);
+    yield* sortColumns(
+      selection, source.columnBatches, { filterStep, projectStep }, signal,
+    );
     return;
   }
   const ordered = (row: SqlRow, input: SqlRow): OrderedRow => ({
@@ -184,6 +186,7 @@ async function* orderedResult(
 
 async function* sortColumns(
   selection: PreparedSelect,
+  read: NonNullable<Relation['columnBatches']>,
   { filterStep, projectStep }: Pick<SelectStages, 'filterStep' | 'projectStep'>,
   signal?: AbortSignal,
 ): AsyncGenerator<SqlRow, void, unknown> {
@@ -207,7 +210,7 @@ async function* sortColumns(
     return slot !== undefined && slot >= 0
       ? { slot } : { read: compileColumnExpression(by, resultContext) };
   });
-  const scanned = source.columnBatches!(
+  const scanned = read.call(source,
     signal, undefined, undefined, predicate ? 'random' : 'sequential',
   );
   const filtered = predicate ? filterColumnBatches(scanned,
