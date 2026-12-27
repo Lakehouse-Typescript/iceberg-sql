@@ -206,3 +206,22 @@ export class SqlLimitError extends SqlError<'LIMIT_EXCEEDED'> {
     }
   }
 }
+
+/** Match SqlError and optionally narrow its sqlCode. */
+export function isSqlError<
+  Value extends SqlError['sqlCode'],
+>(
+  error: unknown, code: Value, ...others: Value[]
+): error is SqlError & { readonly sqlCode: Value };
+export function isSqlError(
+  error: unknown, ...codes: SqlError['sqlCode'][]
+): error is SqlError;
+export function isSqlError(
+  error: unknown, ...codes: SqlError['sqlCode'][]
+): error is SqlError {
+  if (!(error instanceof SqlError)) {
+    return false;
+  }
+  const failure: SqlError = error;
+  return codes.length === 0 || codes.includes(failure.sqlCode);
+}

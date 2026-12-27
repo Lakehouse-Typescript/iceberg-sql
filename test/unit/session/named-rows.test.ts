@@ -48,7 +48,7 @@ test('built-in and numeric names keep separate values', async () => {
     { constructor: 2, ['__proto__']: 3, 0: 'b' },
   ]);
   await assert.rejects(
-    namedRows({ columns, rows: [new Array(3)] }).next(),
+    namedRows({ columns, rows: [new Array<number>(3)] }).next(),
     { sqlCode: 'INVALID_ARGUMENT' },
   );
 });

@@ -122,9 +122,11 @@ To query a REST catalog from a browser, use the browser storage adapter from
 
 ## Read rows by column name
 
-Use `namedRows` with either `query` or `stream` to pass records to a
-row-oriented consumer. Give each column a unique alias. Values keep their
-SQL representation, including `bigint`, decimals and `null`.
+Use `namedRows` with `query`, `stream` or `streamBatches`. Give each column
+a unique alias. Each record keeps SQL values such as `bigint`, decimals and
+`null`. Choose `copy: true` on `streamBatches` to keep borrowed buffers
+after advancing. Pass the same `{ signal }` to the query and `namedRows`
+to stop both upstream work and iteration within a batch.
 
 ```js
 import { namedRows, SqlSession } from 'iceberg-sql';
@@ -206,6 +208,13 @@ The default start is zero and the default step is one. The end is exclusive.
 Arguments are signed 64-bit integer literals. A negative step generates a
 descending sequence. The engine generates the `BIGINT` column `id` in batches
 and can stop early for a limit.
+
+## Narrow caught errors
+
+Import `isSqlError` from `iceberg-sql` or `iceberg-sql/errors`.
+`isSqlError(error, 'TABLE_NOT_FOUND')` narrows `error.sqlCode` to
+`'TABLE_NOT_FOUND'`. Pass several values to match any of them, or just `error`
+to match the class.
 
 ## Development
 
