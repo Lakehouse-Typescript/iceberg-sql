@@ -1,3 +1,4 @@
+export { namedRows } from './session/named-rows.ts';
 export { SqlSession } from './session/session.ts';
 export type {
   QueryBatchOptions, QueryBatchStream,

@@ -558,7 +558,7 @@ export function factorizedCountGroups(plan: JoinExecutionPlan) {
   };
 }
 
-/** Signals that the ordinary join must handle a numeric reduction. */
+/** @internal Retry the numeric reduction with an ordinary join. */
 export class FactorizedJoinFallback extends Error {}
 
 export function factorizedNumericGroups(plan: JoinExecutionPlan) {

@@ -120,6 +120,22 @@ For TypeScript stack locations in Node, run with `node --enable-source-maps`.
 To query a REST catalog from a browser, use the browser storage adapter from
 `iceberg-typescript` with `SqlSession`. See its [browser SQL guide][doc].
 
+## Read rows by column name
+
+Use `namedRows` with either `query` or `stream` to pass records to a
+row-oriented consumer. Give each column a unique alias. Values keep their
+SQL representation, including `bigint`, decimals and `null`.
+
+```js
+import { namedRows, SqlSession } from 'iceberg-sql';
+
+const session = new SqlSession();
+const result = await session.stream("SELECT 7 AS id, 'paid' AS status");
+for await (const order of namedRows(result)) {
+  console.log(order.id, order.status); // 7 paid
+}
+```
+
 ## Stop a read early
 
 Pass `{ signal }` to `query`, `stream`, or `streamBatches` to cancel a read
