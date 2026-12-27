@@ -42,12 +42,9 @@ function getJsonPathMatches(
     const next: unknown[] = [];
     for (const item of current) {
       if (segment === jsonPathArrayWildcard) {
-        if (Array.isArray(item)) {
-          const elements: unknown[] = item.map(
-            (element: unknown) => element,
-          );
-          next.push(...elements);
-        }
+        if (!Array.isArray(item)) {continue;}
+        const elements: unknown[] = item;
+        for (const element of elements) {next.push(element);}
       } else if (typeof segment === 'number' || typeof segment === 'string') {
         const child = jsonChild(item, segment);
         if (child !== undefined) {

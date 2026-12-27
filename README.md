@@ -1,6 +1,8 @@
 # Iceberg SQL — Embedded SQL for TypeScript
 
-`iceberg-sql` is an embedded SQL engine for querying Apache Iceberg tables and in-memory data in TypeScript and JavaScript. Read the latest table state or select a saved snapshot to reproduce an earlier result.
+Query Apache Iceberg tables and in-memory data in TypeScript or JavaScript.
+Read the latest table state or select a saved snapshot to reproduce an
+earlier result.
 
 [![npm version][npm-version]][npm-package]
 [![weekly downloads][npm-weekly]][npm-package]
@@ -9,10 +11,15 @@
 
 Node.js 22.15.0+ · [`iceberg-sql` on npm][lh-pkg] · [Ecosystem][lh-hub]
 
-[Quick start](#quickstart) · [Features](https://github.com/Lakehouse-Typescript/iceberg-sql/blob/main/FEATURES.md) · [Guides](#documentation) ·
+[Quick start](#quickstart) · [Features][features] · [Guides](#documentation) ·
 [Development](#development) · [License](#license)
 
-Use [`iceberg-typescript`](https://github.com/Lakehouse-Typescript/iceberg-typescript#quickstart) to create tables and [`iceberg-catalog`](https://github.com/Lakehouse-Typescript/iceberg-catalog#quick-start) to share them through a REST catalog.
+Create tables with [`iceberg-typescript`][tables] and share them through a
+REST catalog with [`iceberg-catalog`][catalog].
+
+[tables]:
+https://github.com/Lakehouse-Typescript/iceberg-typescript#quickstart
+[catalog]: https://github.com/Lakehouse-Typescript/iceberg-catalog#quick-start
 
 ## Quickstart
 
@@ -65,6 +72,10 @@ in `1n` marks a JavaScript `bigint`. Bigints keep large counts exact.
 [ [ 'purchase', 1n ], [ 'view', 1n ] ]
 ```
 
+Change `parameters: [2]` to `parameters: [3]` and run it again. Only
+`[ 'view', 1n ]` remains. The SQL stays the same because the value is bound
+to `$1` at execution time.
+
 ## Connect an Iceberg table
 
 Install both packages. Check the [compatibility guide](./docs/compatibility.md)
@@ -98,9 +109,10 @@ To query a REST catalog from a browser, use the browser storage adapter from
 
 ## Stop a read early
 
-Pass `{ signal }` to `query`, `stream` or `streamBatches` to tie the read to the caller’s lifetime.
-An already aborted signal rejects with the caller’s reason. For a successful partial
-read, break out of the loop to close the iterator. The session stays usable for the next query.
+Pass `{ signal }` to `query`, `stream`, or `streamBatches` to cancel a read
+when the caller stops waiting. An already aborted signal rejects with the
+caller’s reason. For a successful partial read, break out of the loop to
+close the iterator. You can reuse the session for the next query.
 
 ```js
 const result = await session.stream('SELECT 1 AS id UNION ALL SELECT 2 AS id');
@@ -145,7 +157,8 @@ Choose `iceberg-sql` for embedded Iceberg queries, table maintenance and
 snapshot operations. Choose `spark-sql` for Spark SQL syntax, Substrait plans
 and remote Spark sessions. Both support local queries against Iceberg.
 
-For DELETE, `writableIcebergSource(table)` uses `deleteWhereWithCount` when available.
+For DELETE, `writableIcebergSource(table)` uses `deleteWhereWithCount`
+when available.
 This reports visible matches from the successful native plan. For UPDATE
 and tables with only `deleteWhere`, the adapter counts matching rows
 before the write. Use
@@ -202,6 +215,8 @@ Open-source data infrastructure libraries for TypeScript and JavaScript.
 
 [Apache License 2.0](./LICENSE)
 
+[features]:
+https://github.com/Lakehouse-Typescript/iceberg-sql/blob/main/FEATURES.md
 [npm-version]: https://img.shields.io/npm/v/iceberg-sql
 [npm-weekly]: https://img.shields.io/npm/dw/iceberg-sql
 [npm-license]: https://img.shields.io/npm/l/iceberg-sql

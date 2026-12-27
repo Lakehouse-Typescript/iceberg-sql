@@ -973,6 +973,10 @@ test('parses exact JSON values and reads typed VARIANT paths', () => {
   assert.equal(
     jsonObject.evaluate([source, '$.items[*]']), '[true,false,null]',
   );
+  assert.equal(
+    jsonObject.evaluate(['[[1,2],[],[3,null]]', '$[*][*]']),
+    '[1,2,3,null]',
+  );
   assert.equal(jsonObject.evaluate([source, '$.missing[*]']), null);
   assert.equal(jsonObject.evaluate([42, '$']), null);
   assert.equal(jsonObject.evaluate([source, null]), null);
