@@ -379,9 +379,9 @@ limit.
 ## Query JSON and VARIANT data
 
 Use `parse_json` to create a VARIANT value from JSON text. Read a nested value
-with `variant_get`; `try_variant_get` returns `NULL` when the requested cast
-does not succeed. Both functions accept JSON paths such as `$.customer.id` and
-`$['customer id']`.
+with `variant_get`. For a `NULL` fallback on a conversion error, use
+`try_variant_get`. Both functions accept JSON paths such as `$.customer.id`
+and `$['customer id']`.
 
 ```sql
 SELECT variant_get(parse_json('{"a": 7}'), '$.a', 'int');
@@ -743,10 +743,9 @@ columns. Use `LEFT JOIN UNNEST … ON …` to keep rows with an empty or null
 collection. Combine compatible query results with `UNION`, `INTERSECT`, or
 `EXCEPT`; each supports the optional `ALL` keyword.
 
-Use `TRY_CAST(value AS type)` when some input values may have the wrong format
-or fall outside the target type's range. For example,
-`TRY_CAST(raw_amount AS DECIMAL(12,2))` returns a decimal when conversion
-succeeds and `NULL` when it cannot convert the value.
+Use `TRY_CAST(value AS type)` to convert mixed input safely. For example,
+`TRY_CAST(raw_amount AS DECIMAL(12,2))` returns a decimal for values in the
+target format and range. Other inputs yield `NULL`.
 
 Use `JOIN … USING (key)` to join tables with a shared key name. Use
 `NATURAL JOIN` to join on every shared column. In `SELECT *`, shared keys come

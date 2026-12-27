@@ -78,3 +78,48 @@ test('invalid batch shapes fail through the SQL error contract', async () => {
       { sqlCode: 'INVALID_ARGUMENT' });
   }
 });
+
+test('a vector read can cancel delivery of the current row', async () => {
+  const controller = new AbortController();
+  const reason = new Error('stopped');
+  const vectors = [{ get() { controller.abort(reason); return 1; } }];
+  const batches = [{ rowCount: 1, vectors }];
+  const rows = namedRows({ columns, batches }, controller);
+  await assert.rejects(rows.next(), error => error === reason);
+});
+
+test('projection accesses only the requested slots in output order', async () => {
+  const columns = ['id', 'cost', '__proto__'].map(name => ({ name }));
+  const options = { columns: ['__proto__', 'id'] };
+  const rows = [[9007199254740993n, null, 5n]];
+  const expected = [{ ['__proto__']: 5n, id: 9007199254740993n }];
+  const vectors = [
+    { get: () => 9007199254740993n },
+    { get: () => assert.fail('read an omitted vector') },
+    { get: () => 5n },
+  ];
+  const batches = [{ rowCount: 1, vectors }];
+  for (const source of [{ columns, rows }, { columns, batches }]) {
+    const output = await Array.fromAsync(namedRows(source, options));
+    assert.deepEqual(output, expected);
+    const [first] = output;
+    assert.ok(first);
+    assert.deepEqual(Object.keys(first), options.columns);
+    assert.deepEqual(await Array.fromAsync(namedRows(source, {
+      columns: [],
+    })), [{}]);
+  }
+});
+
+test('projection validates aliases before pulling rows', async () => {
+  const rows = {
+    [Symbol.iterator](): never {
+      assert.fail('read before validating labels');
+    },
+  };
+  const source = { columns, rows };
+  await assert.rejects(namedRows(source, { columns: ['missing'] }).next(),
+    { sqlCode: 'COLUMN_NOT_FOUND' });
+  await assert.rejects(namedRows(source, { columns: ['id', 'id'] }).next(),
+    { sqlCode: 'AMBIGUOUS_COLUMN' });
+});

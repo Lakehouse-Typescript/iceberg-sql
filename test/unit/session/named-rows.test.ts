@@ -52,3 +52,27 @@ test('built-in and numeric names keep separate values', async () => {
     { sqlCode: 'INVALID_ARGUMENT' },
   );
 });
+
+test('positional rows retain the source value type and identity', async () => {
+  const date = new Date('2026-03-10T00:00:00Z');
+  const columns = [{ name: 'created' }];
+  const records = await Array.fromAsync(namedRows({ columns, rows: [[date]] }));
+  const actual: Date | undefined = records[0]?.created;
+  assert.strictEqual(actual, date);
+});
+
+test('collected rows respect cancellation and custom async iteration', async () => {
+  const columns = [{ name: 'id' }];
+  const controller = new AbortController();
+  const reason = new Error('done');
+  const rows = namedRows({ columns, rows: [[1], [2]] }, controller);
+  assert.deepEqual((await rows.next()).value, { id: 1 });
+  controller.abort(reason);
+  await assert.rejects(rows.next(), error => error === reason);
+
+  const source = Object.assign([[1]], {
+    async *[Symbol.asyncIterator]() { yield [2]; },
+  });
+  assert.deepEqual(await Array.fromAsync(namedRows({ columns, rows: source })),
+    [{ id: 2 }]);
+});

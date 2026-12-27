@@ -1,5 +1,5 @@
 export {
-  namedRows, type NamedRow, type NamedRowSource,
+  namedRows, type NamedRow, type NamedRowOptions, type NamedRowSource,
 } from './session/named-rows.ts';
 export { SqlSession } from './session/session.ts';
 export type {
