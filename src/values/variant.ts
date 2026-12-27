@@ -71,7 +71,7 @@ function objectMembers(
   const offsets = 1 + countWidth + count * idWidth;
   const start = offsets + (count + 1) * offsetWidth;
   if (
-    start > value.length ||
+    start > value.length || (count === 0 && start !== value.length) ||
     readUnsigned(value, offsets + count * offsetWidth, offsetWidth) !==
       value.length - start
   ) {
@@ -96,7 +96,10 @@ function objectMembers(
   const result = new Map<string, Uint8Array>();
   for (const [index, field] of fields.entries()) {
     const next = fields[index + 1]?.offset ?? value.length - start;
-    if (next <= field.offset || start + next > value.length) {
+    if (
+      next <= field.offset || start + next > value.length ||
+      result.has(field.name)
+    ) {
       throw invalidArgument('Invalid Iceberg Variant object member');
     }
     result.set(field.name, value.subarray(start + field.offset, start + next));
@@ -180,29 +183,33 @@ export function decodeVariantValue(
   value = input.value,
   depth = 0,
 ): SqlValue {
-  if (depth > maxVariantDepth) {
-    throw invalidArgument('Iceberg Variant is too deeply nested');
+  let names: readonly string[] | undefined;
+  function decode(bytes: Uint8Array, level: number): SqlValue {
+    if (level > maxVariantDepth) {
+      throw invalidArgument('Iceberg Variant is too deeply nested');
+    }
+    const header = bytes[0];
+    if (header === undefined) {
+      throw invalidArgument('Missing Iceberg Variant value');
+    }
+    if ((header & 3) === 2) {
+      names ??= dictionary(input.metadata);
+      const members = objectMembers(bytes, names);
+      return orderedStruct([...members].map(([name, member]) => [
+        name,
+        decode(member, level + 1),
+      ]));
+    }
+    if ((header & 3) === 3) {
+      return {
+        kind: 'list',
+        elements: arrayItems(bytes).map((item) =>
+          decode(item, level + 1),
+        ),
+      };
+    }
+    return primitive(bytes);
   }
-  const header = value[0];
-  if (header === undefined) {
-    throw invalidArgument('Missing Iceberg Variant value');
-  }
-  if ((header & 3) === 2) {
-    const names = dictionary(input.metadata);
-    const members = objectMembers(value, names);
-    return orderedStruct([...members].map(([name, bytes]) => [
-      name,
-      decodeVariantValue(input, bytes, depth + 1),
-    ]));
-  }
-  if ((header & 3) === 3) {
-    return {
-      kind: 'list',
-      elements: arrayItems(value).map((item) =>
-        decodeVariantValue(input, item, depth + 1),
-      ),
-    };
-  }
-  return primitive(value);
+  return decode(value, depth);
 }
 

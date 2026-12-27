@@ -302,6 +302,8 @@ function formatTime({ microseconds }: SqlTime): string {
   return fraction ? `${clock}.${fraction}` : clock;
 }
 
+const binaryUtf8 = new TextDecoder('utf-8', { ignoreBOM: true });
+
 export function sqlString(
   value: Exclude<SqlValue, null>,
   nestedType?: unknown,
@@ -323,7 +325,7 @@ export function sqlString(
       case 'time':
         return formatTime(value);
       case 'binary':
-        return new TextDecoder().decode(value.bytes);
+        return binaryUtf8.decode(value.bytes);
       case 'geometry':
       case 'geography':
         throw invalidArgument(

@@ -76,6 +76,19 @@ Change `parameters: [2]` to `parameters: [3]` and run it again. Only
 `[ 'view', 1n ]` remains. The SQL stays the same because the value is bound
 to `$1` at execution time.
 
+### Read a field from JSON
+
+Reuse `session` from the example above. Bind the document as a parameter
+and select just the field the caller needs. The result is `[['東京']]`.
+
+```js
+const city = await session.query(
+  "SELECT variant_get(parse_json($1), '$.city', 'string') AS city",
+  { parameters: [JSON.stringify({ city: '東京', visits: 3 })] },
+);
+console.log(city.rows);
+```
+
 ## Connect an Iceberg table
 
 Install both packages. Check the [compatibility guide](./docs/compatibility.md)

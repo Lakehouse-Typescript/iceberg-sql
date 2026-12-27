@@ -17,9 +17,15 @@ import {
 } from './variant-json.ts';
 import type { VariantDecimal } from './variant-json.ts';
 
-interface VariantMember {
-  readonly name: string;
+const utf8 = new TextEncoder();
+
+interface VariantKey {
+  readonly bytes: Uint8Array;
   readonly id: number;
+}
+
+interface VariantMember {
+  readonly key: VariantKey;
   readonly value: Uint8Array;
 }
 
@@ -54,7 +60,7 @@ function encodeDecimal(value: VariantDecimal): Uint8Array {
 }
 
 function encodeString(value: string): Uint8Array {
-  const content = new TextEncoder().encode(value);
+  const content = utf8.encode(value);
   if (content.length < 64) {
     const result = new Uint8Array(content.length + 1);
     result[0] = (content.length << 2) | 1;
@@ -109,9 +115,8 @@ function encodeContainer(
   return result;
 }
 
-function encodeDictionary(names: readonly string[]): Uint8Array {
-  const encoded = names.map((name) => new TextEncoder().encode(name));
-  const size = encoded.reduce((sum, value) => sum + value.length, 0);
+function encodeDictionary(names: readonly VariantKey[]): Uint8Array {
+  const size = names.reduce((sum, key) => sum + key.bytes.length, 0);
   const width = unsignedWidth(Math.max(names.length, size));
   const start = 1 + (names.length + 2) * width;
   const result = new Uint8Array(start + size);
@@ -119,7 +124,7 @@ function encodeDictionary(names: readonly string[]): Uint8Array {
   let offset = 0;
   let sorted = true;
   let previous: Uint8Array | undefined;
-  for (const [index, name] of encoded.entries()) {
+  for (const [index, { bytes: name }] of names.entries()) {
     writeUnsigned(result, 1 + (index + 1) * width, width, offset);
     result.set(name, start + offset);
     if (previous &&
@@ -135,7 +140,7 @@ function encodeDictionary(names: readonly string[]): Uint8Array {
 
 function encodeValue(
   input: unknown,
-  names: Map<string, number>,
+  names: Map<string, VariantKey>,
   depth: number,
 ): Uint8Array {
   if (depth > maxVariantDepth) {
@@ -182,28 +187,22 @@ function encodeValue(
   if (typeof input === 'object' && input !== null) {
     const members: VariantMember[] = [];
     for (const name of Object.keys(input)) {
-      let id = names.get(name);
-      if (id === undefined) {
-        id = names.size;
-        names.set(name, id);
+      let key = names.get(name);
+      if (key === undefined) {
+        key = { id: names.size, bytes: utf8.encode(name) };
+        names.set(name, key);
       }
       members.push({
-        name,
-        id,
+        key,
         value: encodeValue(Reflect.get(input, name), names, depth + 1),
       });
     }
-    const encoder = new TextEncoder();
     members.sort((left, right) =>
-      compareBytes(
-        encoder.encode(left.name),
-        encoder.encode(right.name),
-        'Missing Variant byte',
-      )
+      compareBytes(left.key.bytes, right.key.bytes, 'Missing Variant byte')
     );
     return encodeContainer(
       members.map(({ value }) => value),
-      members.map(({ id }) => id),
+      members.map(({ key }) => key.id),
     );
   }
   throw invalidArgument('PARSE_JSON expects a valid JSON value');
@@ -218,11 +217,11 @@ export function encodeJsonVariant(text: string): SqlVariant {
       cause: error,
     });
   }
-  const names = new Map<string, number>();
+  const names = new Map<string, VariantKey>();
   const value = encodeValue(parsed, names, 0);
   return {
     kind: 'variant',
-    metadata: encodeDictionary([...names.keys()]),
+    metadata: encodeDictionary([...names.values()]),
     value,
   };
 }

@@ -11,9 +11,14 @@ type PrimitiveDecoder = (
   type: number,
 ) => SqlValue;
 
+const variantUtf8 = new TextDecoder('utf-8', {
+  fatal: true,
+  ignoreBOM: true,
+});
+
 export function decodeVariantUtf8(bytes: Uint8Array): string {
   try {
-    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    return variantUtf8.decode(bytes);
   } catch (error) {
     throw invalidArgument('Invalid UTF-8 in Iceberg Variant', { cause: error });
   }

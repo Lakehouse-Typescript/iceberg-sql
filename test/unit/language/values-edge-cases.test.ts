@@ -378,6 +378,8 @@ test('formats supported nested values and rejects opaque text conversions', () =
   assert.equal(sqlString(time(0n)), '00:00:00');
   assert.equal(sqlString(time(123456n)), '00:00:00.123456');
   assert.equal(sqlString(binary(new Uint8Array([65, 66]))), 'AB');
+  const bytes = new TextEncoder().encode('\uFEFFhello');
+  assert.equal(sqlString(binary(bytes)), '\uFEFFhello');
   assert.match(sqlString({
     kind: 'struct', fields: { item: { kind: 'list', elements: [1, null] } },
   }), /\[1, null\]/);
