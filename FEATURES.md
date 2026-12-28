@@ -18,6 +18,6 @@
 - Connect a custom table provider to the query engine.
 
 [Connect an Iceberg table](README.md#connect-an-iceberg-table) ·
-[Stop a read early](README.md#stop-a-read-early) ·
-[Choose a row budget](README.md#choose-a-row-budget) ·
+[Stop a read early](GUIDE.md#stop-a-read-early) ·
+[Choose a row budget](GUIDE.md#choose-a-row-budget) ·
 [API guide](docs/api.md)
