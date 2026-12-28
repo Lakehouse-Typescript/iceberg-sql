@@ -14,8 +14,9 @@
 
 ## Read a field from JSON
 
-Reuse `session` from the [quickstart](README.md#quickstart). Bind the document as a parameter
-and select just the field the caller needs. The result is `[['東京']]`.
+Reuse `session` from the [quickstart](README.md#quickstart).
+Bind the document as a parameter and select the field the caller needs.
+The result is `[['東京']]`.
 
 ```js
 const city = await session.query(
@@ -209,4 +210,5 @@ node --experimental-strip-types --test test/unit/session/named-rows.test.ts
 
 [doc]: https://github.com/Lakehouse-Typescript/iceberg-typescript/tree/main/docs
 
-[benchmark-guide]: https://github.com/Lakehouse-Typescript/iceberg-sql/blob/main/docs/benchmarks.md
+[benchmark-guide]:
+https://github.com/Lakehouse-Typescript/iceberg-sql/blob/main/docs/benchmarks.md

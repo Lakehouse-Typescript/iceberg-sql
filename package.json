@@ -38,7 +38,9 @@
   "files": [
     "dist",
     "docs/*.md",
-    "!docs/benchmarks.md"
+    "!docs/benchmarks.md",
+    "FEATURES.md",
+    "GUIDE.md"
   ],
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
