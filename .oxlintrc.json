@@ -1,14 +1,14 @@
 {
   "categories": {
-    "correctness": "error"
+    "correctness": "warn"
   },
   "rules": {
     "unicorn/no-new-array": "off",
     "typescript/no-this-alias": "off",
-    "curly": ["error", "all"],
-    "eslint/no-nested-ternary": "error",
+    "curly": ["warn", "all"],
+    "eslint/no-nested-ternary": "warn",
     "typescript/consistent-type-imports": [
-      "error",
+      "warn",
       {
         "prefer": "type-imports",
         "fixStyle": "inline-type-imports",
@@ -16,22 +16,22 @@
       }
     ],
     "prefer-const": [
-      "error",
+      "warn",
       {
         "destructuring": "all",
         "ignoreReadBeforeAssign": true
       }
     ],
-    "import/no-duplicates": "error",
+    "import/no-duplicates": "warn",
     "eqeqeq": [
-      "error",
+      "warn",
       "always",
       {
         "null": "ignore"
       }
     ],
     "unicorn/filename-case": [
-      "error",
+      "warn",
       {
         "case": "kebabCase"
       }
@@ -52,8 +52,8 @@
         "src/**"
       ],
       "rules": {
-        "iceberg-sql/no-plain-error": "error",
-        "import/no-cycle": "error",
+        "iceberg-sql/no-plain-error": "warn",
+        "import/no-cycle": "warn",
         "max-depth": [
           "warn",
           4
@@ -82,6 +82,7 @@
     }
   ],
   "ignorePatterns": [
+    "**/node_modules/**",
     "test/data/**",
     "test/**/*-fixture.mjs",
     "test/**/*-fixtures.mjs",

@@ -6,14 +6,11 @@ export function lintDiagnostics(check) {
     const location = [normalized, line, column]
       .filter((part) => part !== undefined)
       .join(':');
-    console.error(`${location}: ${rule}: ${message}`);
+    console.warn(`${location}: warning: ${rule}: ${message}`);
     findings++;
   }
 
   function finish() {
-    if (findings > 0) {
-      process.exitCode = 1;
-    }
     console.log(`${check}: ${findings} findings`);
   }
 

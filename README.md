@@ -1,11 +1,12 @@
-# Iceberg SQL — Query Apache Iceberg tables in TypeScript
+# Iceberg SQL
 
-Run embedded SQL over Apache Iceberg tables and in-memory data from TypeScript
-or JavaScript. Bind query parameters, stream rows and select a saved snapshot to
-reproduce a result.
+Run SQL against Apache Iceberg tables or in-memory data in a TypeScript or
+JavaScript application. Stream the results or use a specific snapshot to
+reproduce a report.
 
 Node.js 22.15+ · [`iceberg-sql` on npm][npm-package] ·
-[Quick start](#quickstart) · [Features][features] · [Guide][guide] ·
+[Quick start](#quickstart) · [Next step](#read-a-newer-snapshot) ·
+[Features][features] · [Guide][guide] ·
 [Ecosystem][ecosystem] · [Apache 2.0](LICENSE)
 
 ## Quickstart
@@ -14,8 +15,8 @@ Node.js 22.15+ · [`iceberg-sql` on npm][npm-package] ·
 npm install iceberg-sql
 ```
 
-Save this as `example.mjs`. The query uses an in-memory table and counts events
-by category, starting at the ID bound to `$1`.
+Save this as `example.mjs`. It puts three events in an in-memory table and
+counts them by category. The parameter `$1` sets the lowest ID to include.
 
 ```js
 import { SqlSession, memorySource } from 'iceberg-sql';
@@ -48,20 +49,28 @@ const result = await session.query(
 console.log(result.rows);
 ```
 
-Run `node example.mjs`. Each category has one event, and the counts are
-JavaScript `bigint` values.
+Run `node example.mjs`. Starting at ID `2` leaves one purchase and one view.
+The `n` suffix on each count means it’s a JavaScript `bigint`.
 
 ```text
 [ [ 'purchase', 1n ], [ 'view', 1n ] ]
 ```
 
-Change `parameters: [2]` to `parameters: [3]` to select just the view.
+Try `parameters: [3]` in place of `parameters: [2]`. Now only the view with
+ID `3` counts.
 
 ## Connect an Iceberg table
 
 [Open a local table](GUIDE.md#connect-an-iceberg-table) or
 [query a catalog](docs/api.md). To create tables, use
 [Iceberg TypeScript][tables].
+
+## Read a newer snapshot
+
+After a writer appends a row,
+[refresh the table](docs/api.md#refresh-a-registered-table) and repeat the
+count. Compare the results with the same parameter so only the table version
+changes.
 
 ## Guides
 
