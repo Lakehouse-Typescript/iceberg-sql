@@ -216,10 +216,20 @@ and Iceberg table behavior.
   Collection functions include `ARRAY_LENGTH(array, 1)` and `CARDINALITY` for
   arrays and maps.
 
-  `TO_TIMESTAMP` accepts ISO input or date and time patterns using
-  `y`, `M`, `d`, `D`, `H`, `m`, `s` and `S`. `M` also accepts English
-  month names
-  with `MMM` or `MMMM`, and `X`, `x` and `Z` accept UTC offsets.
+  `TO_DATE` and `TO_TIMESTAMP` accept ISO input or date and time patterns
+  using `y`, `M`, `d`, `D`, `H`, `m`, `s` and `S`. Use `MMM` or `MMMM` for
+  English month names and `D` for the day of the year. A pattern parses
+  text inputs. Typed dates and timestamps convert directly. Use fixed widths
+  for compact dates such as `yyyyMMdd` or `yyyyDDD`. Calendar fields and
+  day of year must describe the same date. Patterns with `X`, `x` and `Z`
+  apply the offset before selecting the UTC date. For example, `DATE_FORMAT`
+  writes UTC as `Z` with `XXX` and as `+00:00` with `xxx`.
+
+  `MONTHS_BETWEEN` compares the UTC calendar days and uses whole seconds
+  for fractional months. Matching days of the month and pairs of month-end
+  dates give whole months. `NEXT_DAY` accepts full English weekday names or
+  their first two or three letters, in any case.
+
   `TINYINT` and `SMALLINT` casts
   check signed 8-bit and 16-bit ranges and use the engine's integer value type.
 
@@ -229,8 +239,9 @@ and Iceberg table behavior.
   queries that depend on timestamps, use
   `TIMESTAMP_NTZ` or `TIMESTAMP_LTZ`. The plain `TIMESTAMP` type stores
   wall-clock values. Casting an ISO date string to a timestamp sets the time
-  to midnight. Timestamp literals with `Z` or an explicit UTC offset are
-  timezone-aware. Offsets can use `+02`, `+0230`, or `+02:30` syntax.
+  to midnight. Timestamp literals with `Z`, a UTC offset or a named zone
+  such as `Europe/Berlin` are timezone-aware. Offsets can use
+  `+02`, `+0230`, or `+02:30` syntax.
   For `TIMESTAMP_LTZ`, midnight means midnight UTC.
 - **Pattern matching**
   Use `LIKE` or `ILIKE` with `%` and `_` wildcards. A backslash marks a

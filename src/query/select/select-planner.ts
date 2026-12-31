@@ -30,6 +30,7 @@ import {
   expandColumns,
   selectedName,
   aliasExpression,
+  orderingColumns,
   groupingAliasExpression,
   validateGrouping,
   rowNumberLimit,
@@ -115,9 +116,12 @@ function prepareInput(
       grouping.keys.length === 0 &&
       grouping.sets === undefined,
   };
+  const orderColumns = statement.orderBy?.length
+    ? orderingColumns(items, source.columns)
+    : items;
   const orderItems = (statement.orderBy ?? []).map((item) => ({
     ...item,
-    by: aliasExpression(item.by, items),
+    by: aliasExpression(item.by, orderColumns),
   }));
   const havingExpression = statement.having
     ? resolveHavingAliasReferences(statement.having, items)

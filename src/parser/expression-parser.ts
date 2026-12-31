@@ -12,6 +12,7 @@ import { maximumSqlExpressionChainLength } from './parser-limits.ts';
 import { expressionChildren } from './expression-children.ts';
 import { identifierKey } from './identifiers.ts';
 import { requireValue } from '../shared/require-value.ts';
+import { hasTimestampZone } from '../values/timestamp.ts';
 
 const precedence = {
   OR: expressionPrecedence.or,
@@ -472,7 +473,7 @@ export abstract class ExpressionParser extends TokenParser {
         const zonedLiteral =
           type === 'timestamp' &&
           !explicitTypeZone &&
-          /(?:[zZ]|[+-]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)$/u.test(value);
+          hasTimestampZone(value);
         const to = {
           name: zonedLiteral ? 'timestamptz' : target,
         };

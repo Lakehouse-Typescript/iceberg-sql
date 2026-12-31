@@ -9,7 +9,7 @@ import {
   signed64Bits,
 } from '../values/constants.ts';
 import {
-  nanosPerDay, timestamp, timestampMillis,
+  nanosPerDay, timestamp, timestampMillis, timestampText,
 } from '../values/timestamp.ts';
 import {
   checkComparable,
@@ -165,9 +165,7 @@ function truncationTimestamp(value: Exclude<SqlValue, null>) {
   if (isDate(value)) {
     return timestamp(BigInt(value.day) * nanosPerDay);
   }
-  const text = String(value);
-  const input = /^\d{4}-\d{2}-\d{2}$/.test(text) ? `${text}T00:00:00` : text;
-  return timestamp(timestamp(input).epochNanoseconds);
+  return timestamp(timestampText(String(value), true).epochNanoseconds);
 }
 
 function truncateTimestamp(

@@ -318,6 +318,8 @@ test('validates value conversions and Gregorian date boundaries', () => {
 test('accepts compact and hour-only timestamp offsets', () => {
   const offsets: readonly (readonly [string, string])[] = [
     ['+00', '+00:00'],
+    ['+1', '+01:00'],
+    ['+1:30', '+01:30'],
     ['-07', '-07:00'],
     ['+0700', '+07:00'],
     ['-0530', '-05:30'],
@@ -332,10 +334,14 @@ test('accepts compact and hour-only timestamp offsets', () => {
     );
     assert.deepEqual(timestampText(base + compact), timestamp(base));
   }
-  for (const offset of ['+1860', '-1801', '+19', '+0760', '+12345']) {
-    assert.throws(() => timestamp('2024-05-06T07:08:09' + offset), {
-      sqlCode: 'INVALID_ARGUMENT',
-    });
+  for (const offset of [
+    '+1860', '-1801', '+19', '+0760', '+12345', '+0130:15', '+01:3015',
+  ]) {
+    const input = '2024-05-06T07:08:09' + offset;
+    const invalid = { sqlCode: 'INVALID_ARGUMENT' };
+    assert.throws(() => timestamp(input), invalid);
+    assert.throws(() => timestampText(input, true), invalid);
+    assert.throws(() => timestampText(input, false), invalid);
   }
 });
 

@@ -8,6 +8,7 @@ import {
   stringArgumentTypes,
 } from './scalar-signature.ts';
 import type { ScalarCall } from './scalar-signature.ts';
+import { floorRemainder } from '../shared/bigint.ts';
 import { requireValue } from '../shared/require-value.ts';
 import { cast } from './expression-cast.ts';
 import {
@@ -16,7 +17,6 @@ import {
   timestampText,
   truncateTimestamp,
 } from '../values/timestamp.ts';
-import type { SqlTimestamp } from '../values/timestamp.ts';
 import { makeCalendarInterval } from '../values/interval.ts';
 import {
   maximumDecimalPrecision,
@@ -25,6 +25,9 @@ import {
   microsecondPrecision,
   microsecondsPerHour,
   microsecondsPerMinute,
+  nanosecondsPerDay,
+  nanosecondsPerSecond,
+  secondsPerDay,
 } from '../values/constants.ts';
 import {
   addMonths,
@@ -53,16 +56,13 @@ import {
   formatSparkDateTime,
   parseSparkDate,
   parseSparkTimestamp,
+  parseSparkWeekday,
 } from './spark-datetime-format.ts';
 import {
   sparkIntegerTypes,
   sparkNumericTypes,
 } from './spark-scalar-types.ts';
 import type { SqlType, SqlValue } from '../values/values.ts';
-
-function isZonedTimestamp(type: SqlType): boolean {
-  return type === 'timestamptz';
-}
 
 type DatePartName =
   | 'year'
@@ -106,6 +106,10 @@ function datePartCall(
   requireType(name, args, dateTimeInputTypes, 'date or timestamp');
   return strict('integer', ([value]) => {
     const input = requireValue(value, `Missing ${name} argument`);
+    if (name === 'hour') {
+      const instant = dateTimeValue(input);
+      return isTimestamp(instant) ? timestampParts(instant).hour : 0;
+    }
     const date = dateValue(input);
     const parts = dateParts(date);
     switch (name) {
@@ -119,19 +123,18 @@ function datePartCall(
       case 'dayofweek':
         return dayOfWeek(date);
       case 'weekday': return isoDayOfWeek(date) - 1;
-      case 'hour': {
-        if (isTimestamp(input)) {
-          return timestampParts(input).hour;
-        }
-        if (typeof input === 'string') {
-          return timestampParts(
-            timestampText(input, isZonedTimestamp(args[0] ?? 'unknown')),
-          ).hour;
-        }
-        return 0;
-      }
     }
   });
+}
+
+function dateTimeValue(input: Exclude<SqlValue, null>) {
+  if (isTimestamp(input)) {
+    return input;
+  }
+  if (typeof input === 'string' && /[T ]\d{1,2}:\d{1,2}/.test(input)) {
+    return truncateTimestamp(timestampText(input, true), microsecondPrecision);
+  }
+  return dateValue(input);
 }
 
 function dateFormatCall(args: readonly SqlType[]): ScalarCall {
@@ -150,68 +153,43 @@ function dateFormatCall(args: readonly SqlType[]): ScalarCall {
       throw invalidArgument('DATE_FORMAT expects a string pattern');
     }
     const input = requireValue(value, 'Missing date_format value');
-    const inputText = typeof input === 'string' ? input : undefined;
-    let timestampInput: SqlTimestamp | undefined;
-    if (isTimestamp(input)) {
-      timestampInput = input;
-    } else if (inputText && /[T ]\d{1,2}:\d{1,2}/.test(inputText)) {
-      timestampInput = truncateTimestamp(
-        timestampText(inputText, isZonedTimestamp(args[0] ?? 'unknown')),
-        microsecondPrecision,
-      );
-    }
-    return formatSparkDateTime(
-      timestampInput ?? dateValue(input),
-      pattern,
-    );
+    return formatSparkDateTime(dateTimeValue(input), pattern);
   });
 }
 
-function toDateCall(args: readonly SqlType[]): ScalarCall {
-  arity('to_date', args, 1, 2);
-  requireType(
-    'to_date', args.slice(0, 1), dateTimeInputTypes, 'date or timestamp',
-  );
-  requireType(
-    'to_date',
-    args.slice(1),
-    stringArgumentTypes,
-    'string pattern',
-  );
-  return strict('date', ([value, pattern]) => {
-    const input = requireValue(value, 'Missing to_date value');
-    if (pattern === undefined) {
-      return dateValue(input);
-    }
-    if (typeof pattern !== 'string') {
-      throw invalidArgument('TO_DATE expects a string pattern');
-    }
-    return parseSparkDate(sqlString(input), pattern);
-  });
-}
-
-function toTimestampCall(args: readonly SqlType[]): ScalarCall {
-  arity('to_timestamp', args, 1, 2);
-  requireType(
-    'to_timestamp', args.slice(0, 1), dateTimeInputTypes, 'date or timestamp',
-  );
-  requireType(
-    'to_timestamp', args.slice(1), stringArgumentTypes, 'string pattern',
-  );
-  return strict('timestamp', ([value, pattern]) => {
-    const input = requireValue(value, 'Missing to_timestamp value');
-    if (pattern === undefined) {
+function dateConversionCall(
+  name: 'to_date' | 'to_timestamp',
+  args: readonly SqlType[],
+): ScalarCall {
+  arity(name, args, 1, 2);
+  requireType(name, args.slice(0, 1), dateTimeInputTypes, 'date or timestamp');
+  requireType(name, args.slice(1), stringArgumentTypes, 'string pattern');
+  const type = name === 'to_date' ? 'date' : 'timestamp';
+  return {
+    type,
+    evaluate([value, pattern]) {
+      const input = requireValue(value, `Missing ${name} value`);
+      if (input === null) {return null;}
+      if (pattern != null && typeof pattern !== 'string') {
+        throw invalidArgument(`${name.toUpperCase()} expects a string pattern`);
+      }
+      // A typed date or timestamp already has its calendar fields.
+      if (pattern !== undefined && !isDate(input) && !isTimestamp(input)) {
+        if (pattern === null) {return null;}
+        return type === 'date'
+          ? parseSparkDate(sqlString(input), pattern)
+          : parseSparkTimestamp(sqlString(input), pattern);
+      }
+      if (type === 'date') {
+        return dateValue(input);
+      }
       if (typeof input === 'string') {
         const zoned = cast({ name: 'timestamptz' }, input, 'string');
         return cast({ name: 'timestamp' }, zoned, 'timestamptz');
       }
       return cast({ name: 'timestamp' }, input, args[0]);
-    }
-    if (typeof pattern !== 'string') {
-      throw invalidArgument('TO_TIMESTAMP expects a string pattern');
-    }
-    return parseSparkTimestamp(sqlString(input), pattern);
-  });
+    },
+  };
 }
 
 function lastDayCall(args: readonly SqlType[]): ScalarCall {
@@ -280,6 +258,16 @@ function makeIntervalCall(args: readonly SqlType[]): ScalarCall {
   });
 }
 
+function wholeSecondsOfDay(value: ReturnType<typeof dateTimeValue>): number {
+  if (isDate(value)) {
+    return 0;
+  }
+  return Number(
+    floorRemainder(value.epochNanoseconds, nanosecondsPerDay) /
+      nanosecondsPerSecond,
+  );
+}
+
 function monthsBetweenCall(args: readonly SqlType[]): ScalarCall {
   arity('months_between', args, 2, 3);
   requireType(
@@ -292,8 +280,9 @@ function monthsBetweenCall(args: readonly SqlType[]): ScalarCall {
     'boolean round_off',
   );
   return strict('double', ([left, right, roundOff = true]) => {
-    const first = requireValue(left, 'Missing first date');
-    const second = requireValue(right, 'Missing second date');
+    // An offset can move the UTC day across a month or year boundary.
+    const first = dateTimeValue(requireValue(left, 'Missing first date'));
+    const second = dateTimeValue(requireValue(right, 'Missing second date'));
     const firstDate = dateValue(first);
     const secondDate = dateValue(second);
     const firstParts = dateParts(firstDate);
@@ -305,25 +294,10 @@ function monthsBetweenCall(args: readonly SqlType[]): ScalarCall {
       lastDayOfMonth(secondDate).day === secondDate.day;
     let result = monthDifference;
     if (!sameMonthDay && !sameEndOfMonth) {
-      const timeSeconds = (value: Exclude<SqlValue, null>) => {
-        if (!isTimestamp(value) && typeof value !== 'string') {return 0;}
-        const parts = timestampParts(
-          isTimestamp(value)
-            ? value
-            : timestampText(
-              value,
-              isZonedTimestamp(args[0] ?? 'unknown') ||
-                isZonedTimestamp(args[1] ?? 'unknown'),
-            ),
-        );
-        return parts.hour * 3_600 +
-          parts.minute * 60 +
-          Number(parts.second) / 1e9;
-      };
       const remainder =
-        (firstParts.day - secondParts.day) * 86_400 +
-        timeSeconds(first) - timeSeconds(second);
-      result += remainder / (31 * 86_400);
+        (firstParts.day - secondParts.day) * secondsPerDay +
+        wholeSecondsOfDay(first) - wholeSecondsOfDay(second);
+      result += remainder / (31 * secondsPerDay);
     }
     return roundOff === false
       ? result
@@ -337,16 +311,11 @@ function nextDayCall(args: readonly SqlType[]): ScalarCall {
   requireType(
     'next_day', args.slice(1), stringArgumentTypes, 'weekday string',
   );
-  const weekdays: Readonly<Record<string, number>> = {
-    SU: 0, MO: 1, TU: 2, WE: 3, TH: 4, FR: 5, SA: 6,
-  };
   return strict('date', ([value, weekday]) => {
-    const target = typeof weekday === 'string'
-      ? weekdays[weekday.slice(0, 2).toUpperCase()]
-      : undefined;
-    if (target === undefined) {return null;}
+    if (typeof weekday !== 'string') {return null;}
+    const target = parseSparkWeekday(weekday);
     const input = dateValue(requireValue(value, 'Missing date'));
-    const current = dayOfWeek(input) - 1;
+    const current = isoDayOfWeek(input);
     const distance = (target - current + 7) % 7 || 7;
     return date(input.day + distance);
   });
@@ -434,9 +403,8 @@ export function sparkDateScalar(
     case 'date_format':
       return dateFormatCall(args);
     case 'to_date':
-      return toDateCall(args);
     case 'to_timestamp':
-      return toTimestampCall(args);
+      return dateConversionCall(name, args);
     case 'last_day':
       return lastDayCall(args);
     case 'make_date':

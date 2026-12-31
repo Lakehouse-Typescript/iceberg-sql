@@ -3,6 +3,7 @@ import { zeroPad } from '../shared/format.ts';
 import { escapeRegExp } from '../shared/regexp.ts';
 import { requireValue } from '../shared/require-value.ts';
 import {
+  date,
   dateParts,
   dayOfYear,
   isoDayOfWeek,
@@ -25,6 +26,22 @@ const dayNames = [
   'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday',
   'Sunday',
 ];
+const weekdays = new Map<string, number>();
+for (const [index, name] of dayNames.entries()) {
+  const day = name.toLowerCase();
+  weekdays.set(day, index + 1);
+  weekdays.set(day.slice(0, 3), index + 1);
+  weekdays.set(day.slice(0, 2), index + 1);
+}
+const utcOffsets = {
+  X: ['Z', 'Z', 'Z', 'Z', 'Z'],
+  x: ['+00', '+0000', '+00:00', '+0000', '+00:00'],
+  Z: ['+0000', '+0000', '+0000', 'GMT', 'Z'],
+};
+const maximumWidths: Readonly<Record<string, number>> = {
+  y: 6, M: 4, d: 2, D: 3, E: 4, H: 2, h: 2, m: 2, s: 2, S: 9, a: 1,
+  X: 5, x: 5, Z: 5,
+};
 const maximumDateParsingPatternLength = 256;
 
 function monthName(month: number): string {
@@ -35,12 +52,25 @@ function dayName(day: number): string {
   return requireValue(dayNames[day], 'Missing day name');
 }
 
+export function parseSparkWeekday(value: string): number {
+  const day = weekdays.get(value.toLowerCase());
+  if (day === undefined) {
+    throw invalidArgument(`Invalid day of week: ${value}`);
+  }
+  return day;
+}
+
 function parts(pattern: string): PatternPart[] {
   const result: PatternPart[] = [];
   for (let index = 0; index < pattern.length;) {
     const character = requireValue(pattern[index], 'Missing pattern character');
     if (character === "'") {
       index++;
+      if (pattern[index] === "'") {
+        result.push({ literal: "'" });
+        index++;
+        continue;
+      }
       let literal = '';
       let closed = false;
       while (index < pattern.length) {
@@ -66,7 +96,11 @@ function parts(pattern: string): PatternPart[] {
       while (pattern[end] === character) {
         end++;
       }
-      result.push({ token: character, width: end - index });
+      const width = end - index;
+      if (width > (maximumWidths[character] ?? 0)) {
+        throw invalidArgument(`Unsupported datetime pattern: ${pattern}`);
+      }
+      result.push({ token: character, width });
       index = end;
       continue;
     }
@@ -123,18 +157,13 @@ export function formatSparkDateTime(
       case 's': return zeroPad(Number(fields.second / 1_000_000_000n), width);
       case 'S': {
         const fraction = zeroPad(fields.second % 1_000_000_000n, 9);
-        return width <= 9
-          ? fraction.slice(0, width)
-          : fraction.padEnd(width, '0');
+        return fraction.slice(0, width);
       }
       case 'a': return fields.hour < 12 ? 'AM' : 'PM';
       case 'X':
       case 'x':
-        if (width === 1) {
-          return 'Z';
-        }
-        return width === 2 ? '+0000' : '+00:00';
-      case 'Z': return '+0000';
+      case 'Z':
+        return requireValue(utcOffsets[token][width - 1], 'Missing UTC format');
       default:
         throw invalidArgument(
           `Unsupported datetime pattern: ${token.repeat(width)}`,
@@ -150,6 +179,10 @@ function extendedDatePattern(
     if ([...fields].some((field) => ['X', 'x', 'Z'].includes(field))) {
       throw invalidArgument('Duplicate timezone field in pattern');
     }
+    fields.add(token);
+    if (token === 'Z' && width === 4) {
+      return '(GMT(?:[+-]\\d{2}:\\d{2}(?::\\d{2})?)?)';
+    }
     const offsets: Record<number, string> = {
       1: '[+-]\\d{2}(?:\\d{2})?',
       2: '[+-]\\d{4}',
@@ -158,12 +191,11 @@ function extendedDatePattern(
       5: '[+-]\\d{2}:\\d{2}(?::\\d{2})?',
     };
     const offset = token === 'Z' && width <= 3 ? offsets[2] : offsets[width];
-    if (!offset || (token === 'Z' && width === 4)) {
+    if (!offset) {
       throw invalidArgument(
         `Unsupported date parsing pattern: ${token.repeat(width)}`,
       );
     }
-    fields.add(token);
     const utc = token !== 'x' && (token !== 'Z' || width === 5);
     return '(' + (utc ? 'Z|' : '') + offset + ')';
   }
@@ -185,10 +217,28 @@ function extendedDatePattern(
   return '(' + names.join('|') + ')';
 }
 
-function dateParsingMatcher(
-  patternParts: ReturnType<typeof parts>,
-  includeTime = false,
-): RegExp {
+// A run such as yyyyMMdd reserves two digits each for the month and day.
+// Two variable-width fields in one run would let the regex guess a split.
+function checkNumericRuns(patternParts: readonly PatternPart[]): void {
+  let variable = false;
+  for (const part of patternParts) {
+    if ('literal' in part || Object.hasOwn(utcOffsets, part.token) ||
+      (part.token === 'M' && part.width >= 3)) {
+      variable = false;
+      continue;
+    }
+    const fixed = part.token === 'D'
+      ? part.width === 3
+      : part.width === 2 && part.token !== 'S';
+    if (!fixed && variable) {
+      throw invalidArgument('Ambiguous adjacent numeric datetime fields');
+    }
+    variable ||= !fixed;
+  }
+}
+
+function dateParsingMatcher(patternParts: readonly PatternPart[]): RegExp {
+  checkNumericRuns(patternParts);
   let source = '^';
   const fields = new Set<string>();
   for (const part of patternParts) {
@@ -197,17 +247,10 @@ function dateParsingMatcher(
       continue;
     }
     const { token, width } = part;
-    if (includeTime) {
-      const extended = extendedDatePattern(token, width, fields);
-      if (extended !== undefined) {
-        source += extended;
-        continue;
-      }
-    }
-    if (width > 4) {
-      throw invalidArgument(
-        `Unsupported date parsing pattern: ${token.repeat(width)}`,
-      );
+    const extended = extendedDatePattern(token, width, fields);
+    if (extended !== undefined) {
+      source += extended;
+      continue;
     }
     if (fields.has(token)) {
       throw invalidArgument(`Duplicate date field in pattern: ${token}`);
@@ -215,13 +258,13 @@ function dateParsingMatcher(
     fields.add(token);
     if (
       token === 'y' || token === 'M' || token === 'd' || token === 'D' ||
-      (includeTime && ['H', 'm', 's'].includes(token) && width <= 2)
+      (['H', 'm', 's'].includes(token) && width <= 2)
     ) {
       let digits: string;
-      if (token === 'y') {
-        digits = width === 2
-          ? '\\d{2}'
-          : `\\d{${Math.max(1, width)},4}`;
+      if (token === 'y' && width !== 2) {
+        digits = `\\d{${width},${Math.max(width, 4)}}`;
+      } else if (token === 'D') {
+        digits = `\\d{${width},3}`;
       } else if (width >= 2) {
         digits = `\\d{${width}}`;
       } else {
@@ -236,17 +279,13 @@ function dateParsingMatcher(
   }
   source += '$';
   try {
-    return new RegExp(source);
+    return new RegExp(source, 'i');
   } catch (cause) {
     throw invalidArgument('Invalid date parsing pattern', { cause });
   }
 }
 
-function parsePattern(
-  input: string,
-  pattern: string,
-  includeTime = false,
-) {
+function parsePattern(input: string, pattern: string) {
   if (pattern.length > maximumDateParsingPatternLength) {
     throw invalidArgument(
       `Date parsing pattern exceeds ${maximumDateParsingPatternLength} ` +
@@ -254,7 +293,7 @@ function parsePattern(
     );
   }
   const patternParts = parts(pattern);
-  const matcher = dateParsingMatcher(patternParts, includeTime);
+  const matcher = dateParsingMatcher(patternParts);
   const match = matcher.exec(input);
   if (!match) {
     throw invalidArgument(`Invalid date: ${input}`);
@@ -268,11 +307,12 @@ function parsePattern(
       const value = requireValue(match[group++], 'Missing datetime field');
       if (part.token === 'S') {
         fraction = value;
-      } else if (includeTime && ['X', 'x', 'Z'].includes(part.token)) {
-        zone = value;
-      } else if (includeTime && part.token === 'M' && part.width >= 3) {
-        parsed.M = monthNames.findIndex((name) =>
-          (part.width === 3 ? name.slice(0, 3) : name) === value
+      } else if (['X', 'x', 'Z'].includes(part.token)) {
+        zone = value.toUpperCase().replace(/^GMT/, '');
+      } else if (part.token === 'M' && part.width >= 3) {
+        const month = value.toLowerCase();
+        parsed.M = monthNames.findIndex(name =>
+          name.slice(0, month.length).toLowerCase() === month
         ) + 1;
       } else {
         parsed[part.token] = Number(value);
@@ -296,6 +336,11 @@ function parsePattern(
     }
     const first = makeDate(year, 1, 1);
     date = { kind: 'date', day: first.day + parsed.D - 1 };
+    const fields = dateParts(date);
+    if ((parsed.M !== undefined && parsed.M !== fields.month) ||
+      (parsed.d !== undefined && parsed.d !== fields.day)) {
+      throw invalidArgument(`Conflicting date fields: ${input}`);
+    }
   } else {
     date = makeDate(year, parsed.M ?? 1, parsed.d ?? 1);
   }
@@ -303,13 +348,13 @@ function parsePattern(
 }
 
 export function parseSparkDate(input: string, pattern: string): SqlDate {
-  return parsePattern(input, pattern).date;
+  return date(timestampDay(parseSparkTimestamp(input, pattern)));
 }
 
 export function parseSparkTimestamp(
   input: string, pattern: string,
 ): SqlTimestamp {
-  const { date, parsed, fraction, zone } = parsePattern(input, pattern, true);
+  const { date, parsed, fraction, zone } = parsePattern(input, pattern);
   const hour = parsed.H ?? 0;
   const minute = parsed.m ?? 0;
   const second = parsed.s ?? 0;

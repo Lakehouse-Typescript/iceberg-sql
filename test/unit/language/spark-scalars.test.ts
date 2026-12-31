@@ -55,19 +55,17 @@ test('formats Spark date and timestamp patterns', () => {
       timestamp('2024-02-29T23:07:08.123456789Z'),
       'H h mm ss.SSSSSSSSS a X XX XXX x xx xxx Z',
     ),
-    '23 11 07 08.123456789 PM Z +0000 +00:00 Z +0000 +00:00 +0000',
+    '23 11 07 08.123456789 PM Z Z Z +00 +0000 +00:00 +0000',
   );
   assert.equal(
     formatSparkDateTime(timestamp('2024-02-29T01:07:08Z'), 'DDD a'),
     '060 AM',
   );
-  assert.equal(
-    formatSparkDateTime(
-      timestamp('2024-02-29T23:07:08.123456789Z'),
-      'SSSSSSSSSS',
-    ),
-    '1234567890',
-  );
+  for (const pattern of ['ddd', 'HHH', 'MMMMM', 'SSSSSSSSSS']) {
+    assert.throws(() => formatSparkDateTime(leapDay, pattern), {
+      sqlCode: 'INVALID_ARGUMENT',
+    });
+  }
   assert.throws(() => formatSparkDateTime(leapDay, 'yyyy \'open'), {
     sqlCode: 'INVALID_ARGUMENT',
   });
@@ -238,9 +236,9 @@ test('calculates next weekdays and handles invalid weekday values', () => {
     scalar('next_day', ['date', 'string']).evaluate([leapDay, 'THURSDAY']),
     date('2024-03-07'),
   );
-  assert.equal(
-    scalar('next_day', ['date', 'string']).evaluate([leapDay, 'noday']),
-    null,
+  assert.throws(
+    () => scalar('next_day', ['date', 'string']).evaluate([leapDay, 'noday']),
+    { sqlCode: 'INVALID_ARGUMENT' },
   );
   assert.equal(
     scalar('next_day', ['date', 'unknown']).evaluate([leapDay, 1]),

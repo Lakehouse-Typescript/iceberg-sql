@@ -18,7 +18,7 @@ import type { Relation } from '../../query-plan/plan.ts';
 import { sqlNumber } from '../../values/values.ts';
 import { groupingIndicator } from '../aggregate/grouping.ts';
 import { requireValue } from '../../shared/require-value.ts';
-import { sameIdentifier } from '../../parser/identifiers.ts';
+import { identifierKey, sameIdentifier } from '../../parser/identifiers.ts';
 import { uniqueMatch } from '../../shared/unique-match.ts';
 
 const maxInferredRowNumberBound = 1_024;
@@ -89,6 +89,61 @@ export function selectedName({ expr, alias }: SelectedColumn): string {
     return 'substring';
   }
   return '?column?';
+}
+
+// ORDER BY resolves projected names first, including those inherited
+// from a qualified column. Keep all positions for ordinal references.
+export function orderingColumns(
+  items: readonly ExpandedSelectedColumn[],
+  columns: readonly ScopeColumn[],
+): readonly SelectedColumn[] {
+  const seen = new Map<string, ExpandedSelectedColumn>();
+  const duplicates = new Set<string>();
+  const projected = items.map((item) => {
+    const { expr, alias } = item;
+    const name = alias?.name ?? (expr.type === 'ref' ? expr.name : undefined);
+    if (name === undefined) {
+      return item;
+    }
+    const key = identifierKey(name);
+    const previous = seen.get(key);
+    if (previous) {
+      if (!alias && !previous.alias && sameAttribute(previous, item, columns)) {
+        return item;
+      }
+      duplicates.add(key);
+    }
+    seen.set(key, item);
+    return alias ? item : { ...item, alias: { name } };
+  });
+  if (!duplicates.size) {
+    return projected;
+  }
+  // For duplicate outputs Spark retries against the input. A USING
+  // join, for example, has one visible key and two qualified copies.
+  const fallback = new Set<string>();
+  for (const column of columns) {
+    const key = identifierKey(column.name);
+    if (!column.qualifiedOnly && duplicates.has(key)) {
+      fallback.add(key);
+    }
+  }
+  return projected.map((item) =>
+    item.alias && fallback.has(identifierKey(item.alias.name))
+      ? { expr: item.expr }
+      : item,
+  );
+}
+
+function sameAttribute(
+  a: ExpandedSelectedColumn,
+  b: ExpandedSelectedColumn,
+  columns: readonly ScopeColumn[],
+): boolean {
+  if (a.sourceSlot !== undefined && b.sourceSlot !== undefined) {
+    return a.sourceSlot === b.sourceSlot;
+  }
+  return expressionKey(a.expr, columns) === expressionKey(b.expr, columns);
 }
 
 export function aliasExpression(

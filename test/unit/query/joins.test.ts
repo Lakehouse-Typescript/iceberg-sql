@@ -164,3 +164,52 @@ test('rejects map UNNEST when the source column has no map schema', async () => 
     },
   );
 });
+
+test('ORDER BY resolves projected join keys before hidden input columns', async () => {
+  const sql = new SqlSession();
+  const from = ' FROM (VALUES (3, 10), (1, 12), (2, 11)) o(id, amount)' +
+    " JOIN (VALUES (11, 'Blue'), (10, 'Red'), (12, 'Pink')) t(id, label)" +
+    ' ON o.amount = t.id ';
+  const run = async (select: string, order: string) =>
+    (await sql.query('SELECT ' + select + from + order)).rows;
+
+  assert.deepEqual(await run('o.id, t.label', 'ORDER BY id'), [
+    [1, 'Pink'], [2, 'Blue'], [3, 'Red'],
+  ]);
+  assert.deepEqual(await run('o.id, t.label', 'ORDER BY abs(ID - 2), id'), [
+    [2, 'Blue'], [1, 'Pink'], [3, 'Red'],
+  ]);
+  assert.deepEqual(await run('o.id, t.label', 'ORDER BY t.id LIMIT 1'), [
+    [3, 'Red'],
+  ]);
+  assert.deepEqual(await run('o.*, t.label', 'ORDER BY -id LIMIT 1'), [
+    [3, 10, 'Red'],
+  ]);
+  assert.deepEqual(await run('o.id, o.id', 'ORDER BY id LIMIT 1'), [[1, 1]]);
+  assert.deepEqual(
+    await run('o.id AS amount, o.amount', 'ORDER BY amount LIMIT 1'),
+    [[3, 10]],
+  );
+  assert.deepEqual(await run('o.id, t.id', 'ORDER BY 2 LIMIT 1'), [[3, 10]]);
+  assert.deepEqual(await run('o.id AS copy, t.id', 'ORDER BY id LIMIT 1'), [
+    [3, 10],
+  ]);
+  assert.deepEqual(await run('DISTINCT o.id', 'ORDER BY id DESC'), [
+    [3], [2], [1],
+  ]);
+  assert.deepEqual(
+    await run('o.id, sum(t.id)', 'GROUP BY o.id ORDER BY id'),
+    [[1, 12n], [2, 11n], [3, 10n]],
+  );
+  for (const projection of [
+    'o.id, t.id', 'o.id AS id, t.id', 'o.id, t.id AS id',
+    'o.id AS id, o.id AS id', 'o.id AS copy',
+  ]) {
+    await assert.rejects(run(projection, 'ORDER BY id'), {
+      sqlCode: 'AMBIGUOUS_COLUMN',
+    });
+  }
+  await assert.rejects(run('o.id, sum(t.id)', 'GROUP BY id ORDER BY id'), {
+    sqlCode: 'AMBIGUOUS_COLUMN',
+  });
+});
