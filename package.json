@@ -1,6 +1,6 @@
 {
   "name": "iceberg-sql",
-  "version": "0.9.3",
+  "version": "0.10.0",
   "description": "Query Iceberg snapshots and in-memory tables with SQL.",
   "repository": {
     "type": "git",
