@@ -56,8 +56,8 @@ The `n` suffix on each count means it’s a JavaScript `bigint`.
 [ [ 'purchase', 1n ], [ 'view', 1n ] ]
 ```
 
-Try `parameters: [3]` in place of `parameters: [2]`. Now only the view with
-ID `3` counts.
+Try `parameters: [3]` in place of `parameters: [2]`. The result now includes
+one view, the event with ID `3`.
 
 ## Install from source
 
@@ -93,8 +93,8 @@ count directly.
 
 After a writer appends a row,
 [refresh the table](docs/api.md#refresh-a-registered-table) and repeat the
-count. Compare the results with the same parameter so only the table version
-changes.
+count. Keep the parameter fixed to see how the new table version changes
+the count.
 
 ## Guides
 

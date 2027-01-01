@@ -1,7 +1,7 @@
 # Iceberg v2 browser workloads
 
 Run 30 actions from a sample online store and analytics dashboard. Chromium
-runs without opening a window.
+runs in headless mode.
 
 - **Iceberg SQL** runs 15 actions on Iceberg tables.
 - **Iceberg TypeScript** runs 15 actions through the packaged browser REST,
@@ -57,7 +57,7 @@ warmups unless you change `--samples` or `--warmups`.
 | Top 50 purchases | Selective count across 137 events |
 | Deep offset in the purchase audit grid | First event in a detail inspector |
 | Revenue by customer segment | Narrow full-table export |
-| Events without matching customers | Wide export with nullable nested data |
+| Unmatched customer events | Wide export with nullable nested data |
 | Daily sales pivot with grand total | Arrow batches for a two-day chart |
 | Latest purchase per customer | Scan with v2 position deletes |
 | Trailing three-day gross sales | Scan with equality deletes and reinsertion |

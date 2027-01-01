@@ -76,8 +76,8 @@ conflict and preserves the table history. See
   `array_col[0]`. `UNNEST … WITH ORDINALITY` starts counting at `1`.
   [Spark array bounds][spark-array-index] · [DuckDB list subscripts][duck-lists]
 - **Try a cast.** `TRY_CAST(value AS type)` uses the same conversions as
-  `CAST`. It returns a typed `NULL` when the value has the wrong format or is
-  outside the type's range. Choose a valid source and target type pair.
+  `CAST`. Choose a compatible source and target type pair. Format and
+  range errors return a typed `NULL`.
   Incompatible pairs and input evaluation failures raise an error.
   [Spark ANSI functions][spark-ansi]
 - **Sort order for null values**. Iceberg SQL and Spark put nulls first in
@@ -181,8 +181,8 @@ and Iceberg table behavior.
   `ST_GeomFromWKB` and `ST_GeogFromWKB` construct geometry and geography
   values from WKB. Their default SRIDs are `0` and `4326`, respectively.
   `ST_AsBinary` writes WKB in `NDR` (default) or `XDR` byte order.
-  `ST_SRID` reads the SRID and `ST_SetSRID` assigns a registered SRID without
-  changing coordinates. Hex literals and `HEX` / `UNHEX` are also supported.
+  `ST_SRID` reads the SRID and `ST_SetSRID` assigns a registered SRID while
+  preserving the coordinates. Hex literals and `HEX` / `UNHEX` are also supported.
 
   ```sql
   SELECT ST_SRID(ST_GeogFromWKB(X'0101000000000000000000F03F0000000000000040'));
@@ -305,8 +305,8 @@ and Iceberg table behavior.
 - **Grouping sets**
   `GROUPING SETS`, `ROLLUP`, and `CUBE` return details and subtotals in one
   scan. `GROUPING` shows which keys are missing from a subtotal. `GROUPING_ID`
-  returns a bit mask that follows Spark's format. These operations return no
-  rows when the input is empty.
+  returns a bit mask that follows Spark's format. Empty input produces an empty
+  result.
 - **Recursive CTEs**
   `WITH RECURSIVE` uses `UNION ALL` to combine the first query (the anchor)
   with a query that reads its previous results (the recursive term). Both
@@ -320,8 +320,8 @@ and Iceberg table behavior.
 - **Correlated subqueries**
   Simple `EXISTS`, `IN`, `NOT IN`, and scalar subqueries can compare values
   from the outer query. Correlated scalar and membership aggregates use
-  equality keys. With equality correlation, an aggregate subquery without
-  `GROUP BY` can use `HAVING` to filter its result.
+  equality keys. With equality correlation, a global aggregate subquery can
+  use `HAVING` to filter its single group, even when `GROUP BY` is omitted.
 
 ### Iceberg reads and writes
 

@@ -110,12 +110,12 @@ should round the value before the write.
   Calculate two totals with different filters in one query.
 - **06 Sales by subscription tier**
   Join paid orders to customer data and group by subscription tier.
-- **07 Customers with no orders**
-  Use `NOT EXISTS` to find customers who have not placed an order.
-- **08 Find unknown products in orders**
+- **07 Customers awaiting their first order**
+  Use `NOT EXISTS` to find customers with an empty order history.
+- **08 Match product codes to the catalog**
   Find order lines that need a matching product code (`SKU`) in the catalog.
-- **09 Products with no sales**
-  Keep products with no matching orders while filtering the order data.
+- **09 Products awaiting their first sale**
+  Keep unmatched products in the results as you filter orders.
 - **10 Group orders by value**
   Classify orders as high-value or standard-value and group the results.
 - **11 Count active buyers**
@@ -126,7 +126,7 @@ should round the value before the write.
 - **13 Report by year**
   Use date values and inclusive date bounds, then group the results by year.
 - **14 Search customer names**
-  Find a Unicode name without matching letter case.
+  Use a case-insensitive search for a Unicode name.
 - **15 Page through support cases**
   Sort cases in a stable order, then choose a page with `LIMIT` and `OFFSET`.
 
@@ -235,8 +235,7 @@ Source checkout examples are in `test/workflows/sql-features.ts`.
 ## Write correctness and type round trips
 
 - **47 Match `MERGE` keys exactly**
-  Match numeric keys without changing their values, then check the saved
-  snapshot.
+  Preserve the exact values of numeric keys, then check the saved snapshot.
 - **48 Use table names with dots**
   Join and copy data from a quoted table name with a dot and a table in a
   named namespace.

@@ -21,7 +21,7 @@ about 20% of customers account for most repeat orders. The query generator
 varies the tables, joins, grouping columns, filters, date ranges, and row
 limits.
 Queries include summaries by one, two, or three columns; joins; searches for
-rows with no match (anti-joins); top results in each group; monthly trends;
+unmatched rows (anti-joins); top results in each group; monthly trends;
 event funnels; and unions.
 
 ## Prepare the test data

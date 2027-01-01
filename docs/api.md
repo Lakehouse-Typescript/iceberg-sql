@@ -245,7 +245,7 @@ examined across joins and `UNNEST` operations in a statement. It raises
 `maxWorkingMemoryBytes` sets an estimated memory budget for each statement.
 `SqlSession` defaults to full access, which uses a 256 MiB budget per
 statement. Restricted sessions use 64 MiB by default. Set
-`maxWorkingMemoryBytes: null` to run without a working-memory budget.
+`maxWorkingMemoryBytes: null` to allow unlimited working memory.
 These parts of a query share that budget:
 
 - Joins and sorts.
@@ -258,8 +258,9 @@ These parts of a query share that budget:
 The budget also applies to `stream()`, `explainAnalyze()`, and tracked reads
 inside SQL writes.
 
-Full sessions move grouped `COUNT`, `SUM`, and `AVG` without `DISTINCT` to
-temporary SQLite storage when the default working-memory budget is reached.
+When grouped `COUNT`, `SUM`, and `AVG` use the default all-rows semantics
+(`DISTINCT` omitted), full sessions move them to temporary SQLite storage
+at the default working-memory limit.
 This applies to ordinary `GROUP BY` queries. Each grouping operator has a
 2 GiB temporary-storage limit. Use `stream()` for large result sets. Automatic
 spilling requires Node.js with the built-in SQLite module.
@@ -312,8 +313,8 @@ SQLite storage when the working-memory budget is reached. Each sort has a
 2 GiB disk limit by default. Set `maxSortSpillBytes` alongside an explicit
 `maxWorkingMemoryBytes` to choose the disk limit. The minimum is 8192 bytes.
 Bounded top-N sorts retain only their best rows in memory. Use `stream()` to
-read large sorted results without collecting them. Temporary files are removed
-when the stream closes or the query finishes or fails.
+read large sorted results incrementally. The engine cleans up temporary files
+when the stream closes or the query ends, including on error.
 
 If a statement needs more memory than the budget, it raises `SqlLimitError`
 with the name of the responsible `operator` (a step in the query plan). When
@@ -339,8 +340,8 @@ Browser runtimes keep the index in memory and apply the same budget.
 
 The budget covers memory held by tracked query operators. Source reads,
 caches, temporary expression values, and other state use separate memory.
-Each concurrent statement gets its own budget. Use `stream()` to read output
-without keeping all rows in the session. Call `stream()` again for a fresh
+Each concurrent statement gets its own budget. Use `stream()` to process output
+one batch at a time. Call `stream()` again for a fresh
 row cursor.
 
 ## Handle errors
@@ -404,7 +405,7 @@ await reports.query('SELECT id FROM orders WHERE region = $1', {
 Restricted sessions can query, stream, and explain plans for registered
 tables. They return `ACCESS_DENIED` when a query tries to:
 
-- Read a table that the session has not registered.
+- Read an unregistered table.
 - Write to a table, attach a catalog, or search a catalog.
 - Read an automatic Iceberg metadata table.
 - Select a snapshot or change range in SQL.
@@ -423,7 +424,7 @@ values that fit the data and queries your application serves.
 | `maxJoinComparisons` | 1,000,000 candidate pairs or expanded elements |
 | `maxResultRows` | 10,000 output rows |
 | `maxWorkingMemoryBytes` | 64 MiB of estimated working memory |
-| `maxSortSpillBytes` | No automatic sort spill |
+| `maxSortSpillBytes` | Automatic sort spilling off |
 | `maxStringLength` | 1,000,000 UTF-16 code units per SQL string result |
 | `maxRecursionLevel` | 100 levels per recursive binding |
 | `maxRecursionRows` | 1,000,000 rows per recursive binding |
@@ -560,7 +561,7 @@ await db.execute('DROP TABLE IF EXISTS lake.reporting.archived_events PURGE');
 
 The REST adapter forwards view reads and creation to the catalog. `DROP TABLE`
 removes the catalog entry and preserves its files; `PURGE` asks the catalog to
-remove them as well. Use `IF EXISTS` to make a missing table a no-op.
+remove them as well. Use `IF EXISTS` to succeed when the table is already absent.
 
 For browser setup with a REST catalog, HTTP storage, and short-lived
 credentials, see the "Query a browser table with SQL" guide in
@@ -701,8 +702,8 @@ the catalog supports staged creation. Add a column definition or a cast to
 set a result type. `INSERT OVERWRITE … PARTITIONS` replaces the partitions
 found in the query result and writes them in one snapshot. Static `PARTITION`
 assignments fill their columns in each output row and constrain replacement to
-those values, including when the query returns no rows. Partition columns
-listed without a value come from the query.
+those values, even for an empty query result. The query supplies values
+for any remaining partition columns in the list.
 
 ### Evolve and maintain a table
 
@@ -732,7 +733,7 @@ Schema edits keep Iceberg field IDs when you rename columns. Use `DROP COLUMN`,
 `DROP PARTITION FIELD`, or `REPLACE PARTITION FIELD ... WITH ...` to change an
 existing table. Snapshot expiration changes which snapshots remain in the
 table's history. Set `clean_expired_metadata => TRUE` to prune schema and
-partition spec definitions that the retained snapshots no longer use.
+partition spec definitions unused by retained snapshots.
 Use `dry_run => TRUE` to inspect orphan cleanup candidates before deleting
 files. The `execute()` result returns those paths in `orphanFileCleanup`.
 

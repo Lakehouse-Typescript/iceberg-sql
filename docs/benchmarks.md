@@ -14,7 +14,7 @@ On this page
 
 Run 30 [browser workloads](../benchmarks/browser/README.md) on Iceberg v2
 tables.
-The benchmark runs Chromium without opening a window. It uses Iceberg SQL and
+The benchmark runs Chromium in headless mode. It uses Iceberg SQL and
 the browser version of Iceberg TypeScript.
 
 ## Run TPC-H at scale factor 1
