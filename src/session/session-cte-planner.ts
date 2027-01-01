@@ -1,3 +1,5 @@
+import { membershipInput } from '../query-plan/cte-membership.ts';
+import { filterCteGroups } from '../query-plan/cte-group-filter.ts';
 import { invalidArgument } from '../shared/errors.ts';
 import {
   addUniqueIdentifier,
@@ -189,8 +191,16 @@ export class SessionCtePlanner {
       reusable = cached ?? reuse(relation, false, true);
     } else if (references === 1) {
       reusable = relation;
-    } else {
+    } else if (statement.recursive || references === 0) {
       reusable = reuse(relation);
+    } else {
+      const filtered = filterCteGroups(
+        query, statement.in, alias.name, references, relation.columns,
+      );
+      const input = filtered
+        ? rename(this.#plan(filtered, parameters, scoped), alias.name, columns)
+        : membershipInput(relation, statement.in, alias.name, references);
+      reusable = reuse(input);
     }
     if (recursiveCache && !cached) {
       this.#recursiveCteRelations.set(binding, reusable);

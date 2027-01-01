@@ -214,9 +214,18 @@ export function setRelation(
   if (left.columns.length !== right.columns.length) {
     throw invalidArgument('Set operations require the same number of columns');
   }
-  const columns = left.columns.map((column, index) =>
-    setColumn(column, requireValue(right.columns[index], 'Missing set column')),
-  );
+  const columns = left.columns.map((column, index) => {
+    const other = requireValue(right.columns[index], 'Missing set column');
+    const output = setColumn(column, other);
+    // Without a measure of overlap, the sum bounds the number of join keys.
+    // Unknown counts stay unknown rather than assuming every row is unique.
+    if (operation === 'union' && column.distinctValues !== undefined &&
+      other.distinctValues !== undefined) {
+      const distinctValues = column.distinctValues + other.distinctValues;
+      return { ...output, distinctValues };
+    }
+    return output;
+  });
   const promoters = columns.map(setPromoter);
   const single = promoters.length === 1 ? promoters[0] : undefined;
   const batches = single

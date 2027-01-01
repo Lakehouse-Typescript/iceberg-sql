@@ -202,6 +202,17 @@ function prepareInput(
   };
 }
 
+// A plain reference keeps the source key estimate even under a new name.
+function projectedColumn(name: string, expr: Expr, context: ExpressionContext) {
+  const output = outputColumn(name, expr, context);
+  const access = expr.type === 'ref'
+    ? findColumnAccess(context.columns, expr) : undefined;
+  const distinct = access?.path.length === 0
+    ? access.column.distinctValues : undefined;
+  return distinct === undefined
+    ? output : { ...output, distinctValues: distinct };
+}
+
 export function prepareSelect(
   statement: SelectFromStatement,
   source: Relation,
@@ -279,7 +290,7 @@ export function prepareSelect(
         ? undefined
         : source.columns[item.sourceSlot];
     if (!sourceColumn) {
-      return outputColumn(name, item.expr, context);
+      return projectedColumn(name, item.expr, context);
     }
     const {
       type,

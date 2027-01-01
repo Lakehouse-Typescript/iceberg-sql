@@ -33,6 +33,12 @@ function projectionExpressions(selection: PreparedSelect) {
   ];
 }
 
+function prepareFilter(selection: PreparedSelect): boolean {
+  return selection.residual.some(term =>
+    !selection.subqueries.get(term)?.inlineLookup &&
+    hasSubqueryExpression(term, selection.context));
+}
+
 function filteredInputBatches(
   selection: PreparedSelect,
   source: Relation,
@@ -41,6 +47,12 @@ function filteredInputBatches(
   signal?: AbortSignal,
   coalesce = true,
 ) {
+  if (!prepareFilter(selection)) {
+    return requireValue(
+      filteredBatches(source, predicate, true, signal, filterStep, coalesce),
+      'Missing projection batches',
+    );
+  }
   const input = requireValue(
     batchesFor(source, signal),
     'Missing projection batches',
@@ -104,11 +116,15 @@ function preparedAggregateBatches(
   source: Relation,
   predicate: Evaluate | undefined,
   filterStep: SelectStages['filterStep'],
+  prepare: boolean,
   signal?: AbortSignal,
 ) {
   const filtered = filteredInputBatches(
     selection, source, predicate, filterStep, signal,
   );
+  if (!prepare) {
+    return filtered;
+  }
   return transformBatches(
     filtered,
     (batch) => prepareAggregateRows(
@@ -216,10 +232,7 @@ function prepareSelectInputRows(
 ): SqlRows {
   const { predicate, aggregation, having, windows } = selection;
   const { filterStep, aggregateStep, havingStep, windowStep } = stages;
-  const whereNeedsPreparation = selection.residual.some((expression) =>
-    hasSubqueryExpression(expression, selection.context),
-  );
-  const preparedSource = whereNeedsPreparation
+  const preparedSource = prepareFilter(selection)
     ? prepareWhereRows(
       sourceRows, selection.residual, selection.context, signal,
     )
@@ -250,6 +263,7 @@ function prepareSelectInputRows(
         selection.source,
         predicate,
         filterStep,
+        aggregateNeedsPreparation,
         signal,
       )
       : undefined;

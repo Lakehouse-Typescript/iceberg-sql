@@ -22,6 +22,8 @@ export interface SubqueryExpression {
   readonly fieldType?: IcebergFieldType | undefined;
   readonly operand?: Expr | undefined;
   readonly outerExpressions: readonly Expr[];
+  /** A bound, synchronous lookup with no operand subqueries. */
+  readonly inlineLookup?: boolean;
   membershipValues?(): readonly SqlValue[] | undefined;
   bind?(signal?: AbortSignal, outerRows?: readonly SqlRow[]): Promise<void>;
   compile(context: ExpressionContext): Evaluate;

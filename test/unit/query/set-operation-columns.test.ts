@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { parseSql } from '../../../src/parser/parse.ts';
+import { prepareSelect } from '../../../src/query/select/select-planner.ts';
 import type { SelectStatement, SetStatement } from '../../../src/parser/ast.ts';
 import type { Relation } from '../../../src/query-plan/plan.ts';
 import type { SqlColumnBatch } from '../../../src/index.ts';
@@ -94,4 +96,25 @@ test('hash set operations work without memory and yield while indexing', async (
     await Array.fromAsync(yielding.rows(controller.signal)),
     [[1023]],
   );
+});
+
+test('aliased keys retain distinct estimates across union branches', () => {
+  const input = relation('integer', [1, 1, 2]);
+  const source: Relation = {
+    ...input, columns: [{ name: 'n', type: 'integer', distinctValues: 2 }],
+  };
+  const query = parseSql('SELECT n AS key_id, n % 2 AS bucket FROM t');
+  assert(query.type === 'select');
+  const { columns } = prepareSelect(query, source, [], [], new Map(), 1_000);
+  assert.equal(columns[0]?.distinctValues, 2);
+  assert.equal(columns[1]?.distinctValues, undefined);
+  const branch = { ...input, columns: columns.slice(0, 1) };
+  const union = setRelation(statement(true), branch, branch);
+  assert.equal(union.columns[0]?.distinctValues, 4);
+  const unknown = setRelation(statement(true), branch, input);
+  assert.equal(unknown.columns[0]?.distinctValues, undefined);
+  const except = setRelation(
+    { ...statement(false), operation: 'except' }, branch, branch,
+  );
+  assert.equal(except.columns[0]?.distinctValues, undefined);
 });

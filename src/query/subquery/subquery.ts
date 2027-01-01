@@ -188,7 +188,11 @@ function prepareEntry(
     }
     return probe;
   };
+  // An uncorrelated IN set is fully built at bind time. A column probe
+  // needs neither asynchronous preparation nor an entry in the row cache.
+  const inlineLookup = !!resolver.membershipValues && operand?.type === 'ref';
   const expression = {
+    inlineLookup,
     type: resolver.type,
     fieldType: resolver.fieldType,
     operand,
@@ -224,7 +228,9 @@ function prepareEntry(
             'Async subquery evaluation was not prepared',
           );
         }
-        rowResults.set(row, { value });
+        if (!inlineLookup) {
+          rowResults.set(row, { value });
+        }
         return value;
       };
     },
