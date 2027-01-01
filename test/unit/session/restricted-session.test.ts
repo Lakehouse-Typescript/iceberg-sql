@@ -216,9 +216,8 @@ test('restricted output limits cover streams and analyzed queries', async () => 
   assert(sorted.peakWorkingMemoryBytes);
   const full = new SqlSession({ limits: { maxResultRows: 1 } })
     .register('orders', orders);
-  assert.equal((await full.explainAnalyze(sql)).outputRows, 2n);
-  assert.deepEqual(await Array.fromAsync((await full.stream(sql)).rows),
-    [[1], [2]]);
+  await assert.rejects(full.explainAnalyze(sql), error);
+  await assert.rejects(Array.fromAsync((await full.stream(sql)).rows), error);
 });
 
 test('restricted sessions apply default result and scan caps', async () => {

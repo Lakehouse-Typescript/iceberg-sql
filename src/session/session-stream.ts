@@ -3,16 +3,21 @@ import {
 } from 'spark-typescript/execution';
 import type { Relation } from '../query-plan/plan.ts';
 import type { ResolvedSqlLimits } from '../runtime/limits.ts';
-import { checkResultRows } from '../runtime/query-limits.ts';
+import {
+  checkCollectedRows, checkResultRows,
+} from '../runtime/query-limits.ts';
+import { memoryEstimateBytes } from '../runtime/memory-estimates.ts';
 import { executionSignal, workingMemory } from '../runtime/working-memory.ts';
-import { invalidArgument } from '../shared/errors.ts';
+import { invalidArgument, SqlError } from '../shared/errors.ts';
 import { disposeLinkedAbortSignal } from '../shared/linked-abort-signal.ts';
 import type {
   IcebergColumn, SqlColumnBatch,
 } from '../table-source/source.ts';
 import type { SqlRow, SqlValue } from '../values/values.ts';
 import { abortableRows } from './session-relations.ts';
-import type { QueryExecutionOptions } from './session.ts';
+import type {
+  QueryExecutionOptions, QueryPreview, QueryStream,
+} from './session.ts';
 
 export interface QueryBatchOptions
   extends QueryExecutionOptions, ResultBatchOptions {}
@@ -59,6 +64,51 @@ export async function* releaseExecutionSignalOnCompletion<T>(
   } finally {
     disposeLinkedAbortSignal(signal);
   }
+}
+
+export async function collectRows(
+  opened: OpenedQueryStream,
+  signal: AbortSignal,
+  maxCollectedRows: number | undefined,
+  previewLimit?: number,
+): Promise<QueryPreview> {
+  const memory = workingMemory(signal)?.reserve('Result');
+  const rows: SqlRow[] = [];
+  try {
+    let truncated = false;
+    for await (const row of opened.rows(signal)) {
+      if (rows.length === previewLimit) {
+        truncated = true;
+        break;
+      }
+      checkCollectedRows(maxCollectedRows, rows.length + 1);
+      memory?.row(row, memoryEstimateBytes.rowReference);
+      rows.push(row);
+    }
+    signal.throwIfAborted();
+    return { columns: opened.columns, rows, truncated };
+  } finally {
+    memory?.release();
+  }
+}
+
+export async function readScalar(
+  { columns, rows }: QueryStream,
+): Promise<SqlValue> {
+  if (columns.length !== 1) {
+    await rows.return();
+    throw new SqlError(
+      'CARDINALITY_VIOLATION', 'Expected exactly one result column',
+    );
+  }
+  const first = await rows.next();
+  if (!first.done && (await rows.next()).done && first.value[0] !== undefined) {
+    return first.value[0];
+  }
+  await rows.return();
+  throw new SqlError(
+    'CARDINALITY_VIOLATION', 'Expected exactly one result row',
+  );
 }
 
 export function batchStream(

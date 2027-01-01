@@ -1,6 +1,47 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { namedRows, SqlSession } from '../../../src/index.ts';
+import { namedRows, SqlSession, type NamedRow } from '../../../src/index.ts';
+
+test('literal projections retain only selected result labels', async () => {
+  const columns = [{ name: 'id' }, { name: 'total' }];
+  const rows = [[1n, 2n]];
+  const batches = [{
+    rowCount: 1, vectors: [{ get: () => 1n }, { get: () => 2n }],
+  }];
+  for (const source of [{ columns, rows }, { columns, batches }]) {
+    for await (const row of namedRows(source, { columns: ['total'] })) {
+      const selected: NamedRow<bigint, 'total'> = row;
+      const total: bigint = selected.total;
+      assert.equal(total, 2n);
+      // @ts-expect-error The projection omits id.
+      assert.equal(row.id, undefined);
+    }
+    for await (const row of namedRows(source, { columns: [] })) {
+      // @ts-expect-error An empty projection has no result labels.
+      assert.equal(row.total, undefined);
+    }
+    const dynamic: string[] = ['id'];
+    for await (const row of namedRows(source, { columns: dynamic })) {
+      // @ts-expect-error A runtime list may leave out any individual label.
+      const definite: NamedRow<bigint, 'id'> = row;
+      const value: bigint | undefined = row['id'];
+      assert.equal(definite.id, value);
+      assert.equal(value, 1n);
+    }
+  }
+});
+
+test('a runtime choice of label keeps the other key optional', async () => {
+  const source = { columns: [{ name: 'id' }, { name: 'n' }], rows: [[1, 2]] };
+  const choices: ('id' | 'n')[] = ['id', 'n'];
+  for (const column of choices) {
+    for await (const row of namedRows(source, { columns: [column] })) {
+      // @ts-expect-error The current projection can omit id.
+      const id: number = row.id;
+      assert.equal(id, column === 'id' ? 1 : undefined);
+    }
+  }
+});
 
 test('named rows work with collected and streamed SQL results', async () => {
   const session = new SqlSession();

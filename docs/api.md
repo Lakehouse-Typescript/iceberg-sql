@@ -20,6 +20,8 @@ catalog.
 | To | Call |
 | --- | --- |
 | Return all rows and column names | `await session.query(sql, options)` |
+| Return exactly one value | `await session.scalar(sql, options)` |
+| Keep a sample and check for more rows | `await session.preview(sql, { limit: 25 })` |
 | Stream rows and get column names | `await session.stream(sql, options)` |
 | Stream column batches | `await session.streamBatches(sql, options)` |
 | See the plan for running the query | `await session.explain(sql, options)` |
@@ -42,10 +44,35 @@ Nested values use the output's Iceberg type information. Columns with SQL-only
 types need an explicit conversion in the query.
 
 `explain()` accepts `ReadOptions`, which contains `parameters` and `signal`.
-`query()`, `stream()`, and `explainAnalyze()` accept
-`QueryExecutionOptions`, which adds a per-call `maxResultRows` ceiling.
+
+`query()`, `scalar()`, `stream()` and `explainAnalyze()` accept
+`QueryExecutionOptions`. Both `preview()` and `streamBatches()` extend those
+options. Each method accepts a per-call `maxResultRows` ceiling.
 `execute()` accepts `ExecuteOptions` with the same read fields and an `update`
 setting for write behavior.
+
+Use `scalar()` for a count or another single value. Its result is a
+`SqlValue`, including SQL `NULL` as JavaScript `null`. It checks for exactly
+one column and one row, raising `CARDINALITY_VIOLATION` for any other shape.
+
+```ts
+const count = await session.scalar('SELECT COUNT(*) FROM events');
+const sample = await session.preview('SELECT id FROM events ORDER BY id', {
+  limit: 25,
+});
+console.log(count, sample.rows, sample.truncated);
+```
+
+`preview()` returns a `QueryPreview` with the usual `columns` and `rows`
+plus a `truncated` flag. It reads up to one extra output row in the same
+execution to distinguish an exact fit from a longer result. A limit of zero
+keeps the columns and tells you whether a row exists. Use `ORDER BY` to
+choose which rows come first.
+
+The extra row counts toward `maxResultRows`. A hard ceiling of 25 raises a
+limit error on row 26, including during a preview. Set `maxCollectedRows`
+to 25 to cap the retained array while allowing the extra read. Operators
+such as sorting may scan the full input before returning their first row.
 
 Use `streamBatches()` for single-pass column access. It accepts the same
 query options plus `batchSize` (up to 4,096 rows per batch by default) and
@@ -160,6 +187,7 @@ const session = new SqlSession({
     maxRecursionLevel: 50,
     maxRecursionRows: 100_000,
     maxResultRows: 10_000,
+    maxCollectedRows: 500,
     maxJoinComparisons: 1_000_000,
     maxWorkingMemoryBytes: 64 * 1024 * 1024,
     maxStringLength: 1_000_000,
@@ -167,14 +195,31 @@ const session = new SqlSession({
 });
 ```
 
-`limits.maxResultRows` sets the largest result that `query()` collects.
-Restricted sessions apply the session setting to streams and analyzed queries
-too. Pass `maxResultRows` to `query()`, `stream()`, or `explainAnalyze()` to set
-a ceiling for one call. The effective ceiling is the smaller of the per-call
-setting and any session setting that applies to that method. A result above
-the ceiling raises `SqlLimitError`. SQL `LIMIT` selects the rows returned by a
-query; `maxResultRows` sets a safety ceiling. A full-access session collects
-every result row by default.
+`maxResultRows` covers all output rows in both access modes, including
+previews, scalar reads, streams, batches and analyzed queries. In this
+example, a stream can deliver 10,000 rows across any number of batches.
+`maxCollectedRows` bounds the array retained by `query()` or `preview()` to
+500 rows. To keep a collection-only ceiling when upgrading a full-access
+session, move that setting from `maxResultRows` to `maxCollectedRows`.
+
+A per-call `maxResultRows` can tighten the session ceiling. The smallest
+applicable ceiling wins. Zero allows an empty result. The first excess
+row raises `SqlLimitError` with `limitName`, `limit`, and `actual`.
+A tie reports `maxResultRows`. Use SQL `LIMIT` to return a smaller result
+successfully.
+
+Inspect `session.limits.effective` for the session ceilings, including
+defaults. The effective collection ceiling includes the output ceiling.
+Reuse `session.limits.configured` to keep explicit settings and automatic
+spill behavior. Both snapshots are frozen.
+
+```ts
+const { configured, effective } = session.limits;
+console.log(effective.maxCollectedRows); // 500
+const exportSession = new SqlSession({
+  limits: { ...configured, maxResultRows: 50_000 },
+});
+```
 
 Each recursive CTE's limits include its first query, called the anchor. See
 [recursive CTE compatibility](compatibility.md#sql-behavior).
@@ -208,7 +253,7 @@ These parts of a query share that budget:
 - Keys used by `DISTINCT` and set operations.
 - Subquery lookups.
 - Recursive CTE rounds and reused CTE rows.
-- Rows collected by `query()`.
+- Rows collected by `query()` or `preview()`.
 
 The budget also applies to `stream()`, `explainAnalyze()`, and tracked reads
 inside SQL writes.
@@ -312,8 +357,21 @@ the first character after the error. Use `sql.slice(offset, endOffset)` to
 highlight the text. Offsets start at zero and count UTF-16 code units. Lines
 and columns start at one. An error at the end of a statement has an empty
 range. `SqlLimitError` uses the code `LIMIT_EXCEEDED` and includes `limitName`,
-`limit`, and `actual`. A streaming query reports evaluation errors as you read
-its rows.
+`limit`, `actual` and `unit`. A streaming query reports evaluation errors as you
+read its rows. Use `isSqlLimitError` to handle particular settings.
+
+```ts
+import { isSqlLimitError } from 'iceberg-sql';
+
+try {
+  await session.query('SELECT id FROM events', { maxResultRows: 500 });
+} catch (error) {
+  if (!isSqlLimitError(error, 'maxResultRows', 'maxCollectedRows')) {
+    throw error;
+  }
+  console.log(error.limitName, error.actual, error.unit, error.limit);
+}
+```
 
 Catalog and storage errors keep the fields and causes from the provider.
 Use `getIcebergErrorCode(error)` from `iceberg-typescript` to get the category

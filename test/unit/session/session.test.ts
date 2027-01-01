@@ -557,7 +557,7 @@ test('query caps collection, closes the scan, and leaves streaming available', a
   let closed = 0;
   const table = memorySource([{ name: 'n', type: 'integer' }],
     [[1], [2], [3]], 1);
-  const limits = { maxResultRows: 2 };
+  const limits = { maxCollectedRows: 2 };
   const db = new SqlSession({ limits }).register('numbers', {
     ...table,
     async *scan(request) {
@@ -568,12 +568,12 @@ test('query caps collection, closes the scan, and leaves streaming available', a
       }
     },
   });
-  limits.maxResultRows = 3;
+  limits.maxCollectedRows = 3;
   const sql = 'SELECT n FROM numbers';
   await assert.rejects(db.query(sql), (error) => {
     assert(error instanceof SqlLimitError);
     assert.equal(getSqlErrorCode(error), 'LIMIT_EXCEEDED');
-    assert.equal(error.limitName, 'maxResultRows');
+    assert.equal(error.limitName, 'maxCollectedRows');
     assert.equal(error.limit, 2);
     assert.equal(error.actual, 3);
     return true;

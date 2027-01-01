@@ -25,14 +25,14 @@ import {
 import { resolveProcedure } from '../iceberg/write/table-command.ts';
 import { analyzePlan, analyzeRelation } from '../runtime/profile.ts';
 import type { AnalyzedPlanStep } from '../runtime/profile.ts';
-import type { SqlRow } from '../values/values.ts';
+import type { SqlRow, SqlValue } from '../values/values.ts';
 import {
-  batchStream, openResult, releaseExecutionSignalOnCompletion,
+  batchStream, collectRows, openResult, readScalar,
+  releaseExecutionSignalOnCompletion,
 } from './session-stream.ts';
 import type {
   OpenedQueryStream, QueryBatchOptions, QueryBatchStream,
 } from './session-stream.ts';
-import { memoryEstimateBytes } from '../runtime/memory-estimates.ts';
 import type { CatalogBinding, TableRegistry } from './session-catalogs.ts';
 import {
   resolveTables, showCatalog, createCatalogObject, dropCatalogTable,
@@ -41,12 +41,10 @@ import type { RegisterTableResult } from './session-register-table.ts';
 import { SessionPlanner } from './session-plan.ts';
 import { resolveLimits } from '../runtime/limits.ts';
 import type {
-  ResolvedSqlLimits, SqlSessionOptions,
+  ResolvedSqlLimits, SqlLimitSnapshot, SqlSessionOptions,
 } from '../runtime/limits.ts';
-import { executionSignal, workingMemory } from '../runtime/working-memory.ts';
-import {
-  checkResultRows, effectiveResultRowsLimit,
-} from '../runtime/query-limits.ts';
+import { executionSignal } from '../runtime/working-memory.ts';
+import { effectiveResultRowsLimit } from '../runtime/query-limits.ts';
 import {
   disposeLinkedAbortSignal,
 } from '../shared/linked-abort-signal.ts';
@@ -73,6 +71,16 @@ export interface QueryOptions extends ExecuteOptions {}
 export interface QueryResult {
   readonly columns: readonly IcebergColumn[];
   readonly rows: readonly SqlRow[];
+}
+
+export interface QueryPreviewOptions extends QueryExecutionOptions {
+  /** Rows to keep. One additional row determines whether more are available. */
+  readonly limit: number;
+}
+
+export interface QueryPreview extends QueryResult {
+  /** True when the query produced a row beyond the requested preview. */
+  readonly truncated: boolean;
 }
 
 export interface QueryStream {
@@ -161,6 +169,11 @@ export class SqlSession {
     this.#limits = resolveLimits(options.limits, this.#restricted);
   }
 
+  /** Immutable settings and effective ceilings for this session. */
+  get limits(): SqlLimitSnapshot {
+    return this.#limits.snapshot;
+  }
+
   attachCatalog(
     name: string,
     catalog: SqlCatalog,
@@ -222,7 +235,7 @@ export class SqlSession {
   ): Promise<AnalyzedPlanStep> {
     options.signal?.throwIfAborted();
     const maxResultRows = effectiveResultRowsLimit(
-      this.#restrictedResultLimit(), options.maxResultRows,
+      this.#limits.maxResultRows, options.maxResultRows,
     );
     const planningStarted = performance.now();
     const statement = this.#readStatement(sql);
@@ -293,7 +306,7 @@ export class SqlSession {
   ): Promise<OpenedQueryStream> {
     signal?.throwIfAborted();
     const resultLimit = effectiveResultRowsLimit(
-      this.#restrictedResultLimit(), requestLimit,
+      this.#limits.maxResultRows, requestLimit,
     );
     const planningStarted = performance.now();
     const statement = this.#readStatement(sql);
@@ -316,37 +329,43 @@ export class SqlSession {
     sql: string,
     options: QueryExecutionOptions = {},
   ): Promise<QueryResult> {
+    const { columns, rows } = await this.#collect(sql, options);
+    return { columns, rows };
+  }
+
+  /** Read a bounded sample and check for one more row in the same execution. */
+  async preview(
+    sql: string,
+    options: QueryPreviewOptions,
+  ): Promise<QueryPreview> {
+    const limit = options?.limit;
+    if (!Number.isSafeInteger(limit) || limit < 0) {
+      throw invalidArgument('Preview limit must be a nonnegative safe integer');
+    }
+    return this.#collect(sql, options, limit);
+  }
+
+  /** Return exactly one SQL value, preserving null and exact numeric types. */
+  async scalar(
+    sql: string,
+    options: QueryExecutionOptions = {},
+  ): Promise<SqlValue> {
+    return readScalar(await this.stream(sql, options));
+  }
+
+  async #collect(
+    sql: string,
+    options: QueryExecutionOptions,
+    previewLimit?: number,
+  ): Promise<QueryPreview> {
     const signal = executionSignal(options.signal, this.#limits);
-    const budget = workingMemory(signal);
     try {
-      let columns: readonly IcebergColumn[];
-      let stream: AsyncIterable<SqlRow, unknown, unknown>;
-      if (signal === options.signal) {
-        const opened = await this.stream(sql, options);
-        columns = opened.columns;
-        stream = opened.rows;
-      } else {
-        const opened = await this.#openStream(
-          sql, options.parameters ?? [], signal, options.maxResultRows,
-        );
-        columns = opened.columns;
-        stream = opened.rows(signal);
-      }
-      const limit = effectiveResultRowsLimit(
-        this.#limits.maxResultRows, options.maxResultRows,
+      const opened = await this.#openStream(
+        sql, options.parameters ?? [], signal, options.maxResultRows,
       );
-      const memory = budget?.reserve('Result');
-      const rows: SqlRow[] = [];
-      try {
-        for await (const row of stream) {
-          checkResultRows(limit, rows.length + 1);
-          memory?.row(row, memoryEstimateBytes.rowReference);
-          rows.push(row);
-        }
-        return { columns, rows };
-      } finally {
-        memory?.release();
-      }
+      return await collectRows(
+        opened, signal, this.#limits.maxCollectedRows, previewLimit,
+      );
     } finally {
       disposeLinkedAbortSignal(signal);
     }
@@ -490,16 +509,12 @@ export class SqlSession {
     return statement;
   }
 
-  #restrictedResultLimit(): number | undefined {
-    return this.#restricted ? this.#limits.maxResultRows : undefined;
-  }
-
   #queryPlan(
     tables: TableRegistry,
     statement: Statement,
     parameters: SqlRow,
     planningStarted?: number,
-    maxResultRows = this.#restrictedResultLimit(),
+    maxResultRows = this.#limits.maxResultRows,
   ): Relation {
     const planner = new SessionPlanner(tables, this.#limits, this.#restricted);
 

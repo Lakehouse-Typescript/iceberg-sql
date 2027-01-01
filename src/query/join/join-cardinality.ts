@@ -8,7 +8,7 @@ import { requireValue } from '../../shared/require-value.ts';
 import {
   automaticJoinSpill, joinSpillLimit, workingMemory,
 } from '../../runtime/working-memory.ts';
-import { SqlLimitError } from '../../runtime/limits.ts';
+import { isWorkingMemoryLimit } from '../../runtime/limits.ts';
 import { exactInteger, isDecimal, type SqlValue } from '../../values/values.ts';
 import { hasJoinBudget, hasScanBudget } from '../../runtime/query-limits.ts';
 import type { JoinExecutionPlan } from './join-execution.ts';
@@ -34,8 +34,7 @@ function withJoinCounts<R>(
       policy: spillPolicy,
       signal,
       canSpill: error => automaticJoinSpill(signal) &&
-        error instanceof SqlLimitError &&
-        error.limitName === 'maxWorkingMemoryBytes',
+        isWorkingMemoryLimit(error),
     },
     use,
   );
@@ -113,8 +112,9 @@ export function numericJoinTotals(plan: JoinExecutionPlan) {
           signal,
         ));
     } catch (error) {
-      if (automaticJoinSpill(signal) && error instanceof SqlLimitError &&
-          error.limitName === 'maxWorkingMemoryBytes') {return;}
+      if (automaticJoinSpill(signal) && isWorkingMemoryLimit(error)) {
+        return;
+      }
       throw error;
     }
   };

@@ -66,8 +66,16 @@ after advancing. Pass the same `{ signal }` to the query and `namedRows`
 to stop both upstream work and iteration within a batch.
 
 Use `namedRows(result, { columns: ['id', 'status'] })` to choose the fields
-for each record. With columnar batches, the adapter reads only the selected
-vectors. An empty list yields one empty object per row.
+for each record. TypeScript infers the labels from an inline list or a tuple
+declared with `as const`. With columnar batches, the adapter reads only the
+selected vectors. An empty list yields one empty object per row.
+
+For typed adapters, keep both the labels and cells as tuples. A source
+with `columns: [{ name: 'id' }, { name: 'status' }] as const` and rows of
+type `readonly [bigint, string | null]` yields `id: bigint` and
+`status: string | null`. Use `NamedRowOf<typeof source>` to share that
+record type. For labels discovered at runtime, check for `undefined` or
+pass a fixed selection to have `namedRows` validate the labels up front.
 
 ```js
 import { namedRows, SqlSession } from 'iceberg-sql';
@@ -115,6 +123,17 @@ const empty = await session.query('SELECT 1 AS id WHERE 1 = 0');
 console.log(empty.rows.length); // 0
 ```
 
+Use `scalar()` for a single value and `preview()` to check whether a result
+contains more rows than you want to display.
+
+```js
+const count = await session.scalar('SELECT COUNT(*) FROM (VALUES (1), (2)) t');
+const page = await session.preview('SELECT 1 AS id UNION ALL SELECT 2 AS id', {
+  limit: 1,
+});
+console.log(count, page.rows, page.truncated); // 2n, [[1]], true
+```
+
 ## Choose a row budget
 
 `session.query(sql, { maxResultRows: 100 })` raises `SqlLimitError` when
@@ -122,14 +141,17 @@ the result exceeds 100 rows. Pass the same option to `stream` or
 `streamBatches` for a ceiling on the entire stream across batches. Handle
 errors while iterating because earlier rows may already have reached you.
 
-| Session `limits.maxResultRows` | `query` | `stream` and `streamBatches` |
-| --- | --- | --- |
-| Full access | Bounds collected rows | Pass a per-call ceiling |
-| Restricted access | Bounds collected rows | Bounds total output |
+| Session setting | Applies to |
+| --- | --- |
+| `maxResultRows` | All reads, including streaming and analysis |
+| `maxCollectedRows` | Rows kept by `query()` and `preview()` |
+| `maxScannedRows` | Rows read from providers before filtering |
 
-When both budgets apply, the smaller one wins. Use SQL `LIMIT 100` for a
-successful result containing at most 100 rows. `batchSize` controls the
-size of individual batches.
+Use `maxCollectedRows` for a smaller in-memory preview budget while
+streaming larger exports. Both access modes use the smallest applicable
+ceiling. Inspect `session.limits.effective` for the session defaults and
+overrides. SQL `LIMIT 100` returns a page of at most 100 rows. `batchSize`
+controls the size of individual batches.
 
 ## Documentation
 

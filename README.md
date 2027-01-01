@@ -5,8 +5,8 @@ JavaScript application. Stream the results or use a specific snapshot to
 reproduce a report.
 
 Node.js 22.15+ · [`iceberg-sql` on npm][npm-package] ·
-[Quick start](#quickstart) · [Next step](#read-a-newer-snapshot) ·
-[Features][features] · [Guide][guide] ·
+[Quick start](#quickstart) · [Install from source](#install-from-source) ·
+[Next step](#read-a-newer-snapshot) · [Features][features] · [Guide][guide] ·
 [Ecosystem][ecosystem] · [Apache 2.0](LICENSE)
 
 ## Quickstart
@@ -58,6 +58,30 @@ The `n` suffix on each count means it’s a JavaScript `bigint`.
 
 Try `parameters: [3]` in place of `parameters: [2]`. Now only the view with
 ID `3` counts.
+
+## Install from source
+
+From the repository root, install the local build in a temporary app.
+Use `scalar()` to count the events that pass the same ID filter.
+
+```sh
+npm install
+app=$(mktemp -d)
+npm pack --silent --pack-destination "$app"
+npm --prefix "$app" install "$app"/*.tgz
+(cd "$app" && node --input-type=module -e '
+  import { SqlSession } from "iceberg-sql";
+  const session = new SqlSession();
+  const sql = `
+    SELECT count(*) FROM (VALUES (1), (2), (3)) events(id)
+    WHERE id >= $1
+  `;
+  console.log(await session.scalar(sql, { parameters: [2] }));
+')
+```
+
+The app prints `2n`. IDs `2` and `3` qualify, and `scalar()` returns the
+count directly.
 
 ## Connect an Iceberg table
 

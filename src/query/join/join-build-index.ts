@@ -1,6 +1,6 @@
 import { buildJoinIndex } from 'spark-typescript/execution/spill';
 import { batchesFor } from '../../query-plan/plan.ts';
-import { SqlLimitError } from '../../runtime/limits.ts';
+import { isWorkingMemoryLimit } from '../../runtime/limits.ts';
 import { spillPolicy } from '../../runtime/sqlite-spill.ts';
 import {
   automaticJoinSpill, valueBytes, type MemoryReservation,
@@ -61,7 +61,7 @@ export function buildIndex(
     deduplicateBuildKeys,
     keyBytes: valueBytes,
     canSpill: (error) =>
-      automaticJoinSpill(signal) && error instanceof SqlLimitError,
+      automaticJoinSpill(signal) && isWorkingMemoryLimit(error),
     policy: spillPolicy,
     countBuildKeys: inputs.countBuildKeys,
   }, signal);

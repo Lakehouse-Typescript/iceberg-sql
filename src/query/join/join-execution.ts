@@ -53,7 +53,7 @@ import {
 import {
   automaticJoinSpill, joinSpillLimit, workingMemory,
 } from '../../runtime/working-memory.ts';
-import { SqlLimitError } from '../../runtime/limits.ts';
+import { isWorkingMemoryLimit } from '../../runtime/limits.ts';
 import { findSpillRuntime } from '../../runtime/sqlite-spill.ts';
 import { buildIndex } from './join-build-index.ts';
 import { executeSpilledJoin } from './join-spill-execution.ts';
@@ -240,7 +240,7 @@ function countWithSpill(
         return await count(signal);
       } catch (error) {
         if (!automaticJoinSpill(signal) ||
-            !(error instanceof SqlLimitError) || !findSpillRuntime()) {
+            !isWorkingMemoryLimit(error) || !findSpillRuntime()) {
           throw error;
         }
       }

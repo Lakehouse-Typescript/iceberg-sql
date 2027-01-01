@@ -93,6 +93,18 @@ export function checkResultRows(limit: number | undefined, actual: number) {
   }
 }
 
+export function checkCollectedRows(
+  limit: number | undefined,
+  actual: number,
+): void {
+  if (limit !== undefined && actual > limit) {
+    throw new SqlLimitError(
+      'maxCollectedRows', limit, actual,
+      `Collecting the result exceeded the row limit of ${limit}`, 'Result',
+    );
+  }
+}
+
 export function effectiveResultRowsLimit(
   sessionLimit: number | undefined,
   requestLimit: number | undefined,

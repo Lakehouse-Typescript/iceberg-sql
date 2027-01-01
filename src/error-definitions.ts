@@ -183,14 +183,34 @@ export function isInvalidValueError(error: unknown): boolean {
   return code === 'INVALID_ARGUMENT' || code === 'NUMERIC_OUT_OF_RANGE';
 }
 
+export const sqlLimitUnits = Object.freeze({
+  maxJoinComparisons: 'comparisons',
+  maxRecursionLevel: 'levels',
+  maxRecursionRows: 'rows',
+  maxCollectedRows: 'rows',
+  maxResultRows: 'rows',
+  maxAggregateSpillBytes: 'bytes',
+  maxJoinSpillBytes: 'bytes',
+  maxSortSpillBytes: 'bytes',
+  maxWorkingMemoryBytes: 'bytes',
+  maxSqlLength: 'UTF-16 code units',
+  maxSqlTokens: 'tokens',
+  maxScannedRows: 'rows',
+  maxStringLength: 'UTF-16 code units',
+}) satisfies Record<keyof SqlLimits, string>;
+
+export type SqlLimitName = keyof SqlLimits;
+export type SqlLimitUnit = (typeof sqlLimitUnits)[SqlLimitName];
+
 export class SqlLimitError extends SqlError<'LIMIT_EXCEEDED'> {
-  readonly limitName: keyof SqlLimits;
+  readonly limitName: SqlLimitName;
+  readonly unit: SqlLimitUnit;
   readonly limit: number;
   readonly actual: number;
   declare readonly operator?: string;
 
   constructor(
-    limitName: keyof SqlLimits,
+    limitName: SqlLimitName,
     limit: number,
     actual: number,
     message: string,
@@ -199,12 +219,30 @@ export class SqlLimitError extends SqlError<'LIMIT_EXCEEDED'> {
     super('LIMIT_EXCEEDED', message);
     this.name = 'SqlLimitError';
     this.limitName = limitName;
+    this.unit = sqlLimitUnits[limitName];
     this.limit = limit;
     this.actual = actual;
     if (operator !== undefined) {
       this.operator = operator;
     }
   }
+}
+
+/** Narrow to a measured failure, optionally for specific settings. */
+export function isSqlLimitError<Name extends SqlLimitName>(
+  error: unknown, name: Name, ...others: Name[]
+): error is SqlLimitError & {
+  readonly limitName: Name;
+  readonly unit: (typeof sqlLimitUnits)[Name];
+};
+export function isSqlLimitError(
+  error: unknown, ...names: SqlLimitName[]
+): error is SqlLimitError;
+export function isSqlLimitError(
+  error: unknown, ...names: SqlLimitName[]
+): error is SqlLimitError {
+  return error instanceof SqlLimitError &&
+    (names.length === 0 || names.includes(error.limitName));
 }
 
 /** Match SqlError and optionally narrow its sqlCode. */

@@ -1,6 +1,6 @@
 import { openAggregateSpill } from 'spark-typescript/execution/spill';
 import { spillPolicy } from '../../runtime/sqlite-spill.ts';
-import { SqlLimitError } from '../../runtime/limits.ts';
+import { isWorkingMemoryLimit } from '../../runtime/limits.ts';
 import { mergePartitionGroups } from 'spark-typescript/execution';
 import type {
   PartitionAggregation, PartitionGroup,
@@ -102,8 +102,7 @@ async function* mergeGroups(
             close: () => store.close(),
           };
         },
-        isMemoryLimit: error => error instanceof SqlLimitError &&
-          error.limitName === 'maxWorkingMemoryBytes',
+        isMemoryLimit: isWorkingMemoryLimit,
         releaseMemory: () => memory?.release(),
       } : undefined,
     );

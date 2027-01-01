@@ -9,7 +9,7 @@ import type { SqlRow, SqlValue } from '../values/values.ts';
 import { requireValue } from '../shared/require-value.ts';
 import { rowBytes } from './working-memory.ts';
 import { spillPolicy } from './sqlite-spill.ts';
-import { SqlLimitError } from './limits.ts';
+import { isWorkingMemoryLimit } from './limits.ts';
 
 export { sortInterruptibly } from 'spark-typescript/execution';
 
@@ -86,5 +86,5 @@ export const { rankingHeap, sortRows } = createSorter<SqlValue, OrderKey>({
   compareOrder,
   rowBytes,
   spill: spillPolicy,
-  isMemoryLimit: (error) => error instanceof SqlLimitError,
+  isMemoryLimit: isWorkingMemoryLimit,
 });

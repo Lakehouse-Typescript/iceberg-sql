@@ -1,5 +1,7 @@
 import { invalidArgument } from '../shared/errors.ts';
-import { SqlLimitError } from '../error-definitions.ts';
+import {
+  isSqlLimitError, SqlLimitError, sqlLimitUnits,
+} from '../error-definitions.ts';
 export { SqlLimitError } from '../error-definitions.ts';
 
 export interface SqlLimits {
@@ -9,7 +11,9 @@ export interface SqlLimits {
   readonly maxRecursionLevel?: number | undefined;
   /** Maximum rows produced per recursive binding, including the anchor. */
   readonly maxRecursionRows?: number | undefined;
-  /** Maximum rows collected by query(), also applied to restricted reads. */
+  /** Maximum rows retained by query() or preview(). */
+  readonly maxCollectedRows?: number | undefined;
+  /** Maximum output rows per read, including streams and analyzed queries. */
   readonly maxResultRows?: number | undefined;
   /** Maximum temporary bytes for disk-backed grouped aggregation. */
   readonly maxAggregateSpillBytes?: number | undefined;
@@ -29,24 +33,27 @@ export interface SqlLimits {
   readonly maxStringLength?: number | undefined;
 }
 
-const sqlLimitNames: readonly (keyof SqlLimits)[] = [
-  'maxJoinComparisons',
-  'maxRecursionLevel',
-  'maxRecursionRows',
-  'maxResultRows',
-  'maxAggregateSpillBytes',
-  'maxJoinSpillBytes',
-  'maxSortSpillBytes',
-  'maxWorkingMemoryBytes',
-  'maxSqlLength',
-  'maxSqlTokens',
-  'maxScannedRows',
-  'maxStringLength',
-];
-const sqlLimitNameSet = new Set<string>(sqlLimitNames);
-
 function isSqlLimitName(name: string): name is keyof SqlLimits {
-  return sqlLimitNameSet.has(name);
+  return Object.hasOwn(sqlLimitUnits, name);
+}
+
+const sqlLimitNames = Object.keys(sqlLimitUnits).filter(isSqlLimitName);
+
+export function isWorkingMemoryLimit(error: unknown): boolean {
+  return isSqlLimitError(error, 'maxWorkingMemoryBytes');
+}
+
+/** Frozen session settings and the ceilings applied before per-call limits. */
+export interface SqlLimitSnapshot {
+  /** Explicit settings. Reuse these to retain automatic spill behavior. */
+  readonly configured: Readonly<SqlLimits>;
+  /** Applied ceilings. A null memory budget means tracking is disabled. */
+  readonly effective: {
+    readonly [K in keyof Required<SqlLimits>]:
+      K extends 'maxWorkingMemoryBytes' ? number | null
+      : K extends 'maxRecursionRows' | 'maxStringLength'
+        ? number : number | undefined;
+  };
 }
 
 export interface SqlSessionOptions {
@@ -118,61 +125,88 @@ export function validateLimit(
 export function validateSqlLimits(
   limits: unknown,
 ): asserts limits is SqlLimits | undefined {
+  captureLimits(limits);
+}
+
+function captureLimits(limits: unknown): Readonly<SqlLimits> {
   if (limits === undefined) {
-    return;
+    return Object.freeze({});
   }
   if (!limits || typeof limits !== 'object' || Array.isArray(limits)) {
     throw invalidArgument('SQL limits must be an options object');
   }
-  const entries: [string, unknown][] = Object.entries(limits);
-  for (const [name, value] of entries) {
+  for (const name of Object.keys(limits)) {
     if (!isSqlLimitName(name)) {
       throw invalidArgument(`Unknown SQL limit: ${name}`);
     }
-    validateLimit(name, value);
   }
+  const settings: { -readonly [K in keyof SqlLimits]: SqlLimits[K] } = {};
+  for (const name of sqlLimitNames) {
+    if (!(name in limits)) {
+      continue;
+    }
+    const value: unknown = Reflect.get(limits, name);
+    if (name === 'maxWorkingMemoryBytes' && value === null) {
+      settings.maxWorkingMemoryBytes = null;
+    } else {
+      settings[name] = validateLimit(name, value);
+    }
+  }
+  return Object.freeze(settings);
 }
 
 export function resolveLimits(
-  limits: SqlLimits | undefined,
+  input: SqlLimits | undefined,
   restricted = false,
 ) {
-  validateSqlLimits(limits);
+  const limits = captureLimits(input);
+  const defaults = restricted ? restrictedDefaults : fullDefaults;
   const get = (name: keyof SqlLimits) => {
-    const value = limits?.[name];
-    if (value === null) {
-      return undefined;
-    }
-    return validateLimit(name, value) ??
-      (restricted ? restrictedDefaults[name] : fullDefaults[name]);
+    const value = limits[name];
+    return value === null ? undefined : value ?? defaults[name];
   };
-  return {
-    automaticAggregateSpill: !restricted &&
-      limits?.maxAggregateSpillBytes === undefined &&
-      limits?.maxWorkingMemoryBytes === undefined,
-    automaticJoinSpill: !restricted &&
-      limits?.maxJoinSpillBytes === undefined &&
-      limits?.maxWorkingMemoryBytes === undefined,
-    hasExplicitWorkingMemoryLimit:
-      typeof limits?.maxWorkingMemoryBytes === 'number',
+  const values = {
     maxJoinComparisons: get('maxJoinComparisons'),
     maxRecursionLevel: get('maxRecursionLevel'),
     maxRecursionRows: get('maxRecursionRows') ?? defaultRecursionRows,
+    maxCollectedRows: get('maxCollectedRows'),
     maxResultRows: get('maxResultRows'),
     maxAggregateSpillBytes: get('maxAggregateSpillBytes') ??
-      (!restricted && limits?.maxWorkingMemoryBytes === undefined
+      (!restricted && limits.maxWorkingMemoryBytes === undefined
         ? defaultSpillBytes : undefined),
     maxJoinSpillBytes: get('maxJoinSpillBytes') ??
-      (!restricted && limits?.maxWorkingMemoryBytes === undefined
+      (!restricted && limits.maxWorkingMemoryBytes === undefined
         ? defaultSpillBytes : undefined),
     maxSortSpillBytes: get('maxSortSpillBytes') ??
-      (!restricted && limits?.maxWorkingMemoryBytes === undefined
+      (!restricted && limits.maxWorkingMemoryBytes === undefined
         ? defaultSpillBytes : undefined),
     maxWorkingMemoryBytes: get('maxWorkingMemoryBytes'),
     maxSqlLength: get('maxSqlLength'),
     maxSqlTokens: get('maxSqlTokens'),
     maxScannedRows: get('maxScannedRows'),
     maxStringLength: get('maxStringLength') ?? defaultMaxStringLength,
+  };
+  const { maxCollectedRows, maxResultRows } = values;
+  const snapshot: SqlLimitSnapshot = Object.freeze({
+    configured: limits,
+    effective: Object.freeze({
+      ...values,
+      maxWorkingMemoryBytes: values.maxWorkingMemoryBytes ?? null,
+      maxCollectedRows: maxResultRows === undefined ? maxCollectedRows
+        : Math.min(maxCollectedRows ?? maxResultRows, maxResultRows),
+    }),
+  });
+  return {
+    automaticAggregateSpill: !restricted &&
+      limits.maxAggregateSpillBytes === undefined &&
+      limits.maxWorkingMemoryBytes === undefined,
+    automaticJoinSpill: !restricted &&
+      limits.maxJoinSpillBytes === undefined &&
+      limits.maxWorkingMemoryBytes === undefined,
+    hasExplicitWorkingMemoryLimit:
+      typeof limits.maxWorkingMemoryBytes === 'number',
+    ...values,
+    snapshot,
   };
 }
 
