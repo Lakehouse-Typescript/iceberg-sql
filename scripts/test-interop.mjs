@@ -106,9 +106,11 @@ try {
     await table.append([{ id: 1n }, { id: 2n }]);
   `, orders]);
   assert.equal(
-    await runReadmeExample(consumer, 'Connect an Iceberg table', [orders]),
+    await runReadmeExample(
+      consumer, 'Connect an Iceberg table', [orders], 'GUIDE.md',
+    ),
     '[ [ 2n ] ]',
-    'README Iceberg table example output',
+    'GUIDE.md Iceberg table example output',
   );
   const tests = ['round-trip.mts'];
   if (process.env.ICEBERG_INTEROP_JAVA_CLASSPATH) {
