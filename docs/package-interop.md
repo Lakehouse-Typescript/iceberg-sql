@@ -1,5 +1,7 @@
 # Package interoperability
 
+[Project overview](../README.md) · [Quick start](../README.md#quickstart) · [Features](../FEATURES.md) · [Guide](../GUIDE.md)
+
 Use Node.js 22.15.0 or later. Run these commands from a local copy of the
 repository. `npm run test:package` builds the package file and installs it in
 an empty project. The check verifies the license, documentation links,

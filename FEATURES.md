@@ -1,6 +1,6 @@
 # Iceberg SQL features
 
-[Quick start](README.md#quickstart) · [iceberg-sql](README.md)
+[Project overview](README.md) · [Quick start](README.md#quickstart) · [Guide](GUIDE.md)
 
 ## Query data in process
 

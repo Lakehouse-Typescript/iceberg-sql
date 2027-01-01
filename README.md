@@ -6,7 +6,7 @@ reproduce a report.
 
 Node.js 22.15+ · [`iceberg-sql` on npm][npm-package] ·
 [Quick start](#quickstart) · [Install from source](#install-from-source) ·
-[Next step](#read-a-newer-snapshot) · [Features][features] · [Guide][guide] ·
+[Read a newer snapshot](#read-a-newer-snapshot) · [Features][features] · [Guide][guide] ·
 [Ecosystem][ecosystem] · [Apache 2.0](LICENSE)
 
 ## Quickstart
@@ -58,6 +58,10 @@ The `n` suffix on each count means it’s a JavaScript `bigint`.
 
 Try `parameters: [3]` in place of `parameters: [2]`. The result now includes
 one view, the event with ID `3`.
+
+## Run the example locally
+
+From the repository root, run `npm run demo` after installing dependencies to try the [local example](examples/quickstart.mjs). The query counts one purchase and one view.
 
 ## Install from source
 

@@ -1,5 +1,7 @@
 # API
 
+[Project overview](../README.md) · [Quick start](../README.md#quickstart) · [Features](../FEATURES.md) · [Guide](../GUIDE.md)
+
 Run your first query with the [quickstart](../README.md#quickstart). This
 guide shows how to connect tables, set query limits, and handle errors.
 

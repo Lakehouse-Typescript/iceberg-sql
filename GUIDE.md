@@ -1,6 +1,6 @@
 # SQL queries, streaming and resource budgets
 
-[Project overview and quick start](README.md)
+[Project overview](README.md) · [Quick start](README.md#quickstart) · [Features](FEATURES.md)
 
 - [Read a field from JSON](#read-a-field-from-json)
 - [Connect an Iceberg table](#connect-an-iceberg-table)

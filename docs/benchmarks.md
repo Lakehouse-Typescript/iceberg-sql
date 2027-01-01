@@ -1,5 +1,7 @@
 # Benchmarks
 
+[Project overview](../README.md) · [Quick start](../README.md#quickstart) · [Features](../FEATURES.md) · [Guide](../GUIDE.md)
+
 Use these benchmarks to measure browser performance or run standard SQL
 workloads. Run the commands from your local copy of the repository.
 
